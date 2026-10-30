@@ -26,7 +26,7 @@
 | F-02 | Versioned parent-linked JSON + node cap | M0 | **Done (prototype)** | Snapshot-local IDs and bounded output |
 | F-03 | Windows-MCP reuse feasibility/compatibility spike | M0.5 | **Done, limited** | [Comparison and choice](evidence/M05_DECISION.md) |
 | F-04 | Representative fixture workflows + baseline metrics | M0.5 | **Done, limited** | [Measured disposable fixture](evidence/M05_BASELINE.md); future actions only defined |
-| F-05 | Isolated UIA process deadline + structured errors | M1 | Planned | Simulated hang safely terminated |
+| F-05 | Isolated UIA process deadline + structured errors | M1 | **Done (M1-A, limited)** | [8/8 synthetic and desktop checks](evidence/M1A_RESULTS.md); parent crash not tested |
 | F-06 | Scoped observation/consent tiers + redaction | M1 | Planned | Unrelated secrets not exposed |
 | F-07 | App/window/session identification + supported patterns | M1 | Planned | Metadata sufficient to resolve test targets |
 | F-08 | Re-resolved unique semantic target + dry run | M2 | Planned | Wrong/stale/ambiguous target denied |

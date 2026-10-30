@@ -2,7 +2,7 @@
 
 ## Active phase and engineering order
 
-The **accepted v2 plan** is [Delivery plan](DELIVERY_PLAN.md); [M0.5 execution](M0_5_EXECUTION.md) is completed with limitations; [M1-A reliability](evidence/M05_DECISION.md) is NEXT. Begin with a read-only Windows-MCP and SDB comparison, record actual findings, and choose wrap/native/hybrid. Do not implement real GUI input before M2 authorization and dry-run tests. First end-to-end single-action ChatGPT Web demo is gated at M3; bounded workflow MVP at M4.
+The **accepted v2 plan** is [Delivery plan](DELIVERY_PLAN.md); [M0.5 execution](M0_5_EXECUTION.md) is completed with limitations; [M1-A bounded observation](evidence/M1A_RESULTS.md) passed 8/8 fault/contract tests; **M1-B app identity and affordances is next**. The upstream feasibility decision is recorded at [M0.5](evidence/M05_DECISION.md). Do not implement real GUI input before M2 authorization and dry-run tests. First end-to-end single-action ChatGPT Web demo is gated at M3; bounded workflow MVP at M4.
 
 ## Repository and ownership
 
@@ -22,7 +22,9 @@ Windows 11 with an interactive session, PowerShell 5.1+ and Microsoft UI Automat
 cd E:\Projects\SemanticDesktopBridge
 git status --short
 powershell.exe -NoProfile -File .\scripts\smoke-test.ps1
-powershell.exe -NoProfile -File .\scripts\inspect-ui.ps1 -MaxDepth 2 -MaxNodes 40
+powershell.exe -NoProfile -File .\scripts\observe-ui.ps1 -MaxDepth 2 -MaxNodes 40 -TimeoutMs 8000
+powershell.exe -NoProfile -File .\scripts\test-observe-ui.ps1
+# Internal raw probe only: .\scripts\inspect-ui.ps1 (does not enforce a hard deadline)
 ```
 
 Only run the inspector with an application you are comfortable inspecting in the foreground. It may reveal **some** control labels and process metadata.
@@ -63,7 +65,7 @@ For meaningful features, use a focused feature branch and a pull request. Do not
 
 - **No foreground window / UIA inaccessible:** stop; switch to a known harmless application and try again. Never bypass desktop isolation or privilege boundaries.
 - **Unexpected/empty control tree:** may be a custom canvas or provider limitation; do not force mouse actions. Record the limitation.
-- **Inspector hangs:** current Phase 1 script lacks hard wall-clock child-process isolation. Stop it through a controlled process manager, then implement timeout protection before wider testing.
+- **Inspector hangs:** invoke `observe-ui.ps1` (not raw `inspect-ui.ps1`); it terminates a timed-out worker. The wrapper itself is still subject to a parent process crash and has not been certified under every UIA/COM failure mode.
 - **Read-only command returns JSON but wrong window:** verify foreground app scope; don't act on the observation.
 - **Git working tree dirty:** inspect before editing; don't reset/rebase/drop unrelated work.
 

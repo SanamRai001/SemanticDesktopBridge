@@ -22,7 +22,9 @@ Each gate needs: commit SHA, app/version/session fixture, actual input/scopes, c
 - Explicit `WRAP_UPSTREAM`, `NATIVE_GAP`, `HYBRID`, or `STOP` decision with tradeoffs.
 - No real GUI input during this phase.
 
-## M1 — Observer and capability representation
+## M1 — Observer and capability representation [IN PROGRESS; M1-A PASSED]
+
+**M1-A evidence:** [Eight passing worker and fault cases](evidence/M1A_RESULTS.md) cover bounded process execution, error envelope, node/privacy rejection and cleanup. This is a partial gate only; M1-B/C app identity, action affordances, privacy tiers and multi-app coverage remain **NOT RUN**.
 
 - JSON schema validated, bounded outputs and correct parent structure. `partial`/truncation distinguished from complete.
 - Hard process timeout verified against a simulated unresponsive provider; cleanup tested.

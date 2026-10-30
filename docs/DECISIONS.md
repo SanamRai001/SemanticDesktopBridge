@@ -107,3 +107,13 @@ Record outcome, alternatives, rationale, evidence and migration implications whe
 - **Why:** default Snapshot traversal covered far more than the disposable target and had large latencies in this setup; the current SDB prototype already provides a narrow observation. Reuse existing action/DOM tools later only after their safety, scope and cost are verified.
 - **Consequence:** M0.5 marked PASS WITH LIMITATIONS. M1-A is process-isolated UIA timeout and structured error contract; M1-B/C add affordance hints, privacy and app coverage. M2 authorization precedes any input. Re-evaluate this decision if upstream gains safe app/window-specific snapshots or native worker proves unreliable.
 - **Provenance:** [M0.5 decision](evidence/M05_DECISION.md), [canonical plan](DELIVERY_PLAN.md).
+
+### ADR-014: Keep the read-only worker isolated with an explicit deadline
+
+- **Status:** accepted 2026-10-30 for M1-A; broader M1 scope remains incomplete.
+- **Decision:** the supported CLI is `scripts/observe-ui.ps1`, which starts the fixed `inspect-ui.ps1` worker through `System.Diagnostics.Process`, streams stdout/stderr asynchronously, kills a worker after a finite deadline, and returns only a sanitized, versioned JSON envelope. The existing `0.1.0` observation remains nested unchanged on success.
+- **Why:** a node budget cannot stop a blocked COM/UIA provider. Fault tests showed `Start-Process` with redirected files can produce an unusable ExitCode reference on Windows PowerShell 5.1; the explicit .NET launcher was tested instead.
+- **Verified evidence:** [M1-A Windows results](evidence/M1A_RESULTS.md): 8/8 tests, including a forced hang, crash, invalid JSON, malformed parent structure, privacy-flag violation and oversized output; zero child processes alive after tests and zero temp-file residue.
+- **Privacy:** the parent does not persist stderr or raw snapshots as diagnostic files. It returns limited sanitized error codes; UI content is returned only in the successful user-initiated observation.
+- **Limitations:** fresh PowerShell startup adds about 2–3.3 seconds on the measured success tests; stdout is buffered in memory before size checking. Parent-process abrupt termination and process-tree/Windows Job Object cleanup are not yet tested. The old direct inspector remains unbounded. No mouse/keyboard input was added.
+- **Next:** M1-B adds scoped app/window identity and UIA affordance metadata; M1-C tests multiple application classes. M2 approval and target-safety gates remain mandatory before any action.

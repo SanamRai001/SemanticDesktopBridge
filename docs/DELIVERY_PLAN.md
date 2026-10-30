@@ -81,7 +81,9 @@ Implementation/research tasks:
 
 **Gate:** record actual comparison and explicit decision `WRAP_UPSTREAM`, `NATIVE_GAP`, `HYBRID` or `STOP`; identify the first safe proof task. If Windows-MCP solves the task with an appropriate security wrapper, choose wrapper and delete redundant planned engine work.
 
-### M1 — Observer reliability and capability contract
+### M1 — Observer reliability and capability contract [IN PROGRESS]
+
+**Verified M1-A slice:** isolated PowerShell worker, hard deadline, structured JSON response and eight passing negative/positive cases. [Evidence](evidence/M1A_RESULTS.md). M1-B targeting/affordances and M1-C app coverage remain unimplemented; M1 is **not release-gate complete**.
 
 **Objective:** return trustworthy **actionable** semantic state with bounded costs, before actions.
 

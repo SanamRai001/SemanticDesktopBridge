@@ -6,6 +6,8 @@ param(
     [ValidateRange(1, 200)][int]$MaxNodes = 80
 )
 $ErrorActionPreference = 'Stop'
+# Child-process stdout is UTF-8 so non-English UI control labels survive JSON transport.
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 if (-not ('SdbNativeWindow' -as [type])) {

@@ -34,7 +34,7 @@ ChatGPT Web -> Desktop Commander -> SDB CLI
 
 ## Observation contract
 
-The current `0.1.0` inspector uses UIA Control View and a *flat parent-linked n-ary tree*, not a binary tree. It returns a new `snapshotId` per call, role/state, optionally a short label for chosen action roles. This is a read-only prototype; its `nX` element IDs are **not persistent targets**. UI provider errors, missing nodes and node limits must be represented explicitly. A provider can hang despite node caps.
+The current `0.1.0` inspector uses UIA Control View and a *flat parent-linked n-ary tree*, not a binary tree. It returns a new `snapshotId` per call, role/state, optionally a short label for chosen action roles. This is a read-only prototype; its `nX` element IDs are **not persistent targets**. As of M1-A, `observe-ui.ps1` wraps the raw inspector in a child process with a tested deadline and sanitized JSON errors, while the raw inspector remains unbounded when called directly. UI provider errors, missing nodes and node limits must be represented explicitly. Parent-process crashes and some COM-provider hangs remain untested.
 
 **V2 improvement:** action affordances, window/session identity, freshness, provenance, coverage status, observation tiers (structure, allowed labels, scoped content, approved crop), and strict error envelope. Confidential content stays local until approved.
 

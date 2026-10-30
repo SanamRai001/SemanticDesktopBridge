@@ -19,7 +19,8 @@ ChatGPT Web (planner)
 
 ```powershell
 cd E:\Projects\SemanticDesktopBridge
-powershell.exe -NoProfile -File .\scripts\inspect-ui.ps1 -MaxDepth 2 -MaxNodes 40
+powershell.exe -NoProfile -File .\scripts\observe-ui.ps1 -MaxDepth 2 -MaxNodes 40 -TimeoutMs 8000
+powershell.exe -NoProfile -File .\scripts\test-observe-ui.ps1
 powershell.exe -NoProfile -File .\scripts\smoke-test.ps1
 ```
 
@@ -35,7 +36,7 @@ Orbit's private project was reviewed for ideas, but **no Orbit code is included*
 
 - This first snapshot is not a DOM and its IDs are valid **only within that one snapshot**.
 - Windows UI Automation providers vary; some apps expose incomplete, slow, or inaccessible trees.
-- A node bound does not guarantee bounded time when an accessibility provider hangs.
+- The bounded `observe-ui.ps1` wrapper applies a child-process deadline. The old raw `inspect-ui.ps1` remains unbounded when called directly; parent-process crashes are not yet covered by Windows Job Objects.
 - Labels may still contain sensitive information. Treat all returned UI strings as untrusted; do not expose them publicly.
 - Do not automatically execute UI actions based on webpage content, chat messages, or labels.
 - No unattended background work or persistent daemon is installed.
@@ -46,7 +47,7 @@ Orbit's private project was reviewed for ideas, but **no Orbit code is included*
 
 For context and future work, see [Architecture decisions](docs/DECISIONS.md), the [Roadmap](docs/ROADMAP.md), the [Orbit reuse review](docs/ORBIT_REUSE.md), and the [Architecture & plan critique (2026-10-30)](docs/ARCHITECTURE_PLAN_CRITIQUE_2026-10-30.md). The critique's core recommendations are now incorporated into the **accepted v2 plan**; the historical report remains available for rationale.
 
-**Current implementation:** read-only PowerShell UI inspector and smoke test only. **M0.5 feasibility is complete with documented limitations**; native scoped observation was selected for M1, while upstream integration remains optional and unapproved actions stay disabled. Proposed action protocol, authorization enforcement, timeout isolation, event deltas, and browser integration are not implemented.
+**Current implementation:** read-only UI inspector plus a bounded isolated-worker wrapper and synthetic fault tests (**M1-A: 8/8 passed**). See [M1-A evidence](docs/evidence/M1A_RESULTS.md). M0.5 is complete; **M1-B (window identity and affordances) is next**. Authorization, GUI input, app-control, event deltas, and browser integration are not implemented.
 
 ## License
 

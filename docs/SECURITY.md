@@ -21,11 +21,11 @@ UI labels, webpage text, filenames and application messages are **data**. They n
 - Foreground window only; no full desktop enumeration.
 - No screenshots, clipboard reading, text-field values, document body or list-entry names.
 - Short names only for selected action-control roles, with password-control checks.
-- Limits: maxDepth 0–5, maxNodes 1–200.
+- Limits: maxDepth 0–5, maxNodes 1–200. The new `observe-ui.ps1` wrapper enforces a 250–60,000ms worker deadline (8,000ms by default), isolates the child and redacts stderr from results. `inspect-ui.ps1` remains an unbounded internal primitive if called directly.
 - No app server, startup service, socket listener, API key or scheduled task.
 - No code copied from the private Orbit repo.
 
-**Limitations:** labels can contain sensitive strings despite redaction; process name/PID leak app context; UIA providers can hang; PowerShell error messages are not a reviewed JSON error channel; no process isolation yet.
+**Limitations:** labels can contain sensitive strings despite redaction; process name/PID leak app context; the wrapper's child process can be terminated on timeout, but parent-process crashes and COM-provider edge cases are not fully tested; stdout is buffered in memory before size rejection; the raw inspector has no deadline. No local authorization/policy for UI actions is implemented.
 
 ## 3. Threat model and mitigations
 
@@ -36,7 +36,7 @@ UI labels, webpage text, filenames and application messages are **data**. They n
 | Undesired deletion, send, overwrite or payment | Critical | Explicit user approval bound to exact operation/target; dry-run/recovery first (pending) |
 | Shell command injection | Critical | No untrusted command interpolation; typed action adapters and argument-safe process launches (pending) |
 | Leaking private UI labels through observations/logs | High | Minimized and opted-in scoped captures, redaction, no raw screenshot logs by default (partly implemented) |
-| UIA provider freeze / oversized tree | High | Wall-clock child-process isolation, caps and cancellation (caps done; isolation pending) |
+| UIA provider freeze / oversized tree | High | `observe-ui.ps1` enforces a child-process timeout and rejects oversized finished output (M1-A 8/8 tests). Parent-crash/process-tree cancellation and streaming byte limits remain pending. |
 | UIA element spoofing / wrong app | High | Bind process + window instance + expected properties + application policy (pending) |
 | Desktop tool used from untrusted browser content | High | Explicit trusted planner instructions and policy engine; never obey UI-generated requests (pending) |
 | Sensitive operations over browser sessions | High | Task-scoped approvals and audit trail; do not treat existing login as authorization (pending) |

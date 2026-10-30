@@ -1,6 +1,6 @@
 # SDB semantic observation protocol
 
-**Version:** current `0.1.0` (implemented); candidate `0.2` features below are design proposals only. **Accepted architecture direction:** [Delivery plan v2](DELIVERY_PLAN.md) and [M0.5 execution](M0_5_EXECUTION.md). No action endpoint is implemented.
+**Version:** raw snapshot `0.1.0` (implemented), isolated wrapper envelope `0.2.0-m1a` (implemented), and further `0.2` target/action features below are design proposals only. See [M1-A verification](evidence/M1A_RESULTS.md). **Accepted architecture direction:** [Delivery plan v2](DELIVERY_PLAN.md) and [M0.5 execution](M0_5_EXECUTION.md). No action endpoint is implemented.
 
 ## 1. Purpose and transport
 
@@ -8,13 +8,59 @@ SDB presents a task-relevant, parent-linked *n-ary* UIA Control View snapshot to
 
 The first version uses a flat `elements` array to avoid deep JSON nesting. Every element's `parentId` points to another element in **the same snapshot**; `n0` is the foreground window.
 
-## 2. Current command
+## 2. Original raw snapshot command (internal primitive)
 
 ```powershell
 powershell.exe -NoProfile -File .\scripts\inspect-ui.ps1 -MaxDepth 2 -MaxNodes 40
 ```
 
-Parameter bounds enforced by PowerShell: `MaxDepth` 0–5, `MaxNodes` 1–200. Default inspector values are depth 3 and nodes 80. The traversal uses UIA Control View, breadth-first within limits. The current code may block on a slow UIA provider; process timeout isolation is not yet implemented.
+The raw worker retains `MaxDepth` 0–5 and `MaxNodes` 1–200 (defaults 3 and 80). **Do not invoke this raw command for remote operation:** it has no wall-clock timeout. The supported bounded entry point is described immediately below.
+
+## 2A. Implemented bounded-observer envelope (`0.2.0-m1a`)
+
+The supported entry point for connected ChatGPT/remote-tool invocations is now:
+
+```powershell
+powershell.exe -NoProfile -File .\scripts\observe-ui.ps1 -MaxDepth 2 -MaxNodes 40 -TimeoutMs 8000
+```
+
+Parameters: `MaxDepth=0..5`, `MaxNodes=1..200`, `TimeoutMs=250..60000`. The private `InternalTestCase` argument selects bundled synthetic fault cases only; it is for QA, **not** an agent action capability.
+
+The wrapper starts the existing read-only inspector as an isolated Windows PowerShell subprocess. A hard deadline stops the child; stdout and stderr are asynchronously drained in memory without logging UI data. The wrapper returns **one JSON object**, even when the child exits unexpectedly, times out, produces malformed JSON, or violates the snapshot/privacy contract.
+
+**Success shape:**
+
+```json
+{
+  "contractVersion": "0.2.0-m1a",
+  "ok": true,
+  "status": "ok",
+  "elapsedMs": 2029,
+  "worker": { "pid": 1234, "exited": true },
+  "observation": { "schemaVersion": "0.1.0", "snapshotId": "example", "elements": [] },
+  "error": null
+}
+```
+
+The success example is schematic: a real `observation` contains the entire validated 0.1.0 structure, including at least one root node. A `worker.pid` is diagnostic metadata, not an action target.
+
+**Failure shape:**
+
+```json
+{
+  "contractVersion": "0.2.0-m1a",
+  "ok": false,
+  "status": "error",
+  "elapsedMs": 779,
+  "worker": { "pid": 1234, "exited": true },
+  "observation": null,
+  "error": { "code": "worker_timeout", "message": "The UI observation exceeded the deadline." }
+}
+```
+
+Implemented error codes: `worker_timeout`, `worker_stream_timeout`, `worker_failed`, `worker_no_output`, `output_limit_exceeded`, `invalid_json`, `invalid_observation`, `worker_start_failed`, and `worker_cleanup_failed`. A `temporary_cleanup_failed` message remains in the implementation's code table but is not emitted by the current in-memory capture path. Output-stream draining has bounded waits; a descendant that keeps a pipe open is reported as an error, not waited on indefinitely. Error text is deliberately generic; child stderr is **never forwarded** to the model.
+
+Safety constraints: wrapper enforces a 98,304-byte UTF-8 response limit **after** reading stdout, which is currently buffered in memory; the worker can still emit more bytes temporarily. No action methods, user-approval system, window targeting or task execution exist yet. Child cleanup has tests; unexpected termination of the parent process and some COM edge cases remain untested. A raw invocation of `inspect-ui.ps1` bypasses this deadline.
 
 ## 3. Implemented snapshot schema (illustrative sample)
 
@@ -60,7 +106,7 @@ Only the following roles may currently carry a label: `Button`, `MenuItem`, `Tab
 - `truncated=false` does not mean all invisible/virtual controls were discovered; depth caps and provider failures can omit content.
 - Elements can become stale immediately after sampling. ID `n7` in snapshot A is unrelated to `n7` in B.
 - A `role` alone does not imply any action is supported; the implemented snapshot contains **no action affordance list**.
-- On execution errors the current script may throw an error instead of producing a standardized JSON failure response.
+- The raw inspector can still throw an exception instead of returning JSON. The supported `observe-ui.ps1` wrapper converts worker errors into the structured 0.2.0-m1a error envelope.
 
 ## 4. Candidate v0.2 extension — NOT IMPLEMENTED
 

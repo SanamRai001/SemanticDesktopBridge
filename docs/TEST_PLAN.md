@@ -27,6 +27,10 @@ These results establish only a read-only one-shot snapshot. They **do not** esta
 
 **Gate:** [M0.5 execution checklist](M0_5_EXECUTION.md); original M1–M8 checks are subordinate to the accepted [Delivery plan v2](DELIVERY_PLAN.md).
 
+## M1-A worker reliability evidence (PASS WITH LIMITATIONS)
+
+[Real Windows test report](evidence/M1A_RESULTS.md) recorded **8/8** cases: normal read-only observation, single-node/depth-zero, forced timeout with child exit, child crash, malformed JSON, invalid parent reference, privacy-flag rejection, and oversized output. All worker PIDs had exited when checked. This is not a claim that inaccessible/locked Windows sessions or COM provider deadlocks are all covered.
+
 ## Core Phase 1 contract tests
 
 | ID | Test | Expected result |
