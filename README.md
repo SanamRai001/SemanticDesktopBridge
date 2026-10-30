@@ -44,7 +44,7 @@ Orbit's private project was reviewed for ideas, but **no Orbit code is included*
 
 Start with the [End-to-end delivery plan](docs/DELIVERY_PLAN.md), the [Feature catalog](docs/FEATURE_CATALOG.md), and the [Release gates](docs/RELEASE_GATES.md) to understand what we intend to build and what counts as finished. The [Product requirements](docs/PRODUCT_REQUIREMENTS.md), [Architecture](docs/ARCHITECTURE.md), and implemented [Protocol v0.1](docs/PROTOCOL.md) define the current technical foundation. The [Security policy](docs/SECURITY.md) separates protections that exist today from those required before UI actions. The [Test plan](docs/TEST_PLAN.md) defines testing strategy, and the [Developer runbook](docs/DEVELOPMENT.md) explains how to work safely.
 
-For context and future work, see [Architecture decisions](docs/DECISIONS.md), the [Roadmap](docs/ROADMAP.md), and the [Orbit reuse review](docs/ORBIT_REUSE.md).
+For context and future work, see [Architecture decisions](docs/DECISIONS.md), the [Roadmap](docs/ROADMAP.md), the [Orbit reuse review](docs/ORBIT_REUSE.md), and the [Architecture & plan critique (2026-10-30)](docs/ARCHITECTURE_PLAN_CRITIQUE_2026-10-30.md). The critique proposes improvements; it does not supersede adopted decisions.
 
 **Current implementation:** read-only PowerShell UI inspector and smoke test only. Proposed action protocol, authorization enforcement, timeout isolation, event deltas, and browser integration are not implemented.
 
