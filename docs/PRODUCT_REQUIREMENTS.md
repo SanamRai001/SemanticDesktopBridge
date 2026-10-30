@@ -49,6 +49,8 @@ Enable a user to ask **this normal ChatGPT Web conversation** to perform approve
 
 ## Project milestones
 
+**Note:** This original PRD summarizes M0–M4 (the MVP). The detailed delivery plan now extends through M8 (V1) in [Delivery plan](DELIVERY_PLAN.md), with feature coverage in [Feature catalog](FEATURE_CATALOG.md) and release criteria in [Release gates](RELEASE_GATES.md).
+
 **M0 (done):** private GitHub repository, isolated Windows checkout, architecture notes, first observer and smoke test.
 
 **M1 (in progress):** one-shot read-only inspector, process-isolated timeout, schema validation, and measured tests against multiple application classes.

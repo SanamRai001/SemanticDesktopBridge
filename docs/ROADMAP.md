@@ -1,40 +1,36 @@
-# SDB development roadmap
+# SDB roadmap — milestone summary
 
-## Phase 0 — Repository and safety baseline
-- Create isolated local repo under E:\Projects\SemanticDesktopBridge.
-- Use personal GitHub, private initially.
-- Do not fork Microsoft UFO / Windows-MCP or copy Orbit code.
-- No daemon, admin elevation, public port or app control.
+**Canonical detail:** [End-to-end delivery plan](DELIVERY_PLAN.md)
+**Feature-level coverage:** [Feature catalog](FEATURE_CATALOG.md)
+**Acceptance gates:** [Release gates](RELEASE_GATES.md)
+**Status:** milestone plan, updated 2026-10-30. A completed design is not an implemented capability.
 
-## Phase 1 — Semantic observer (current)
-- [x] Read-only Windows UI Automation Control View collector.
-- [x] Bounded JSON output and metadata minimization.
-- [x] One-shot smoke test.
-- [ ] Verify behavior on File Explorer, browser and one third-party app.
-- [ ] Measure snapshot JSON bytes, latency and UIA provider failure rate.
-- [ ] Add process-isolated timeout for unresponsive UI providers.
+| Milestone | Focus | Exit result | Status |
+|---|---|---|---|
+| M0 | Repo, safety baseline and observer | Private GitHub project, working read-only UIA snapshot | Complete |
+| M1 | Observer hardening | Timeout isolation, privacy/schema tests, multi-app observation evidence | Next |
+| M2 | Semantic resolution and authorization | Validated, scope-bound **dry-run only** targeting | Planned |
+| M3 | Safe atomic interactions | Approved UIA focus/invoke/select/typing with verification | Planned |
+| M4 | Local workflows and Web ChatGPT bridge | Bounded multi-step execution; **MVP release** | Planned |
+| M5 | Browser, file and native adapters | Browser DOM + permitted local files and app launch | Planned |
+| M6 | Custom interface/visual fallback | Explicit opt-in targeted visual observations | Planned |
+| M7 | Security/reliability/usage hardening | Recoverability, permissions, audit, installer/uninstaller | Planned |
+| M8 | Evaluation and final packaging | Cross-app benchmark, docs, versioned release; **V1** | Planned |
 
-### Acceptance gate
-A single snapshot has valid parent-linked IDs, bounded nodes, no field values or screenshots; smoke test passes on the real Windows PC.
+## Sequencing rule
 
-## Phase 2 — Target resolution and dry-run plans
-- Explicit application allowlist and snapshot-scoped action references.
-- Resolve and verify proposed target without clicking.
-- Window identity validation; stale-target and mismatched-process rejection.
-- Audit logs, no sensitive text, test fixtures and negative tests.
+M0 -> M1 -> M2 -> M3 -> M4 (MVP) -> M5 -> M6 -> M7 -> M8 (V1).
 
-## Phase 3 — Safe actual actions
-- Only harmless approved actions in a designated test app initially.
-- UIA Invoke/Select/SetValue where appropriate; no shell interpolation.
-- Local waits with timeouts, stop-on-failure, preconditions/postconditions.
-- User approval and action-specific authorization.
+Actual GUI actions cannot be enabled before M2 safety validation. Multi-step local batching cannot be declared functional before M3 atomic action verification. V1 requires documented supported/unsupported application classes; it does not guarantee universal Windows control.
 
-## Phase 4 — General-purpose workflows
-- Browser DOM and native app adapters.
-- Reuse or interoperate with Windows-MCP as benchmarks indicate.
-- Scoped state deltas, batching, targeted visual fallback.
-- Three-app and cross-application workflow evaluation.
-- Metrics: task success, wrong-target actions, privacy, bytes, latency, round trips.
+## What is already working
 
-## Explicit non-goals for now
-New LLM backend, remote public service, automatic startup, unbounded autonomous control, production deployment, Orbit repo changes.
+The local `scripts/inspect-ui.ps1` observer emits a bounded parent-linked Windows UIA JSON snapshot, and `scripts/smoke-test.ps1` passed on the connected Windows laptop. No actual UI actions, browser DOM integration, file operations or local workflow executor have been implemented.
+
+## Next engineering slice
+
+M1A: schema/observation contract tests, safe process timeout wrapper, structured error envelope, and non-sensitive telemetry. Then M1B: test a native window, File Explorer and Electron/browser host with explicit consent and measure UI coverage, latency and JSON bytes.
+
+## Scope control
+
+Do not treat a feature as complete until implementation, negative tests, integration evidence and documentation agree. Deferred features (another LLM, always-on agent, multi-device, remote public server) require a separate later release decision.
