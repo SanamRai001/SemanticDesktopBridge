@@ -1,6 +1,6 @@
 # SDB security and privacy policy
 
-**Status:** development security baseline; Phase 1 is observation-only. Future permissions are requirements, not active protection features.
+**Status:** development security baseline; current code is observation-only. Future permissions are requirements, not active protection features. Under the [accepted v2 plan](DELIVERY_PLAN.md), **M0.5 is a read-only feasibility gate**; all live input remains blocked until M2 security gates and M3's narrowly approved test task.
 
 ## 1. Assets and boundaries
 

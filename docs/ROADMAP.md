@@ -1,36 +1,39 @@
-# SDB roadmap — milestone summary
+# SDB roadmap v2 — official phase sequence
 
-**Canonical detail:** [End-to-end delivery plan](DELIVERY_PLAN.md)
-**Feature-level coverage:** [Feature catalog](FEATURE_CATALOG.md)
-**Acceptance gates:** [Release gates](RELEASE_GATES.md)
-**Status:** milestone plan, updated 2026-10-30. A completed design is not an implemented capability.
+**Updated:** 2026-10-30
+**Authoritative detail:** [Delivery plan](DELIVERY_PLAN.md) | [Feature scope](FEATURE_CATALOG.md) | [Release gates](RELEASE_GATES.md)
 
-| Milestone | Focus | Exit result | Status |
+This roadmap **replaces** the earlier M0–M8 ordering from `7037f11`. It incorporates the [Architecture & plan critique](ARCHITECTURE_PLAN_CRITIQUE_2026-10-30.md). Checkmarks mean *verified implementation*, not intention.
+
+| Phase | Objective | Status | Required result |
 |---|---|---|---|
-| M0 | Repo, safety baseline and observer | Private GitHub project, working read-only UIA snapshot | Complete |
-| M1 | Observer hardening | Timeout isolation, privacy/schema tests, multi-app observation evidence | Next |
-| M2 | Semantic resolution and authorization | Validated, scope-bound **dry-run only** targeting | Planned |
-| M3 | Safe atomic interactions | Approved UIA focus/invoke/select/typing with verification | Planned |
-| M4 | Local workflows and Web ChatGPT bridge | Bounded multi-step execution; **MVP release** | Planned |
-| M5 | Browser, file and native adapters | Browser DOM + permitted local files and app launch | Planned |
-| M6 | Custom interface/visual fallback | Explicit opt-in targeted visual observations | Planned |
-| M7 | Security/reliability/usage hardening | Recoverability, permissions, audit, installer/uninstaller | Planned |
-| M8 | Evaluation and final packaging | Cross-app benchmark, docs, versioned release; **V1** | Planned |
+| **M0** | Initial repo and read-only UIA inspector | **COMPLETE** | Private repo; smoke-test pass |
+| **M0.5** | **Early Windows-MCP comparison and feasibility gate** | **NEXT** | Choose WRAP_UPSTREAM, NATIVE_GAP, HYBRID or STOP from evidence |
+| **M1** | Reliable, actionable semantic observation | Planned | Hard deadline, identity, action affordances, scoped disclosure |
+| **M2** | Policy engine + re-resolved target dry-run | Planned | Negative tests prove no wrong/unauthorized target actions |
+| **M3** | **First verified real desktop action from ChatGPT Web** | Planned | Harmless action with postcondition, safe-stop demo |
+| **M4** | Bounded local multi-step workflow | **MVP target** | 2 supported workflows, fewer remote cycles at equal success |
+| **M5** | Browser DOM + approved native/file adapters | Planned | Isolated browser test, safe allowlisted OS operations |
+| **M6** | Consent-scoped custom UI/vision fallback | Optional | Tested narrow fallback or explicit unsupported/defer |
+| **M7** | Reliability, safety, takeover and packaging | Planned | Security/stop/recovery and clean install/uninstall |
+| **M8** | Comparative benchmark and V1 certification | **V1 target** | Evidence, supported app matrix, release decision |
 
-## Sequencing rule
+## Immediate work: M0.5
 
-M0 -> M1 -> M2 -> M3 -> M4 (MVP) -> M5 -> M6 -> M7 -> M8 (V1).
+1. Define disposable native app, test page and safe proof task.
+2. Inspect Windows-MCP current tools and installation/security needs; confirm how it can be invoked through *our existing Desktop Commander transport*.
+3. Run a bounded read-only comparison against SDB's current UIA inspector; measure wall time, payload, available controls and errors.
+4. Document reuse/wrap vs native-worker vs hybrid decision with a small evidence report.
+5. Draft the guarded proof-task contract for M3. **No UI input in M0.5**.
 
-Actual GUI actions cannot be enabled before M2 safety validation. Multi-step local batching cannot be declared functional before M3 atomic action verification. V1 requires documented supported/unsupported application classes; it does not guarantee universal Windows control.
+## Safety dependency rule
 
-## What is already working
+No click/type before M2 authorization and target revalidation. Local action batching follows verified M3 atomic actions. A browser or visual adapter may not bypass task permissions. No privilege escalation, public endpoint or unapproved persistent process.
 
-The local `scripts/inspect-ui.ps1` observer emits a bounded parent-linked Windows UIA JSON snapshot, and `scripts/smoke-test.ps1` passed on the connected Windows laptop. No actual UI actions, browser DOM integration, file operations or local workflow executor have been implemented.
+## Scope and exit
 
-## Next engineering slice
+**MVP:** demonstrates local verified tasks from ordinary ChatGPT Web using minimal semantic observations.
 
-M1A: schema/observation contract tests, safe process timeout wrapper, structured error envelope, and non-sensitive telemetry. Then M1B: test a native window, File Explorer and Electron/browser host with explicit consent and measure UI coverage, latency and JSON bytes.
+**V1:** tested native Windows and browser workflows, documented narrowly allowed file/native operations, recovery/permissions and benchmarking. Custom canvas fallback is opt-in and may be deferred after explicit evidence.
 
-## Scope control
-
-Do not treat a feature as complete until implementation, negative tests, integration evidence and documentation agree. Deferred features (another LLM, always-on agent, multi-device, remote public server) require a separate later release decision.
+SDB does *not* promise every Windows app, unlimited unattended autonomy, or use of ChatGPT Plus as a local API. If existing tools already solve the problem, SDB becomes a slim integration/safety layer rather than an independent automation stack.

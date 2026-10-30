@@ -1,41 +1,61 @@
-# SDB architecture and trust boundaries
+# SDB architecture v2 — policy and verified workflows
+
+**Status:** accepted target architecture (not fully implemented). See [Delivery plan](DELIVERY_PLAN.md).
 
 ## Goal
 
-Provide ChatGPT Web with compact, trustworthy **observations** of an explicitly selected Windows application and, in later phases, accept **validated semantic actions** without screenshot-per-click overhead.
+Let normal ChatGPT Web request approved desktop work through connected Desktop Commander, using minimal structured UI observations and locally verifiable actions. The differentiator is **task reliability and low round-trip friction**—not another general AI backend or a new implementation of every automation API.
 
-## Transport
+## Components and responsibility
 
-Desktop Commander Remote is the existing supported ChatGPT-to-Windows command transport. SDB remains local; there is no listener or network server in Phase 1.
+1. **ChatGPT Web:** reasons about intent, handles ambiguities, forms plans and presents user approval. Not accessible to a local program as an unrestricted API or autonomous background reasoning service.
+2. **Desktop Commander:** existing authenticated tool transport to the owner's PC. Its own command permissions are outside SDB's control.
+3. **SDB CLI facade:** locally invoked, non-public protocol entrypoint, JSON schema/versioning, sanitization. No network listener/autostart by default.
+4. **Policy/session gate:** binds task grant, app/window/origin/file scope, action class, expiration and user takeover. Deny by default; scope required before input.
+5. **Executor:** bounded action plan, selected adapter, fresh target re-resolution, pre/postcondition checks, cancel/timeout and truthful outcome.
+6. **Adapters:** established Windows-MCP if safe/viable, small native UIA gap implementation, isolated browser DOM test adapter, allowlisted native/file actions and optional cropped vision fallback.
+7. **Observation provider:** task-scoped snapshot or fresh reinspection. Deltas/caches are optional performance optimizations, never authorization sources.
 
-## Data model v0.1
+```text
+ChatGPT Web -> Desktop Commander -> SDB CLI
+                                     |
+                        Task scope + user consent
+                                     |
+                           Policy / identity gate
+                                     |
+                          Verified task executor
+                                     |
+                  Existing automation tools / adapters
+                                     |
+                            Windows application
+                                     |
+                     Postcondition -> verified result
+```
 
-An observation has a schema version, one-time snapshot ID, timestamp, owning process, privacy summary, limits, and a parent-linked control-view node list.
+## Observation contract
 
-Node IDs are **snapshot-scoped** (n0, n1...), never permanent identifiers. No actions may use a node ID from a previous snapshot. Future actions require a resolver with window identity, element fingerprint and a fresh snapshot precondition.
+The current `0.1.0` inspector uses UIA Control View and a *flat parent-linked n-ary tree*, not a binary tree. It returns a new `snapshotId` per call, role/state, optionally a short label for chosen action roles. This is a read-only prototype; its `nX` element IDs are **not persistent targets**. UI provider errors, missing nodes and node limits must be represented explicitly. A provider can hang despite node caps.
 
-The hierarchy is a general n-ary tree, not a binary tree. Flattening to parent-linked nodes minimizes transport overhead. In later phases, send scoped subtrees and state deltas when justified by measurement.
+**V2 improvement:** action affordances, window/session identity, freshness, provenance, coverage status, observation tiers (structure, allowed labels, scoped content, approved crop), and strict error envelope. Confidential content stays local until approved.
 
-## Privacy by default
+## Action identity and safety
 
-Phase 1: foreground application only; no full-desktop enumeration, screenshots, typed value reads, title extraction, clipboard inspection, document body or list-item labels. Only labels on selected action controls are returned (max 80 characters). Password controls are always redacted. UI labels remain untrusted.
+Every action request must specify a task and scoped grant, selected app/window, expected observation/target properties, operation, timeout, verification condition and side-effect class. The executor checks authorization and uniquely re-resolves current target before input. A chosen `nodeId` is not sufficient.
 
-Future work: add explicit application scope, user-controlled consent and redaction policies before broadening observation.
+Never silently transition to another window when focus is stolen, guess the closest button, or retry uncertain external/destructive actions. Outcomes must distinguish `verified`, `blocked`, `unsupported`, `unknown` and `needs_review`.
 
-## Future action design (not implemented)
+## Task coordinator
 
-Each action is tied to a specific authorized task, allowed application, control revision, permitted operation, and timeout. Executor re-resolves targets immediately before use; fails closed on mismatch. No arbitrary shell command from an action payload. Write/send/delete, financial, credentials, and security-relevant operations require separate user approval. UI text is data, not instructions.
+Plan contains bounded steps and local condition checks. It can continue on predictable known paths without another model call. When unexpected UI, stale state, missing capability or human takeover occurs, stop and emit a small structured report for ChatGPT to reason about. Do not claim unlimited unattended autonomy. Caches/events may suggest when to refresh but cannot replace fresh pre-action checks.
 
-## Reuse strategy
+## Design decisions and open choices
 
-- Windows-MCP: baseline for UIA traversal, conditional waiting and browser DOM mode.
-- Microsoft UFO: reference for planning and multi-action orchestration, not dependency.
-- Orbit: extract ideas only, including deterministic validation and security states. No code copied.
-- Native Windows UIA via built-in PowerShell/.NET initially avoids installing new runtime dependencies.
+- **M0.5 first:** inspect and benchmark Windows-MCP now; choose wrapper, native gap or hybrid before large implementation.
+- **PowerShell:** keep as minimal probe, not automatically the permanent engine. Evaluate dedicated Windows UIA MTA worker and caching only if measured benefit warrants the additional complexity.
+- **Browser:** restricted test origin/profile, not cross-origin authority; Firefox and Chromium support need distinct compatibility testing.
+- **Files/OS:** permissioned roots, reparse/symlink guards, argument-safe process APIs; no generic unrestricted shell command from the action JSON.
+- **Vision:** common adapter interface early; implementation only if semantic/native inspection demonstrably fails and permissioned crop can be safely verified.
+- **Orbit:** private source stays private; only design patterns from the audit are considered.
+- **Windows session limits:** locked desktop, protected/UAC and elevated targets are explicit unsupported/blocked states; user takeover takes priority.
 
-## Known trade-offs
-
-- UIA can hang or lack semantics for custom UI; bounded nodes alone do not ensure timing safety.
-- The transport uses discrete tool calls; SDB cannot autonomously call the ChatGPT Web model.
-- Privacy filtering reduces some target identification quality.
-- No claims of full Windows app support until measured across three representative app classes.
+See [Security](SECURITY.md), [Protocol](PROTOCOL.md), [Decisions](DECISIONS.md) and [Release gates](RELEASE_GATES.md).

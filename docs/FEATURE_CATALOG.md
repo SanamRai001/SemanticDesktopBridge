@@ -1,67 +1,68 @@
-# SDB feature catalog and scope
+# SDB feature catalog v2 — accepted scope
 
-**Status:** planned inventory; statuses are accurate as of 2026-10-30.
-**Legend:** Implemented = working prototype only; Planned = not yet developed; Deferred = out of V1; Unsupported = deliberately excluded.
+**Updated:** 2026-10-30 | **Status:** canonical feature inventory. `Done` means working in the inspected repository; `Planned` is not implemented.
 
-## What the owner should be able to ask
+## Desired user capabilities
 
-| User request (example) | Capability | Method | Minimum release |
+| User asks | Intended result | Minimum gate | Scope |
 |---|---|---|---|
-| "What app is open and what buttons can you use?" | Read-only UI state | Windows UIA -> compact JSON | Prototype (limited) |
-| "Click the named menu item, then verify it opened" | Validated semantic action | UIA patterns + postcondition | MVP |
-| "Fill this harmless test form" | Approved text entry | UIA/DOM with target check | MVP / V1 browser |
-| "Do these five predictable steps and tell me only what changed" | Bounded local workflow | State machine + waits + checks | MVP |
-| "Stop the current agent task" | Kill switch | Task/worker cancellation | MVP |
-| "Open VS Code in this authorized project folder" | Trusted app launch | Native API with safe argv | V1 |
-| "Find my large recording on E: and open it" | Scoped local file search | Metadata + ranking; no automatic bulk content read | V1 |
-| "Work with a website" | Browser interaction | DOM/Playwright/CDP, origin scope | V1 |
-| "Operate a custom canvas when no accessibility tree exists" | Targeted visual fallback | Approved cropped image + state check | V1, best effort |
-| "Tell me what changed since the last view" | Structured state deltas | Cache/reconcile/events | MVP research / V1 |
-| "Run a repeated set of verified actions" | Reusable recipes | Versioned workflow plans and local validation | V1 |
-| "Show what actions were attempted and why they failed" | Audit/reporting | Sanitized task receipts and errors | MVP |
-| "Approve this specific file modification" | Sensitive task authorization | Scoped user permission + backup/verification | V1 for selected actions only |
-| "Uninstall random apps or bypass Windows admin prompts" | Unsafe or privileged execution | Not accepted as unrestricted workflow | Unsupported |
-| "Run forever with ChatGPT Web autonomously deciding new steps" | Independent model runtime | Would need separate supported inference service/model | Deferred |
+| "What app is open and what controls exist?" | Scoped metadata, roles, action labels with consent | M0 limited, reliable by M1 | Core |
+| "What can you safely do in this app?" | Affordance list with allowed methods and missing capabilities | M1–M2 | Core |
+| "Click this button and verify the result" | Re-resolved authorized action, observed postcondition | M3 | Core |
+| "Run these safe steps, stop when something changes" | Local bounded task graph; concise receipt | M4 | Core MVP |
+| "Stop SDB and let me take over" | Safe cancellation / user-priority input | M3–M7 | Core |
+| "Fill a test webpage without screenshots" | Isolated allowed-origin DOM controls | M5 | Core V1 |
+| "Find/open a file I authorized" | Allowed-root metadata discovery + safe opening | M5 (limited) | V1 add-on |
+| "Open an approved app/project" | Typed native app launch, no shell interpolation | M5 (limited) | V1 add-on |
+| "Work on a custom-drawn canvas" | Opt-in narrow cropped image or unsupported result | M6 | Conditional |
+| "Show task status and why it failed" | Verified/blocked/unknown receipts, minimal logs | M3–M7 | Core |
+| "Work anywhere forever without another prompt/model" | Requires distinct runtime/permissions; **not** supplied by ChatGPT Web | Beyond V1 | Deferred |
 
-## Engineering feature groups
+## Engineering features and ownership
 
-| ID | Feature | Status | Milestone | Key quality requirement |
+| ID | Component | Phase | Status | Acceptance condition |
 |---|---|---|---|---|
-| F-01 | Foreground UIA Control View observation | Implemented prototype | M0 | No field values/screenshots; bounded nodes |
-| F-02 | Versioned JSON schema and parent-linked UI nodes | Implemented prototype | M0 | Short-lived IDs, explicit truncation |
-| F-03 | Process-isolated UIA worker and timeout | Planned | M1 | Hung provider can be terminated |
-| F-04 | Observation scope, filtering, privacy diagnostics | Planned | M1 | No excess data by default |
-| F-05 | Runtime error envelope and performance counters | Planned | M1 | Structured failures, no false success |
-| F-06 | Window/app identity and semantic target resolution | Planned | M2 | No stale/cross-window execution |
-| F-07 | Deny-by-default policy and approval binding | Planned | M2 | Each action checked locally |
-| F-08 | Dry-run and capability discovery | Planned | M2 | No side effects |
-| F-09 | UIA select/invoke/toggle/focus controls | Planned | M3 | Recheck precondition and verify result |
-| F-10 | Opt-in typing/set-value with target protections | Planned | M3 | Guarded input, no credential harvesting |
-| F-11 | Action receipts, cancellation and failure recovery | Planned | M3–M4 | Observable outcome, bounded wait |
-| F-12 | Batched task graph / guarded conditions | Planned | M4 | Less back-and-forth, not blind batching |
-| F-13 | Snapshot change reports / selective refresh | Planned | M4–M5 | Resync on drift; measure actual gains |
-| F-14 | Browser DOM + controlled navigation | Planned | M5 | Scope to authorized origin/task |
-| F-15 | Filesystem metadata search and safe opening | Planned | M5 | Allowed roots; symlink handling |
-| F-16 | Native process/app actions | Planned | M5 | No arbitrary shell interpolation |
-| F-17 | Custom app UI fallback | Planned | M6 | Explicit consent, targeted crop only |
-| F-18 | Cross-app capability routing | Planned | M5–M6 | One plan, multiple safe adapters |
-| F-19 | Security, log redaction and task authorization | Partially documented | M2–M7 | Tested implementation, not policy text alone |
-| F-20 | Benchmark and coverage matrix | Planned | M1–M8 | Reproducible success, latency, bytes |
-| F-21 | CLI/package/install/uninstall | Planned | M7–M8 | No privilege creep or stealth service |
-| F-22 | Optional workflows/plugins ecosystem | Deferred | After V1 | Design only if real use demands it |
+| F-01 | UIA Control View read-only inspector | M0 | **Done (prototype)** | Snapshot works without screens/field values |
+| F-02 | Versioned parent-linked JSON + node cap | M0 | **Done (prototype)** | Snapshot-local IDs and bounded output |
+| F-03 | Windows-MCP reuse feasibility/compatibility spike | M0.5 | Planned | Quantified wrap/native/hybrid choice |
+| F-04 | Representative fixture workflows + baseline metrics | M0.5 | Planned | 3 task definitions and read-only comparison |
+| F-05 | Isolated UIA process deadline + structured errors | M1 | Planned | Simulated hang safely terminated |
+| F-06 | Scoped observation/consent tiers + redaction | M1 | Planned | Unrelated secrets not exposed |
+| F-07 | App/window/session identification + supported patterns | M1 | Planned | Metadata sufficient to resolve test targets |
+| F-08 | Re-resolved unique semantic target + dry run | M2 | Planned | Wrong/stale/ambiguous target denied |
+| F-09 | Local policy and task-bound authorization | M2 | Planned | No unauthorized execute paths |
+| F-10 | Human takeover/session-state gate | M2–M3 | Planned | Locked/focus-stolen/user-active safely stops |
+| F-11 | Safe UIA actions via chosen adapter | M3 | Planned | Verified action from real ChatGPT Web turn |
+| F-12 | Action verification/receipts/unknown outcome | M3 | Planned | No false success or risky retry |
+| F-13 | Typed bounded task runner and local waits | M4 | Planned | 2 repeated multi-step demo workflows |
+| F-14 | Cancellation, conditional path, recovery budget | M4 | Planned | Interruptible, no unbounded loops |
+| F-15 | Scoped reinspection/delta optimization | M4+ | Conditional | Gains measured; safe full resync |
+| F-16 | Browser DOM + origin scope adapter | M5 | Planned | Isolated webpage workflow passes |
+| F-17 | Allowlisted native file/process adapters | M5 | Planned | No out-of-root traversal/shell injection |
+| F-18 | Adapter interface, capability negotiation | M1–M5 | Planned | Cannot bypass policy; unsupported explicit |
+| F-19 | Cropped visual fallback for custom UI | M6 | Conditional | Opt-in fixture proof or explicit deferral |
+| F-20 | Hardened audit/security/stop controls | M2–M7 | Planned | Threat/negative tests pass |
+| F-21 | Reversible install/uninstall, diagnostic tooling | M7 | Planned | Clean isolation smoke test |
+| F-22 | Cross-baseline benchmark, app support matrix and V1 docs | M8 | Planned | Reproducible evidence & ship decision |
+| F-23 | Another LLM backend / continuous autonomous reasoning | After V1 | Deferred | Separate cost/design/user approval |
+| F-24 | Multi-device, plugin marketplace, auto-start scheduling | After V1 | Deferred | Independent roadmap |
 
-## Scope clarifications
+## Side-effect categories
 
-- **Application class support is not a compatibility guarantee.** An app exposing only a bitmap or inaccessible custom canvas may require manual intervention or remain unsupported.
-- **Text capture is opt-in, not a default.** The current observer deliberately hides textbox values and list-entry names. Future tasks need specific justifications to collect more.
-- **File operations are dangerous.** Read/metadata search and opening an allowed file are separate from editing, overwriting, uploading or deleting it. Those need additional grants and verification.
-- **Internet/web tasks differ from browser UI.** A browser DOM adapter is not a universal authenticated-service API.
-- **Desktop Commander is transport, not SDB's authorization engine.**
-- **No hidden subagent.** ChatGPT Web remains the reasoning engine; local tasks must have known, deterministic conditional paths to proceed without another model turn.
-- **No universal "AI-free intelligence" claim.** SDB can execute deterministic logic without calling AI; unknown situations require planner intervention.
+- **READ:** metadata/observation; allowed only within task-authorized scope.
+- **REVERSIBLE:** focus or safe test navigation; requires approved task and target revalidation.
+- **WRITE:** typing and file changes; require explicit permission, scope and recovery/backup where meaningful.
+- **EXTERNAL:** sending, publishing, purchases, account modifications; excluded from MVP, individually authorized where ever supported.
+- **IRREVERSIBLE:** destructive actions; never auto-retry an uncertain result; excluded from general default automation.
 
-## Feature inclusion rule
+## Priorities and ownership
 
-Add features only if (1) they support a real owner workflow, (2) they can be permissioned/tested, (3) comparable upstream tools don't already solve them more economically, and (4) they do not shift the V1 finish line without an explicit decision.
+**Core must-have:** F-03–F-14, F-16, F-18, F-20–F-22. **Conditional:** F-15 and F-19 only if justified by measurements or real user tasks. **Deferred:** F-23/F-24.
 
-See [Delivery plan](DELIVERY_PLAN.md) and [Release gates](RELEASE_GATES.md).
+SDB does not aim to reproduce full Windows-MCP or Microsoft UFO. Native adapters are justified only for measured, missing functionality. Browser actions and native file operations maintain separate scope policies.
+
+## Status rule
+
+New feature planning must identify user workflow, threat class, existing alternative, observable postcondition and benchmark/test gate. Checkmarks alone do not establish completion.
+
+See [Delivery plan](DELIVERY_PLAN.md), [Roadmap](ROADMAP.md) and [Release gates](RELEASE_GATES.md).

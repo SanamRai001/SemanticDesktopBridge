@@ -49,17 +49,19 @@ Enable a user to ask **this normal ChatGPT Web conversation** to perform approve
 
 ## Project milestones
 
-**Note:** This original PRD summarizes M0–M4 (the MVP). The detailed delivery plan now extends through M8 (V1) in [Delivery plan](DELIVERY_PLAN.md), with feature coverage in [Feature catalog](FEATURE_CATALOG.md) and release criteria in [Release gates](RELEASE_GATES.md).
+**Note:** The **canonical accepted v2 delivery plan** is [Delivery plan](DELIVERY_PLAN.md), starting with new **M0.5** early reuse/feasibility testing, then M1–M4 for the MVP and M5–M8 for bounded V1. This section is an earlier high-level MVP summary; the detailed v2 gates and scope take precedence. See [Feature catalog](FEATURE_CATALOG.md), [M0.5 checklist](M0_5_EXECUTION.md) and [Release gates](RELEASE_GATES.md).
 
 **M0 (done):** private GitHub repository, isolated Windows checkout, architecture notes, first observer and smoke test.
 
-**M1 (in progress):** one-shot read-only inspector, process-isolated timeout, schema validation, and measured tests against multiple application classes.
+**M0.5 (next):** compare the existing inspector against Windows-MCP, verify ChatGPT Web/Desktop Commander transport and choose wrapper/native gap/hybrid/stop with evidence.
+
+**M1 (planned):** harden read-only observation, worker timeout, scoped identities and action affordances; the first real desktop action remains blocked until M2 authorization gates pass.
 
 **M2:** safe target-resolution-only API, explicit scope policies, revalidation and negative tests. No clicks.
 
-**M3:** limited approved actions in a disposable test application, audit and recovery, then a cautious app expansion.
+**M3:** prove one harmless, approved, verified GUI action from **regular ChatGPT Web** via Desktop Commander and SDB on a disposable test application; enforce human takeover and safe unknown results.
 
-**M4:** multi-app adapter interface, batching, structured state changes and measured performance against an established baseline.
+**M4 (MVP):** locally verified bounded multi-step execution for at least two supported workflows at fewer remote round trips and no lower success than a click-by-click baseline. **M5–M8 (V1):** restricted browser/native adapters, optional targeted visual fallback, operational hardening and comparative final evaluation.
 
 Each milestone requires a recorded test result. A feature is not complete because a file exists or code compiles.
 

@@ -1,6 +1,6 @@
 # SDB semantic observation protocol
 
-**Version:** current `0.1.0` (implemented); candidate `0.2` features below are design proposals only.
+**Version:** current `0.1.0` (implemented); candidate `0.2` features below are design proposals only. **Accepted architecture direction:** [Delivery plan v2](DELIVERY_PLAN.md) and [M0.5 execution](M0_5_EXECUTION.md). No action endpoint is implemented.
 
 ## 1. Purpose and transport
 

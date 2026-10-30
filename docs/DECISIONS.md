@@ -58,3 +58,42 @@ Each decision identifies a choice and rationale. **Accepted** decisions describe
 - Public licensing and dependency review if the repository is eventually made public.
 
 Record outcome, alternatives, rationale, evidence and migration implications when resolving each.
+
+## Accepted plan revision — 2026-10-30
+
+### ADR-008: Adopt the architecture critique as delivery plan v2
+
+- **Status:** accepted 2026-10-30 by user request to replace the earlier plan.
+- **Decision:** `DELIVERY_PLAN.md`, `ROADMAP.md`, `FEATURE_CATALOG.md` and `RELEASE_GATES.md` v2 supersede the v1 delivery sequence recorded at commit `7037f11`. Keep `ARCHITECTURE_PLAN_CRITIQUE_2026-10-30.md` as the rationale/history, not as an alternative active plan.
+- **Reason:** v1 delayed upstream comparison until M8, placed the first actual ChatGPT-to-desktop proof too late, and made custom-canvas support an implicit V1 dependency.
+- **Consequence:** add M0.5 reuse/transport assessment; first real approved action at M3, bounded workflow MVP at M4, narrower supported V1 rather than universal-app promises.
+
+### ADR-009: SDB is a policy/orchestration layer; benchmark existing tools first
+
+- **Status:** accepted as a direction; final adapter selection pending M0.5 evidence.
+- **Decision:** evaluate Windows-MCP before building native UIA action infrastructure. Choose `WRAP_UPSTREAM`, `NATIVE_GAP`, `HYBRID` or `STOP` with measurements.
+- **Reason:** we should not replicate capable upstream automation without a concrete gap. Microsoft UFO remains an architectural research reference, not a required runtime or fork.
+- **Consequence:** implementation choice is **not predetermined**; no unreviewed upstream install or new public network listener.
+
+### ADR-010: Authorization precedes input, but first proof comes early
+
+- **Status:** accepted.
+- **Decision:** M0.5 is read-only, M1 improves observation, M2 enforces task-specific consent, scope, target revalidation and dry-run negative tests; M3 then demonstrates one harmless action from normal ChatGPT Web.
+- **Reason:** prove the actual product without weakening the security boundary or spending months on speculative architecture.
+- **Consequence:** no click/type handlers until M2 gates pass. SDB policy governs its entrypoints, not arbitrary other Desktop Commander commands.
+
+### ADR-011: V1 capability-based and benchmark-driven
+
+- **Status:** accepted.
+- **Decision:** ship tested native Windows UI and one isolated browser workflow plus permitted selected native/file operations; visual fallback is opt-in and may be explicitly deferred after evaluation.
+- **Reason:** no desktop automation architecture can guarantee complete control of custom-drawn applications; small verified scope is more honest and maintainable.
+- **Consequence:** document unsupported apps; the M4 MVP must demonstrate fewer remote round trips at no worse task success; stop/pivot if these gains cannot be justified.
+
+### ADR-012: Local outcomes and human takeover are first-class
+
+- **Status:** accepted as design requirement, not yet implemented.
+- **Decision:** action states distinguish `attempted`, `verified`, `unknown`, `blocked`, `unsupported`, `needs_review`; the user can interrupt and take back input control. Unknown side effects are not blindly retried.
+- **Reason:** GUI actions are not transactions; false success and duplicate external side effects are unacceptable.
+- **Consequence:** policy/identity/stop/timeout tests block action-enabled release; a task can always end in an honest `unknown` state.
+
+**Traceability:** [Canonical v2 delivery plan](DELIVERY_PLAN.md), [M0.5 execution checklist](M0_5_EXECUTION.md), [Release gates](RELEASE_GATES.md), [Historic critique](ARCHITECTURE_PLAN_CRITIQUE_2026-10-30.md).

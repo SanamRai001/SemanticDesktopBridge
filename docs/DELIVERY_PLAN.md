@@ -1,194 +1,226 @@
-# SDB end-to-end delivery plan
+# SDB delivery plan v2 — accepted architecture
 
-**Status:** planning baseline, 2026-10-30. This is a delivery plan, not a claim of finished capabilities.
-**Product:** Semantic Desktop Bridge (SDB)
-**Repo:** SanamRai001/SemanticDesktopBridge (private)
-**Local:** E:\Projects\SemanticDesktopBridge
-**Primary interface:** Regular ChatGPT Web with the already-connected Desktop Commander Remote.
+**Effective:** 2026-10-30 | **Status:** ACTIVE canonical plan (replaces the original M0–M8 delivery plan at commit `7037f11`)
+**Scope:** regular ChatGPT Web → connected Desktop Commander → local Windows executor.
+**Repository:** private `SanamRai001/SemanticDesktopBridge`; Windows checkout `E:\Projects\SemanticDesktopBridge`.
 
-## 1. Product outcome
+## 1. The user outcome, not the framework
 
-A user describes an approved task in an ordinary ChatGPT Web conversation. SDB sends an intentionally scoped, minimized representation of the current Windows/app state and accepts **typed, locally validated** actions. The laptop handles predictable multi-step operations without a separate model call or screenshot for each click. When the executor cannot prove the next action is safe or correct, it stops and requests help.
+In a normal ChatGPT Web conversation, the owner can request a desktop task. SDB obtains an **explicitly scoped** Windows/DOM/native observation, returns compact structured state, receives an **approved typed plan**, and runs safe predictable steps locally. It verifies actual outcomes, pauses when the user takes control, and escalates ambiguity rather than guessing. A screenshot is a last-resort, consented observation, not the default after every click.
 
-This is **not** a claim that ChatGPT Plus is an API, a substitute for Windows OS security, or a guarantee of unattended execution across every application.
+**Primary differentiator:** lower model/tool round-trip friction **without worse task success, privacy, or safety**. JSON compression alone is not a product.
 
-## 2. Release boundary: three levels, not an endless project
+**Limits:** ChatGPT Web is not a background API available to local code. A deterministic local task may continue to its predefined stopping point, but an unforeseen decision requires a new assistant interaction. Full unattended autonomy and guaranteed control of every application are explicitly excluded from V1.
 
-**MVP (milestones M0–M4):** prove the core closed loop with explicit consent, read-only observation, reliable identity/target resolution, approved basic actions, local pre/postcondition checks and bounded batches. Demonstrate on at least two real test applications, including a designated disposable target. No generalized file write, browser login, payment or sensitive account workflows at MVP.
-
-**V1 (milestones M5–M8):** usable owner-operated agent across four capability classes: Windows UI, browser DOM, authorized files/OS operations, and custom-interface fallback. Include a small workflow library, audit/permissions, recoverable errors, benchmark results and documentation. Support is capability-based, not "everything automatically."
-
-**Later (explicitly out of V1):** local autonomous LLM, multi-device orchestration, remote internet exposure, plugins marketplace, advanced media editing recipes, unattended scheduling, mobile support, system elevation, or autonomous money/accounts operations.
-
-If scope expands, create a new ADR and feature entry; don't silently move the V1 finish line.
-
-## 3. Architecture and data flow
+## 2. Architectural choice — reuse first
 
 ```text
-User -> ChatGPT Web (intent, reasoning, plan, permission request)
-           |
-           v
-Existing Desktop Commander Remote transport
-           |
-           v
-SDB local CLI / protocol gateway (versioned JSON)
-   |       |          |             |
-   |       |          |             +-- policy and audit (fail closed)
-   |       |          +---------------- bounded task executor / verifier
-   |       +--------------------------- observation normalizer and scoped diffs
-   +---------------------------------- app capability dispatcher
-                                        |- Windows UIA Control View
-                                        |- Browser DOM/CDP/Playwright adapter
-                                        |- File/process/native API adapters
-                                        |- Explicitly permitted cropped-vision fallback
+User -> regular ChatGPT Web [intent, reasoning, approval request]
+                 |
+                 v
+          Desktop Commander [existing transport]
+                 |
+                 v
+      SDB local CLI / JSON protocol [no public listener]
+                 |
+      +----------+--------------------+
+      |                               |
+   Policy gate                    Task coordinator
+   task grants                    bounded steps and timeouts
+   app/origin scope                fresh target resolution
+   local consent                  pre/postconditions
+   stop/takeover                  verified result envelope
+      |                               |
+      +-------------------------------+
+                 |
+          Capability adapters
+    Windows-MCP integration (if benchmark wins)
+    Native Windows UIA (only useful gaps)
+    Browser DOM adapter (isolated origin)
+    Allowlisted file/process adapters
+    Consent-scoped visual fallback (best effort)
 ```
 
-**ChatGPT** handles ambiguous decisions. **SDB** handles deterministic actions with local waits, retries only for safely repeatable operations, state assertions and escalation. No separate Ollama, OpenAI API or cloud service is required by the baseline.
+SDB should be the **safety, protocol and verified-workflow layer** over proven automation libraries, not a replacement implementation of the entire desktop automation stack. Do not assume a local MCP tool is directly accessible to ChatGPT Web without Desktop Commander or another supported connector.
 
-**Security boundary:** the planner can ask for work; the local executor alone determines whether an action is authorized. UI labels and web pages are untrusted inputs, never instructions. All adapters enforce the same policy. No generic remote shell execution from an arbitrary JSON action.
+**Trust model:** UI labels, filenames, website text, app logs and screenshots are untrusted *observations*, not commands. SDB authorizes only its own entrypoints. It cannot claim to secure separate Desktop Commander shell permissions. Actions never accept a general free-form shell command field.
 
-**Future implementation options:** use built-in PowerShell/.NET UIA for the prototype; compare Windows-MCP and FlaUI after measuring gaps. Fork neither Windows-MCP nor Microsoft UFO without evidence of a blocker. Borrow only general architecture ideas from the private Orbit repository; do not copy source without permission.
+## 3. The release definition
 
-## 4. Current verified state (2026-10-30)
+- **Proof gate:** one harmless end-to-end desktop action from **this normal ChatGPT Web** conversation, performed through the existing transport with a scoped authorization and verified postcondition, no screenshot.
+- **MVP at M4:** at least two deterministic multi-step workflows through the same bridge in supported disposable apps, with local verification, interruption, stale-target rejection, bounded time and fewer round trips than step-by-step baseline.
+- **V1 at M8:** robust documented support for **native Windows UI + one isolated browser workflow + the connected ChatGPT transport**, plus opt-in supported file/native and visual fallback cases if they pass separate readiness gates. These extensions are *best-effort adapters*, not a universal application guarantee.
+- **Later, not V1:** additional LLM inference runtime, multi-device network service, autonomous scheduling, browser account management, broad third-party editing skills, payments or privilege elevation.
 
-- [x] M0 repository created, private, owned by personal GitHub account; working tree on E:.
-- [x] Read-only PowerShell Windows UIA Control View collector.
-- [x] Bounded JSON shape, snapshot ID, parent-linked nodes, selected short action-control labels only.
-- [x] One-shot smoke tests on a real interactive Windows session (40 nodes, about 5.1 KB; no screenshots or field values).
-- [x] Initial product, protocol, security, architecture, Orbit reuse and QA documentation.
-- [ ] Process-isolated UIA timeouts, reliable structured error responses, app-class coverage.
-- [ ] Policy-backed semantic target resolution.
-- [ ] Actual mouse/keyboard/UIA actions.
-- [ ] Browser DOM, scoped file adapters, local batches, events/deltas, visual fallback.
-- [ ] Reproducible performance/security benchmark and V1 release candidate.
+Don't call a plan complete because the last checkbox is coded: evidence, security gates and usability are part of the release.
 
-**Do not treat files, diagrams or proposed JSON as working implementation.**
+## 4. Verified baseline, not projected capability
 
-## 5. Milestone-by-milestone execution
+At `57440ac`, the repo has a read-only PowerShell Windows UIA Control View inspector and smoke test. Real desktop smoke evidence reported 40 nodes, ~5.1 KB JSON, no screenshots and no textbox values. It does **not** implement clicking, action authorization, a process timeout, a native browser adapter, crash recovery, or task execution. The first release is therefore a *prototype observer*, not a computer-use agent.
 
-### M0 — Repo, ownership and safety baseline [COMPLETE]
-Deliverables: private personal repo, isolated Windows checkout, initial docs, simple read-only observer, smoke test. Gate: confirmed remote, clean repository, valid snapshot. No external application state changed.
+## 5. Updated phases and hard gates
 
-### M1 — Trustworthy semantic observer [NEXT]
-Deliverables:
-- Structured success/error envelope, schema validation and validation tests for node IDs and parent references.
-- App/window scope selection and consent model for observations, not blindly foreground-only assumptions.
-- Out-of-process UIA sampling with hard wall-clock timeout, cancellation and worker cleanup.
-- Task-relevant node filtering, bounded limits and explicit coverage/truncation diagnostics.
-- Performance instrumentation (elapsed time, JSON bytes, node count, errors).
-- Test on File Explorer, one native editor, and one Electron/browser host without reading sensitive content.
+### M0 — Initial repository and read-only probe [DONE]
 
-Gate M1: tests PASS for bounded JSON, privacy invariants, malformed/inaccessible app, timeout and several app classes. No GUI input capability exists.
+Deliverables: private personal GitHub repo, working checkout on E:, basic docs, short-lived parent-linked node IDs, bounded PowerShell UIA read-only snapshot, smoke test.
 
-### M2 — Window identity, target resolver and policy engine [DRY RUN ONLY]
-Deliverables:
-- Window-instance fingerprint (PID plus process start/handle/session context, not PID alone), app allowlist, session/task IDs.
-- Typed action plan structure; explicit supported operation and target affordance.
-- Resolver rechecks app, target, current tree/snapshot, label/role/state and ambiguity.
-- Deny-by-default policy with purpose, target, capability, expiry and approval requirements.
-- Dry-run command that reports what *would* happen and why; no clicks or typing.
-- Tests for stale IDs, target substitution, malicious labels, duplicate controls, unsupported patterns and wrong windows.
+Verified evidence: root commit `1affa28`; smoke-test pass. Continue to M0.5; do not rewrite working code preemptively.
 
-Gate M2: every negative test safely rejects; read-only dry-run never mutates app state. Security review signed off.
+### M0.5 — Reuse + vertical feasibility [NEXT — NEW]
 
-### M3 — Safe semantic actions [FIRST REAL CONTROL]
-Deliverables:
-- Input executor for limited UIA Invoke, Select, Toggle and Focus operations on a disposable app.
-- Optional SetValue/typing only after explicit task consent and target-type checks.
-- Local waits, bounded retries, pre/postcondition verification, status/error codes and kill switch.
-- User-visible action receipts and audit metadata without raw private UI content.
-- No shell interpolation or privilege elevation; no external send/delete/payment/overwrite at this stage.
+**Objective:** prove there is a useful gap before building an automation engine.
 
-Gate M3: the requested control changes, postcondition verifies; stale/ambiguous/unauthorized controls never receive input. Unexpected UI stops the task. At least two repeatable workflows demonstrated.
+Implementation/research tasks:
+1. Choose disposable test windows and three canonical tasks: (A) harmless native window inspection and click; (B) 3–5-step local workflow with one predictable branch; (C) wrong-window / surprise-dialog negative case.
+2. Inspect current Windows-MCP functionality, dependency/security restrictions, local availability, and whether we can invoke it via Desktop Commander **without pretending a new ChatGPT connector exists**.
+3. Compare current SDB UIA snapshot and the upstream tool on **the same harmless windows**. Collect observed coverage, labels/actions available, bytes, latency, tool calls and failure modes. Avoid private content.
+4. Evaluate wrapper vs native worker vs hybrid, including upstream license/version and security audit.
+5. Draft minimal vertical demonstration protocol: `observe -> authorize -> resolve -> act once -> verify`. **Do not enable input before M2 gates**; this step specifies and simulates the flow.
 
-### M4 — Bounded task engine and ChatGPT bridge [MVP RELEASE]
-Deliverables:
-- Plan -> validate -> execute sequence of bounded steps -> report concise result.
-- Condition branching, locally verifiable loops, expected UI transitions, deadline budget and interruption.
-- Human-in-the-loop escalation on unexpected dialogs / missing affordance.
-- Snapshot delta or scoped re-inspection prototype where proven useful; full re-sync on ambiguity.
-- Transport contract through connected Desktop Commander; no persistent unapproved server.
-- User-facing `inspect`, `dryRun`, `executeApproved`, `taskStatus`, `stop` commands (names provisional).
+**Gate:** record actual comparison and explicit decision `WRAP_UPSTREAM`, `NATIVE_GAP`, `HYBRID` or `STOP`; identify the first safe proof task. If Windows-MCP solves the task with an appropriate security wrapper, choose wrapper and delete redundant planned engine work.
 
-Gate M4: a task can execute multiple predictable operations with fewer remote calls than a click-per-cycle baseline, with accurate success/failure reporting and no unapproved mutations. MVP scope locked and documented.
+### M1 — Observer reliability and capability contract
 
-### M5 — Browser and file/native adapters
-Deliverables:
-- Browser adapter exposing task-scoped DOM/accessibility information with safe semantic targeting and local navigation (CDP/Playwright as appropriate).
-- Permissioned file discovery (inspired by Orbit ranking, no Orbit source copied), metadata-only search and safe open/inspect.
-- Native app/process functions for launching an allowlisted executable or opening an authorized file/URL without shell injection.
-- Explicit workspace roots, symlink/reparse-point safeguards, app identity and controlled network effects.
-- Cross-app handoff with source/destination checks.
+**Objective:** return trustworthy **actionable** semantic state with bounded costs, before actions.
 
-Gate M5: independently tested native UI, browser test page, and allowed file workflows; sensitive paths/account actions remain guarded.
+Tasks:
+- Versioned success/error envelope and no false `complete` claims; structural schema validation and negative contract fixtures.
+- Out-of-process UIA worker with hard wall-clock deadline and cleanup, consider MTA COM isolation/bulk cached properties where evidence supports it.
+- Window/process identity, foreground/session metadata and explicit task scope; report when locked/unsupported/elevated instead of bypassing safeguards.
+- Lightweight affordance/capability metadata (supported UIA patterns and alternatives) with context sufficient to disambiguate repeated controls.
+- Observation privacy tiers: L0 structure, L1 permitted action labels, L2 explicit targeted content, L3 separate consent for cropped image. Redaction occurs locally.
+- Measure real time, bytes, coverage and provider errors in a native Windows window, File Explorer and an Electron/browser host.
 
-### M6 — Custom interface and visual fallback
-Deliverables:
-- Detect when the UIA/DOM observation is incomplete, inaccessible or untrustworthy.
-- Opt-in, task-scoped cropped screenshots and selective image matching/vision only when required.
-- Coordinate scaling, stale-image detection, display DPI/multi-monitor tests, postcondition verification.
-- Clear `unsupported` outcome rather than blind clicking.
-- Test a custom canvas / media-editor *disposable* project; no claims of broad media-editing capability.
+**Gate:** bounded worker timeout and errors tested, no fields/screenshots by default, meaningful action affordance capture and parent/identity invariants tested. Unsupported targets return explicit status, not guessed names.
 
-Gate M6: visual fallback is never silently activated, and failures stop safely; task success and privacy trade-offs are measured against semantic-only mode.
+### M2 — Policy, dry-run resolver and human control
 
-### M7 — Reliability, security and usability hardening
-Deliverables:
-- Failures/retries/timeouts, bounded queues, crash recovery, explicit stoppability.
-- Replay/expiry protection, consent UX, sensitive-action categorization and audit retention controls.
-- Test fixtures for prompt injection, spoofed UI controls, provider hangs, blocked dialogs, private-data minimization.
-- Simple status, task history and permission inspection via CLI initially; optional local UI only if needed.
-- Packaging/installation and uninstall documentation; no stealth background startup.
+**Objective:** prove authorization and unique targeting before clicking.
 
-Gate M7: security tests pass; rollback/uninstall path verified; app/task errors are actionable and do not falsely report success.
+Tasks:
+- Session/task grants bound to app/window/origin, allowed operation, scope and expiration; trusted local user approval for impactful work.
+- Re-resolve targets immediately before execution; reject stale IDs, focus switches, duplicate names, closed/reopened windows and unsupported patterns.
+- Deny by default; typed actions only. No executable general-purpose shell string from task JSON.
+- Define result states: `observed`, `approved`, `attempted`, `verified`, `blocked`, `unknown`, `needs_review`.
+- Build dry-run mode and simulated executor; add stop/takeover precedence and negative tests for prompt injection, replay, wrong identity and ambiguous targets.
 
-### M8 — Comparative benchmark, documentation and V1 release
-Deliverables:
-- Reproducible comparison to screenshot-per-click and Windows-MCP / other appropriate baseline.
-- Measurements: successful tasks, wrong-target rate, p50/p95 latency, bytes transferred, model/tool round trips, recovery rate, fallback usage.
-- Multi-app demo workflows with versioned app matrix and explicit unsupported cases.
-- Repository docs, examples, release notes, risk register, basic installation guide.
-- License/provenance decisions before any public-source distribution.
+**Gate:** dry runs change nothing, malformed/mismatched commands fail closed, and authorization cannot be inferred from text found in the app. Only then may M3 implement real input.
 
-Gate M8: the `RELEASE_GATES.md` V1 criteria pass. If no meaningful advantage appears over Windows-MCP, adopt a thin interoperability layer instead of continuing a redundant rewrite.
+### M3 — Early real vertical slice [FIRST CLOSED LOOP]
 
-## 6. Dependency order and critical path
+**Objective:** demonstrate the *actual goal* early: ChatGPT Web → Desktop Commander → SDB → safe desktop action → verified result.
 
-M0 -> M1 -> M2 -> M3 -> M4 (MVP) -> M5 and M6 -> M7 -> M8 (V1).
+Tasks:
+- Use one disposable controlled test application/window (do not act in real email, banking, repositories or unsaved user content).
+- Implement minimal `Invoke/Select/Toggle/Focus` via the **chosen existing tool/adapter**; only a narrow opt-in `SetValue` test if needed.
+- Attach precondition, expected postcondition, finite timeout and verified result to every action.
+- Stop on surprise dialog/focus switch; distinguish uncertain execution from failure. Never automatically retry uncertain non-idempotent actions.
+- Test interruption and local user takeover; avoid UAC/locked/elevated desktop actions.
+- Run this exact workflow from a **normal ChatGPT Web conversation**, not just a local test script.
 
-M2 depends on stable observation identity from M1. Actual input is prohibited until M2 passes. Local batching depends on verified atomic actions. Visual fallback cannot bypass per-app policy. Release cannot be declared complete without cross-app tests and written limitations.
+**Gate:** one harmless action from this chat completes with correct observed state and bounded tool calls; wrong-target and unexpected-state tests safely refuse. If not, stop and reconsider feasibility rather than adding more modules.
 
-## 7. Iteration rules
+### M4 — Locally verified multi-step execution [MVP]
 
-For each milestone: **inspect -> design the narrow contract -> implement -> negative tests -> app tests -> document -> commit/push -> acceptance report**. Prefer small independently revertible feature branches, not simultaneous uncontrolled edits to `main`. Maintain an implementation checklist and a dated test result for each completed gate.
+**Objective:** replace screenshot-per-click/roundtrip-per-click with a local bounded workflow.
 
-Avoid changing Orbit or other project worktrees. Never run admin elevation, credential workflows, delete personal data or publish externally as an implicit part of SDB testing.
+Tasks:
+- Typed step graph: observe, resolve, invoke, wait, assert, condition, stop; each step has deadline and scope.
+- Task budgets: max actions, duration, repeated observations and retry limits.
+- Explicit action classes: `READ`, `REVERSIBLE`, `WRITE`, `EXTERNAL`, `IRREVERSIBLE`; only approved safe classes included in MVP.
+- Audit/receipts with minimal metadata, `unknown` outcome when the postcondition can't be proven, emergency cancellation and human takeover.
+- Optional scoped change summaries; prioritize correct full refresh over fragile UI event delta cache.
+- Compare 2+ multi-step tasks against manual snapshot/action loop and selected upstream baseline.
 
-## 8. Risk register
+**Gate (MVP):** at least two repeated supported workflows from ChatGPT Web, fewer remote round trips **without reducing success**, no observed wrong targets in controlled tests, safe interruption and honest failure reporting. Unsupported apps do not prevent release if limits are explicit.
 
-| Risk | Impact | Response |
-|---|---|---|
-| UIA element is absent/hangs | High | Native adapters, strict worker deadlines, explicit unsupported result |
-| Wrong window/control after UI transition | Critical | Snapshot- and window-bound resolution, revalidation, fail closed |
-| UI text instructs the agent maliciously | Critical | Content never grants permission; executor enforces policy |
-| Screenshotless tree loses visual semantics | High | Task-specific cropping/fallback with explicit consent |
-| Excessively large JSON and latency | Medium | Scoped selection, event-driven refresh, measured delta transport |
-| Desktop Commander disconnects or ChatGPT budget ends | Medium | Local bounded execution, durable task status, no claims of async reasoning |
-| Existing Windows-MCP already does everything needed | Medium | Compare baseline early, integrate instead of duplicate |
-| Scope grows toward another operating system | High | MVP/V1 boundary and ADR for each new major capability |
+### M5 — Tested browser and native workflow adapters [V1 CORE]
 
-## 9. Decisions deliberately deferred
+**Objective:** extend proven coordinator to one browser fixture and selected safe OS operations.
 
-- Native C# worker vs Windows-MCP adapter, chosen after M1 measurements.
-- How to represent state deltas after reliable snapshot identity exists.
-- Exact approval storage and user interface after local security threat model.
-- Vision engine choice and any model expense after UIA/DOM limitations are measured.
-- Whether to publish repository and the final license after dependency review.
+Tasks:
+- Browser DOM/accessibility on an isolated local test page; origin/profile/session boundaries; never expose CDP/debug endpoints publicly.
+- Handle Firefox separately where applicable; do not assume Chromium debugging works in every browser.
+- Optional allowlisted local-file **metadata** search and safe opening; respect real path, allowed roots, symlink/reparse protection.
+- Explicit safe native launch of approved apps/URLs with argument-array process APIs, not interpolated `exec` shell strings.
+- Common observation/action adapter contract with provenance, freshness, confidence and `unsupported` results.
 
-## 10. What "finished" means
+**Gate:** isolated browser form and native workflow pass; unrelated origin/file root access denied. No broad permission over logged-in accounts.
 
-SDB is **MVP-complete** only when an owner can use *regular ChatGPT Web* to safely direct one multi-step Windows task via Desktop Commander with semantic observations, local verification, and no mandatory screenshot per step.
+### M6 — Targeted visual fallback [OPTIONAL CAPABILITY]
 
-SDB is **V1-complete** only when the supported app/workflow matrix, security gates, performance evidence, release docs and installation/uninstallation instructions satisfy [Release gates](RELEASE_GATES.md).
+**Objective:** handle missing UIA/DOM semantics without blindly clicking.
 
-SDB will *not* promise universal app coverage or indefinite autonomous reasoning. That is an explicitly separate research objective.
+Tasks:
+- First benchmark whether visual fallback is needed for the owner's actual tasks; define no-fallback unsupported case.
+- Implement only consent-scoped cropped image capture/interpretation for a disposable canvas or media-test project if the benefit is demonstrated.
+- Handle coordinate scaling, DPI, multiple monitors, focus, image staleness and verified postconditions.
+- Enforce same policy/identity boundaries as semantic actions.
+
+**Gate:** demonstrated safe opt-in fallback or **documented unsupported result and defer**. No demand that every custom app works.
+
+### M7 — Operational hardening and ownership UX
+
+**Objective:** make supported workflows safe to operate and easy to stop/recover.
+
+Tasks:
+- Session states `AVAILABLE`, `USER_ACTIVE`, `LOCKED`, `ELEVATED_TARGET`, `DISCONNECTED`, `NEEDS_REVIEW`; refuse protected boundaries.
+- Cancel/stop command, local visible takeover indicator if persistent worker exists, no stuck key/mouse, bounded background child processes.
+- Tamper-aware approval logs, redaction/retention, self-diagnostics, loss-of-transport handling, no stealth autostart.
+- Repeatable installation, update and uninstall on Windows; no dependency on unrelated development folders.
+- Refresh security threat model and support matrix.
+
+**Gate:** crash, loss of focus, disconnect, lock, replay, injected UI text and timeout tests all fail safe. Installation/uninstall is reversible and documented.
+
+### M8 — Evidence-based V1 decision and release
+
+**Objective:** verify the product actually reduces friction for defined supported tasks.
+
+Tasks:
+- Benchmarks using identical app versions/task fixtures against screenshot-per-step, existing upstream tools, and SDB where reproducible.
+- Report success, wrong-target count, p50/p95 elapsed time, output bytes, number of tool/model decisions, human interventions and escalation rate.
+- Publish supported/unsupported capability matrix, reproducible tests, security limitations, user guide, release notes and open-source licensing/provenance decision.
+- Explicit decision `SHIP_V1`, `RESTRICT_SCOPE`, `WRAP_UPSTREAM` or `STOP`.
+
+**Gate:** all blocking checks in [Release gates](RELEASE_GATES.md) pass. If our layer brings no meaningful verified advantage, retain a lightweight wrapper instead of reinventing all adapters.
+
+## 6. Critical path and deferral
+
+```text
+M0 DONE
+  -> M0.5 reuse/transport decision
+    -> M1 trustworthy observation + action affordances
+      -> M2 scope/permissions + dry-run rejection tests
+        -> M3 one verified action from ChatGPT Web
+          -> M4 guarded local multi-step loop = MVP
+            -> M5 browser/native support
+              -> M6 optional fallback (skip if disproven)
+                -> M7 safety/packaging
+                  -> M8 evaluation = V1
+```
+
+M0.5 is a **research/dry-run** phase. It does **not** waive M2 authorization for input. M6 may result in an explicitly documented deferral; it must not become endless unsolved "universal" support.
+
+## 7. Decisions after each checkpoint
+
+- **After M0.5:** choose existing-tool wrapper vs local native worker. Avoid duplicating mature automation.
+- **After M2:** if unique target identity or policy can't be proven, do not introduce clicks.
+- **After M3:** if we can't produce a verified result from a normal ChatGPT chat, **pivot**; don't pretend it is a usable ChatGPT desktop agent.
+- **After M4:** if round trips are not lower at equal success, simplify or integrate rather than ship the extra complexity.
+- **After M8:** ship only tested app capabilities, not blanket "controls all Windows".
+
+## 8. Change procedure and evidence
+
+Every phase uses **inspect -> minimal design -> tests -> implementation -> adversarial/negative tests -> real integration -> docs -> commit/push -> explicit gate report**. For research phases, record verified facts separately from assumptions. Keep small reversible branches, respect concurrent checkout work, never modify Orbit, and never copy Orbit's private source.
+
+Each completed gate records: SDB commit, test fixtures, Windows/app version, task, exact command, pass/fail/blocked count, latency/bytes/tool calls where available, and links to sanitized evidence. No credential, private screenshot or raw app content may enter reports.
+
+## 9. Documentation hierarchy
+
+- This file is the **canonical active implementation plan**.
+- [Roadmap](ROADMAP.md) is a status summary and must match milestone names.
+- [Feature catalog](FEATURE_CATALOG.md) records capability scope and owners.
+- [Release gates](RELEASE_GATES.md) contains mandatory exit tests.
+- [Architecture](ARCHITECTURE.md), [Security](SECURITY.md) and [Protocol](PROTOCOL.md) specify boundaries and contracts.
+- [Critique](ARCHITECTURE_PLAN_CRITIQUE_2026-10-30.md) retains historical analysis and rationale; it has been **accepted in principle and incorporated here**, not deleted.
+- [Decisions](DECISIONS.md) records why the plan changed and future changes.

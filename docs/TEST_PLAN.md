@@ -1,6 +1,6 @@
 # SDB test strategy and acceptance gates
 
-**Status:** planned validation plus existing smoke-test evidence. Tests described here are **not automatically passed**.
+**Status:** planned validation plus existing smoke-test evidence. Tests described here are **not automatically passed**. The [accepted v2 delivery plan](DELIVERY_PLAN.md) adds M0.5 reuse feasibility and an early verified ChatGPT→desktop action at M3.
 
 ## Principles
 
@@ -15,6 +15,17 @@
 The original Phase 1 smoke test was run on the connected Windows 11 laptop using `scripts/smoke-test.ps1`. It returned `status=PASS`, schema `0.1.0`, `40` nodes, `0` skipped nodes, approximately `5115` JSON bytes, `screenshotUsed=false`, `valuesRead=false`. The 40-node capture was `truncated=true` after the collector's limit fix. A single-node budget test returned exactly one node and `truncated=true`.
 
 These results establish only a read-only one-shot snapshot. They **do not** establish safe UI action execution, application coverage, full redaction, reliable timeout behavior, or general desktop autonomy.
+
+## M0.5 — New early feasibility and reuse gate (NOT RUN)
+
+- Define three disposable proof scenarios, including one intentionally changed window or unexpected dialog.
+- Re-run SDB read-only smoke test against approved fixture and record wall time, bytes and node coverage.
+- Inspect a pinned Windows-MCP version, its install/security boundary, and whether its tools are callable through existing Desktop Commander (do not assume direct ChatGPT exposure).
+- If feasible, compare a **read-only** Windows-MCP snapshot and SDB on the same window; record missing/extra controls, payload bytes and elapsed time.
+- Verify one normal ChatGPT Web → Desktop Commander → SDB inspect round trip. No input events allowed in this phase.
+- Choose `WRAP_UPSTREAM`, `NATIVE_GAP`, `HYBRID` or `STOP` with evidence and write an ADR before implementing more automation.
+
+**Gate:** [M0.5 execution checklist](M0_5_EXECUTION.md); original M1–M8 checks are subordinate to the accepted [Delivery plan v2](DELIVERY_PLAN.md).
 
 ## Core Phase 1 contract tests
 
@@ -38,9 +49,9 @@ These results establish only a read-only one-shot snapshot. They **do not** esta
 | App class | Example | Observation | Dry-run action | Actual action |
 |---|---|---|---|---|
 | Native Win32/UWP | Notepad, File Explorer | Pending manual verification | Phase 2 | Phase 3 |
-| Browser DOM | Edge/Chrome test page | Pending | Phase 4 | Phase 4 |
-| Electron | VS Code disposable window | Pending | Phase 4 | Phase 4 |
-| Custom canvas | CapCut blank/disposable project | Pending | Phase 4 fallback research | Phase 4+ |
+| Browser DOM | Isolated Chrome/Edge or Firefox test page | Pending | M5 | M5 |
+| Electron | VS Code disposable window | Pending | M2–M5 as supported | M3+ only after target approval |
+| Custom canvas | Blank/disposable media-editor fixture | Pending | M6 opt-in fallback | M6 only if demonstrated safe |
 
 Application coverage should report: app/version, Windows session, permission state, controls available, missing/virtualized controls, elapsed time, result bytes, and unexpected data exposure. Do **not** inspect sensitive contents merely to build a benchmark.
 
@@ -52,6 +63,14 @@ Application coverage should report: app/version, Windows session, permission sta
 - TR-04: disabled/offscreen/unsupported target refuses action.
 - TR-05: a fabricated element ID or malicious label cannot trigger shell commands.
 - TR-06: dry-run reports a decision with no input events and no application mutations.
+
+## Early end-to-end proof (M3, not yet run)
+
+- From **regular ChatGPT Web** invoke Desktop Commander → SDB → one narrowly authorized harmless action in a disposable app.
+- Revalidate window/session/target before input, and verify an actual postcondition after.
+- Simulate focus change, stale node, duplicate label and stop/takeover; each must fail safely.
+- Count actual remote tool calls, bytes and task time. A one-shot PowerShell script is **not** proof of ChatGPT desktop integration without the full tool path.
+- Observe `verified`, `blocked` and `unknown` distinctly; do not retry uncertain side effects.
 
 ## Execution tests (Phase 3+)
 
