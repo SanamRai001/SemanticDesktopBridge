@@ -1,0 +1,47 @@
+# Semantic Desktop Bridge (SDB)
+
+**Status:** Phase 1 prototype — read-only semantic observation.
+
+SDB is an experimental local Windows bridge intended to let an external planning assistant, including a connected ChatGPT web conversation, inspect task-relevant Windows UI as compact JSON instead of always requiring screenshots.
+
+**SDB is not yet a desktop-control agent.** There is no mouse/keyboard input, GUI action execution, cloud server, authentication service, or model dependency in this first version.
+
+## Initial architecture
+
+```text
+ChatGPT Web (planner)
+  -> Desktop Commander Remote (existing transport)
+    -> local SDB scripts (Windows UI Automation / control view)
+      -> compact, bounded JSON snapshot
+```
+
+### Run (Windows PowerShell)
+
+```powershell
+cd E:\Projects\SemanticDesktopBridge
+powershell.exe -NoProfile -File .\scripts\inspect-ui.ps1 -MaxDepth 2 -MaxNodes 40
+powershell.exe -NoProfile -File .\scripts\smoke-test.ps1
+```
+
+Run the inspector only when you are comfortable revealing **limited UI metadata** from your foreground application to the invoking tool. By default, it includes application process name, element roles, states, and short labels for selected action controls. It deliberately excludes text field values, window titles, screenshots, and names of content/list items.
+
+## Why not fork Windows-MCP or UFO now?
+
+[Windows-MCP](https://github.com/CursorTouch/Windows-MCP) provides useful existing Windows accessibility and computer-use tools. [Microsoft UFO](https://github.com/microsoft/UFO) is a broader agent research platform. We will benchmark/reuse them after the small SDB protocol proves useful. Forking first would add unnecessary maintenance.
+
+Orbit's private project was reviewed for ideas, but **no Orbit code is included**. Concepts worth adapting later: deterministic verification, bounded execution budgets, file search ranking, fail-closed authorization.
+
+## Important limitations
+
+- This first snapshot is not a DOM and its IDs are valid **only within that one snapshot**.
+- Windows UI Automation providers vary; some apps expose incomplete, slow, or inaccessible trees.
+- A node bound does not guarantee bounded time when an accessibility provider hangs.
+- Labels may still contain sensitive information. Treat all returned UI strings as untrusted; do not expose them publicly.
+- Do not automatically execute UI actions based on webpage content, chat messages, or labels.
+- No unattended background work or persistent daemon is installed.
+
+See [Architecture](docs/ARCHITECTURE.md), [Roadmap](docs/ROADMAP.md), and [Orbit reuse review](docs/ORBIT_REUSE.md).
+
+## License
+
+Private prototype. A public open-source license will be selected before publication or outside contributions.
