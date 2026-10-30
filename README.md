@@ -40,7 +40,13 @@ Orbit's private project was reviewed for ideas, but **no Orbit code is included*
 - Do not automatically execute UI actions based on webpage content, chat messages, or labels.
 - No unattended background work or persistent daemon is installed.
 
-See [Architecture](docs/ARCHITECTURE.md), [Roadmap](docs/ROADMAP.md), and [Orbit reuse review](docs/ORBIT_REUSE.md).
+## Documentation index
+
+Start with the [Product requirements](docs/PRODUCT_REQUIREMENTS.md), then read the [Architecture](docs/ARCHITECTURE.md) and the implemented [Protocol v0.1](docs/PROTOCOL.md). The [Security policy](docs/SECURITY.md) separates protections that exist today from those required before UI actions. The [Test plan](docs/TEST_PLAN.md) defines acceptance gates, and the [Developer runbook](docs/DEVELOPMENT.md) describes how to work safely.
+
+For context and future work, see [Architecture decisions](docs/DECISIONS.md), the [Roadmap](docs/ROADMAP.md), and the [Orbit reuse review](docs/ORBIT_REUSE.md).
+
+**Current implementation:** read-only PowerShell UI inspector and smoke test only. Proposed action protocol, authorization enforcement, timeout isolation, event deltas, and browser integration are not implemented.
 
 ## License
 
