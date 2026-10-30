@@ -12,7 +12,9 @@ Each gate needs: commit SHA, app/version/session fixture, actual input/scopes, c
 - Real desktop smoke response: 40 UIA nodes, ~5.1 KB; no screenshot or textbox values.
 - **Not covered:** all app classes, UIA hangs, input, authorization, or end-to-end task completion.
 
-## M0.5 — Reuse and transport proof [NEXT]
+## M0.5 — Reuse and transport proof [PASS WITH LIMITATIONS]
+
+**Actual evidence:** [baseline](evidence/M05_BASELINE.md), [upstream comparison](evidence/M05_UPSTREAM_COMPARISON.md), and [gate decision](evidence/M05_DECISION.md). The comparison was **not equal scope**; cross-app and any action-enabled testing remain pending.
 
 - Three canonical disposable task definitions, including unexpected-state case.
 - Read-only side-by-side SDB/Windows-MCP or justified unavailable baseline: installed dependencies, source/version/license, control accessibility and observed response size/time.

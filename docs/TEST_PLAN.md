@@ -16,7 +16,7 @@ The original Phase 1 smoke test was run on the connected Windows 11 laptop using
 
 These results establish only a read-only one-shot snapshot. They **do not** establish safe UI action execution, application coverage, full redaction, reliable timeout behavior, or general desktop autonomy.
 
-## M0.5 — New early feasibility and reuse gate (NOT RUN)
+## M0.5 — Early feasibility and reuse gate (PASS WITH LIMITATIONS; see [evidence](evidence/M05_DECISION.md))
 
 - Define three disposable proof scenarios, including one intentionally changed window or unexpected dialog.
 - Re-run SDB read-only smoke test against approved fixture and record wall time, bytes and node coverage.

@@ -66,7 +66,9 @@ Deliverables: private personal GitHub repo, working checkout on E:, basic docs, 
 
 Verified evidence: root commit `1affa28`; smoke-test pass. Continue to M0.5; do not rewrite working code preemptively.
 
-### M0.5 — Reuse + vertical feasibility [NEXT — NEW]
+### M0.5 — Reuse + vertical feasibility [COMPLETE — LIMITED EVIDENCE]
+
+**Recorded outcome:** `NATIVE_GAP` for narrow foreground observation; Windows-MCP remains a potential later input/DOM adapter. [Measured SDB baseline](evidence/M05_BASELINE.md), [upstream comparison](evidence/M05_UPSTREAM_COMPARISON.md) and [explicit decision](evidence/M05_DECISION.md). Upstream snapshot did not achieve equivalent scope, so general speed superiority is **not** claimed. All planned UI input remains gated by M2/M3.
 
 **Objective:** prove there is a useful gap before building an automation engine.
 

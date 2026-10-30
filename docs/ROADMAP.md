@@ -8,8 +8,8 @@ This roadmap **replaces** the earlier M0–M8 ordering from `7037f11`. It incorp
 | Phase | Objective | Status | Required result |
 |---|---|---|---|
 | **M0** | Initial repo and read-only UIA inspector | **COMPLETE** | Private repo; smoke-test pass |
-| **M0.5** | **Early Windows-MCP comparison and feasibility gate** | **NEXT** | Choose WRAP_UPSTREAM, NATIVE_GAP, HYBRID or STOP from evidence |
-| **M1** | Reliable, actionable semantic observation | Planned | Hard deadline, identity, action affordances, scoped disclosure |
+| **M0.5** | **Early Windows-MCP comparison and feasibility gate** | **COMPLETE (limited)** | Chosen NATIVE_GAP for scoped observation; evidence in [M0.5 decision](evidence/M05_DECISION.md) |
+| **M1** | Reliable, actionable semantic observation | **NEXT** | Hard deadline, identity, action affordances, scoped disclosure |
 | **M2** | Policy engine + re-resolved target dry-run | Planned | Negative tests prove no wrong/unauthorized target actions |
 | **M3** | **First verified real desktop action from ChatGPT Web** | Planned | Harmless action with postcondition, safe-stop demo |
 | **M4** | Bounded local multi-step workflow | **MVP target** | 2 supported workflows, fewer remote cycles at equal success |
@@ -18,13 +18,13 @@ This roadmap **replaces** the earlier M0–M8 ordering from `7037f11`. It incorp
 | **M7** | Reliability, safety, takeover and packaging | Planned | Security/stop/recovery and clean install/uninstall |
 | **M8** | Comparative benchmark and V1 certification | **V1 target** | Evidence, supported app matrix, release decision |
 
-## Immediate work: M0.5
+## Immediate work: M1-A (M0.5 measured and completed)
 
-1. Define disposable native app, test page and safe proof task.
-2. Inspect Windows-MCP current tools and installation/security needs; confirm how it can be invoked through *our existing Desktop Commander transport*.
-3. Run a bounded read-only comparison against SDB's current UIA inspector; measure wall time, payload, available controls and errors.
-4. Document reuse/wrap vs native-worker vs hybrid decision with a small evidence report.
-5. Draft the guarded proof-task contract for M3. **No UI input in M0.5**.
+1. Build a process-isolated UIA observation worker with a hard wall-clock timeout and worker cleanup.
+2. Add explicit success/error JSON envelopes, schema/parent checks and reproducible provider-hang fixtures.
+3. Keep observation scoped to the authorized test window and reduce cross-process property calls using measured caching, where appropriate.
+4. Verify the existing smoke test plus negative timeout/privacy cases without any mouse/keyboard input.
+5. Then proceed to M1-B (capability metadata and target hints) and M1-C (multiple app classes). See [M0.5 handoff](evidence/M05_DECISION.md).
 
 ## Safety dependency rule
 

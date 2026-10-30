@@ -53,7 +53,7 @@ Enable a user to ask **this normal ChatGPT Web conversation** to perform approve
 
 **M0 (done):** private GitHub repository, isolated Windows checkout, architecture notes, first observer and smoke test.
 
-**M0.5 (next):** compare the existing inspector against Windows-MCP, verify ChatGPT Web/Desktop Commander transport and choose wrapper/native gap/hybrid/stop with evidence.
+**M0.5 (complete, limited):** compared SDB's small native fixture snapshot against commit-pinned Windows-MCP in read-only stdio mode; selected NATIVE_GAP for scoped observation. See [evidence and decision](evidence/M05_DECISION.md).
 
 **M1 (planned):** harden read-only observation, worker timeout, scoped identities and action affordances; the first real desktop action remains blocked until M2 authorization gates pass.
 

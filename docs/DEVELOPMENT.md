@@ -2,7 +2,7 @@
 
 ## Active phase and engineering order
 
-The **accepted v2 plan** is [Delivery plan](DELIVERY_PLAN.md); [M0.5 execution](M0_5_EXECUTION.md) is NEXT. Begin with a read-only Windows-MCP and SDB comparison, record actual findings, and choose wrap/native/hybrid. Do not implement real GUI input before M2 authorization and dry-run tests. First end-to-end single-action ChatGPT Web demo is gated at M3; bounded workflow MVP at M4.
+The **accepted v2 plan** is [Delivery plan](DELIVERY_PLAN.md); [M0.5 execution](M0_5_EXECUTION.md) is completed with limitations; [M1-A reliability](evidence/M05_DECISION.md) is NEXT. Begin with a read-only Windows-MCP and SDB comparison, record actual findings, and choose wrap/native/hybrid. Do not implement real GUI input before M2 authorization and dry-run tests. First end-to-end single-action ChatGPT Web demo is gated at M3; bounded workflow MVP at M4.
 
 ## Repository and ownership
 

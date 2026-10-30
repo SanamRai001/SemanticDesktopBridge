@@ -50,7 +50,7 @@ Plan contains bounded steps and local condition checks. It can continue on predi
 
 ## Design decisions and open choices
 
-- **M0.5 first:** inspect and benchmark Windows-MCP now; choose wrapper, native gap or hybrid before large implementation.
+- **M0.5 completed:** pinned-source Windows-MCP comparison established a scoped-observation gap; chose `NATIVE_GAP` for the observer, preserving possible upstream adapters later. See [M0.5 decision](evidence/M05_DECISION.md).
 - **PowerShell:** keep as minimal probe, not automatically the permanent engine. Evaluate dedicated Windows UIA MTA worker and caching only if measured benefit warrants the additional complexity.
 - **Browser:** restricted test origin/profile, not cross-origin authority; Firefox and Chromium support need distinct compatibility testing.
 - **Files/OS:** permissioned roots, reparse/symlink guards, argument-safe process APIs; no generic unrestricted shell command from the action JSON.

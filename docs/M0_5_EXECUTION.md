@@ -1,7 +1,7 @@
 # M0.5 execution checklist — reuse and feasibility (NEXT)
 
 **Authority:** [Delivery plan v2](DELIVERY_PLAN.md), [Release gates](RELEASE_GATES.md).
-**Status:** NOT STARTED. This is executable work planning, not a claimed test result.
+**Status:** PASS WITH LIMITATIONS on 2026-10-30. Completed gate evidence is recorded in [M0.5 decision](evidence/M05_DECISION.md), [baseline](evidence/M05_BASELINE.md), and [upstream comparison](evidence/M05_UPSTREAM_COMPARISON.md). Original tasks remain listed for reproducibility; actual GUI action tests stay blocked until M2/M3.
 **Safety:** no SDB GUI actions, no changes to personal apps, no installations until their privileges/dependencies have been reviewed.
 
 ## Why this phase exists

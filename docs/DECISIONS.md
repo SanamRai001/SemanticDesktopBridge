@@ -97,3 +97,13 @@ Record outcome, alternatives, rationale, evidence and migration implications whe
 - **Consequence:** policy/identity/stop/timeout tests block action-enabled release; a task can always end in an honest `unknown` state.
 
 **Traceability:** [Canonical v2 delivery plan](DELIVERY_PLAN.md), [M0.5 execution checklist](M0_5_EXECUTION.md), [Release gates](RELEASE_GATES.md), [Historic critique](ARCHITECTURE_PLAN_CRITIQUE_2026-10-30.md).
+
+### ADR-013: M0.5 chooses scoped native observation over upstream Snapshot default
+
+- **Status:** accepted on 2026-10-30 from measured read-only M0.5 feasibility results.
+- **Decision:** `NATIVE_GAP` for SDB's default **task-scoped observer**, with a future optional upstream compatibility adapter. Do not fork Windows-MCP or rewrite general GUI input tooling prematurely.
+- **Evidence:** [native fixture baseline](evidence/M05_BASELINE.md) (five samples, 4 nodes each, median 44 ms, 910 bytes); [pinned Windows-MCP runtime comparison](evidence/M05_UPSTREAM_COMPARISON.md) (three local `stdio` snapshots, each 13.4–20.1 sec, 500-element truncation, no image). Because upstream scope and response format differ, these numbers are **not** a fair general performance comparison.
+- **Version caveat:** public PyPI `windows-mcp==0.8.8` did not expose `--no-control` despite current upstream source. Safe runtime benchmark used exact Git revision `66690fdbccc08d9688a430d4a84be75349eacd33`, disabled input coordinator/telemetry and exposed only Snapshot (plus read-only ControlStatus). Do not run a default control-enabled server for SDB M1.
+- **Why:** default Snapshot traversal covered far more than the disposable target and had large latencies in this setup; the current SDB prototype already provides a narrow observation. Reuse existing action/DOM tools later only after their safety, scope and cost are verified.
+- **Consequence:** M0.5 marked PASS WITH LIMITATIONS. M1-A is process-isolated UIA timeout and structured error contract; M1-B/C add affordance hints, privacy and app coverage. M2 authorization precedes any input. Re-evaluate this decision if upstream gains safe app/window-specific snapshots or native worker proves unreliable.
+- **Provenance:** [M0.5 decision](evidence/M05_DECISION.md), [canonical plan](DELIVERY_PLAN.md).

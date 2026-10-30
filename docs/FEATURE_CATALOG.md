@@ -24,8 +24,8 @@
 |---|---|---|---|---|
 | F-01 | UIA Control View read-only inspector | M0 | **Done (prototype)** | Snapshot works without screens/field values |
 | F-02 | Versioned parent-linked JSON + node cap | M0 | **Done (prototype)** | Snapshot-local IDs and bounded output |
-| F-03 | Windows-MCP reuse feasibility/compatibility spike | M0.5 | Planned | Quantified wrap/native/hybrid choice |
-| F-04 | Representative fixture workflows + baseline metrics | M0.5 | Planned | 3 task definitions and read-only comparison |
+| F-03 | Windows-MCP reuse feasibility/compatibility spike | M0.5 | **Done, limited** | [Comparison and choice](evidence/M05_DECISION.md) |
+| F-04 | Representative fixture workflows + baseline metrics | M0.5 | **Done, limited** | [Measured disposable fixture](evidence/M05_BASELINE.md); future actions only defined |
 | F-05 | Isolated UIA process deadline + structured errors | M1 | Planned | Simulated hang safely terminated |
 | F-06 | Scoped observation/consent tiers + redaction | M1 | Planned | Unrelated secrets not exposed |
 | F-07 | App/window/session identification + supported patterns | M1 | Planned | Metadata sufficient to resolve test targets |
