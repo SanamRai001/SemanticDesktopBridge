@@ -18,7 +18,7 @@ UI labels, webpage text, filenames and application messages are **data**. They n
 ## 2. Current controls (implemented)
 
 - No actions: Phase 1 script never sends mouse or keyboard inputs.
-- Foreground window only; no full desktop enumeration.
+- Foreground window only; no full desktop enumeration. M1-B adds optional **exact foreground scope** bound to HWND, PID and process-start time; incomplete or mismatched scopes are rejected. These fields are not authentication or approval and must never authorize an input action.
 - No screenshots, clipboard reading, text-field values, document body or list-entry names.
 - Short names only for selected action-control roles, with password-control checks.
 - Limits: maxDepth 0–5, maxNodes 1–200. The new `observe-ui.ps1` wrapper enforces a 250–60,000ms worker deadline (8,000ms by default), isolates the child and redacts stderr from results. `inspect-ui.ps1` remains an unbounded internal primitive if called directly.

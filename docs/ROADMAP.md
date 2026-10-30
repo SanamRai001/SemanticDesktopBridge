@@ -9,7 +9,7 @@ This roadmap **replaces** the earlier M0–M8 ordering from `7037f11`. It incorp
 |---|---|---|---|
 | **M0** | Initial repo and read-only UIA inspector | **COMPLETE** | Private repo; smoke-test pass |
 | **M0.5** | **Early Windows-MCP comparison and feasibility gate** | **COMPLETE (limited)** | Chosen NATIVE_GAP for scoped observation; evidence in [M0.5 decision](evidence/M05_DECISION.md) |
-| **M1** | Reliable, actionable semantic observation | **IN PROGRESS — M1-A PASS, M1-B NEXT** | Isolated deadline implemented; identity, action affordances and scoped disclosure pending |
+| **M1** | Reliable, actionable semantic observation | **IN PROGRESS — M1-A PASS, M1-B PARTIAL** | Isolated deadline implemented; identity, action affordances and scoped disclosure pending |
 | **M2** | Policy engine + re-resolved target dry-run | Planned | Negative tests prove no wrong/unauthorized target actions |
 | **M3** | **First verified real desktop action from ChatGPT Web** | Planned | Harmless action with postcondition, safe-stop demo |
 | **M4** | Bounded local multi-step workflow | **MVP target** | 2 supported workflows, fewer remote cycles at equal success |
@@ -18,7 +18,7 @@ This roadmap **replaces** the earlier M0–M8 ordering from `7037f11`. It incorp
 | **M7** | Reliability, safety, takeover and packaging | Planned | Security/stop/recovery and clean install/uninstall |
 | **M8** | Comparative benchmark and V1 certification | **V1 target** | Evidence, supported app matrix, release decision |
 
-## Immediate work: M1-B (M1-A tested and completed)
+## Immediate work: finish M1-B (partial; see [M1-B evidence](evidence/M1B_PROGRESS.md))
 
 **M1-A result:** [8/8 worker, timeout, schema and privacy tests passed](evidence/M1A_RESULTS.md). It adds no UI input; the original raw inspector remains unbounded when used directly.
 

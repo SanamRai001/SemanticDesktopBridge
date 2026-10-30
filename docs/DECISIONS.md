@@ -117,3 +117,12 @@ Record outcome, alternatives, rationale, evidence and migration implications whe
 - **Privacy:** the parent does not persist stderr or raw snapshots as diagnostic files. It returns limited sanitized error codes; UI content is returned only in the successful user-initiated observation.
 - **Limitations:** fresh PowerShell startup adds about 2–3.3 seconds on the measured success tests; stdout is buffered in memory before size checking. Parent-process abrupt termination and process-tree/Windows Job Object cleanup are not yet tested. The old direct inspector remains unbounded. No mouse/keyboard input was added.
 - **Next:** M1-B adds scoped app/window identity and UIA affordance metadata; M1-C tests multiple application classes. M2 approval and target-safety gates remain mandatory before any action.
+
+### ADR-015: Read-only foreground identity and role-scoped UIA hints
+
+- **Status:** provisional implementation in M1-B; integration acceptance is **not complete** (2026-10-30).
+- **Decision:** expose short-lived foreground HWND, PID and process start time; allow future read calls to require an exact triple match. Continue to deny background-window inspection. Expose narrowly probed UIA pattern availability hints, sibling order and same-parent duplicate-name flags. Do not expose text-field values, document bodies or automation IDs.
+- **Why:** node IDs alone cannot distinguish changed windows or repeated controls. Microsoft documentation cautions that `GetSupportedPatterns()` queries many patterns and is expensive, so per-role checks are preferable for the prototype.
+- **Tradeoff:** exact scope is brittle across tool calls when the user's foreground focus changes; this is a safety feature, not a reason to fall back to another window. M2 must re-resolve and authorize before an actual action. Duplicate-label checks only see the bounded captured subtree, not every hidden control.
+- **Evidence:** [M1-B progress](evidence/M1B_PROGRESS.md): all four negative scope probes passed; positive exact-scope repeat and live duplicate/password fixture are not verified. M1-B must remain open.
+- **Compatibility:** snapshot version changed to `0.2.0` and wrapper to `0.2.0-m1b`, intentionally not silently compatible with earlier schema versions.

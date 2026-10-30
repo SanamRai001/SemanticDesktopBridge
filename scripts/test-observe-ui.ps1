@@ -23,7 +23,7 @@ foreach($test in $cases){
  $errCode=if($reply.error){[string]$reply.error.code}else{$null}
  $alive=$false
  if($reply.worker.pid){$alive=$null -ne (Get-Process -Id $reply.worker.pid -ErrorAction SilentlyContinue)}
- $pass=($reply.contractVersion -eq '0.2.0-m1a' -and
+ $pass=($reply.contractVersion -eq '0.2.0-m1b' -and
    $reply.status -eq $test.expected -and $errCode -eq $test.error -and
    -not $alive -and $reply.worker.exited -eq $true)
  if($test.name -in @('success','single-node')){

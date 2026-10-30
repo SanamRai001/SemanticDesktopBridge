@@ -6,7 +6,7 @@ $script = Join-Path $PSScriptRoot 'inspect-ui.ps1'
 if (-not (Test-Path -LiteralPath $script)) { throw 'Inspector not found.' }
 $raw = & $script -MaxDepth 2 -MaxNodes 40
 $snapshot = $raw | ConvertFrom-Json
-if ($snapshot.schemaVersion -ne '0.1.0') { throw 'Unexpected schema version.' }
+if ($snapshot.schemaVersion -ne '0.2.0') { throw 'Unexpected schema version.' }
 if ($snapshot.source -ne 'windows-uia-control-view') { throw 'Unexpected source.' }
 if ($snapshot.stats.nodeCount -lt 1 -or $snapshot.stats.nodeCount -gt 40) {
     throw 'Node bounds violated.'

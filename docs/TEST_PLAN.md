@@ -31,6 +31,10 @@ These results establish only a read-only one-shot snapshot. They **do not** esta
 
 [Real Windows test report](evidence/M1A_RESULTS.md) recorded **8/8** cases: normal read-only observation, single-node/depth-zero, forced timeout with child exit, child crash, malformed JSON, invalid parent reference, privacy-flag rejection, and oversized output. All worker PIDs had exited when checked. This is not a claim that inaccessible/locked Windows sessions or COM provider deadlocks are all covered.
 
+## M1-B semantic metadata — PARTIAL EVIDENCE
+
+[M1-B progress](evidence/M1B_PROGRESS.md): 0.2.0 snapshot/0.2.0-m1b wrapper, 8/8 M1-A regressions passing, four wrong/partial identity checks rejected. Positive same-window retry and actual duplicate-button/password-field fixture observation remain **NOT PASSED** because Windows did not foreground the disposable test form. Do not mark M1 as complete.
+
 ## Core Phase 1 contract tests
 
 | ID | Test | Expected result |

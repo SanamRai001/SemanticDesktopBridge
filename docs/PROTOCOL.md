@@ -1,142 +1,103 @@
-# SDB semantic observation protocol
+# SDB observation protocol
 
-**Version:** raw snapshot `0.1.0` (implemented), isolated wrapper envelope `0.2.0-m1a` (implemented), and further `0.2` target/action features below are design proposals only. See [M1-A verification](evidence/M1A_RESULTS.md). **Accepted architecture direction:** [Delivery plan v2](DELIVERY_PLAN.md) and [M0.5 execution](M0_5_EXECUTION.md). No action endpoint is implemented.
+**Active development version:** snapshot `0.2.0`, bounded wrapper `0.2.0-m1b` (M1-B partial)
+**Previous contract:** snapshot `0.1.0`, wrapper `0.2.0-m1a`. The new snapshot version is breaking; consumers must check versions.
+**No UI input capability exists.**
 
-## 1. Purpose and transport
+## Transport and safety
 
-SDB presents a task-relevant, parent-linked *n-ary* UIA Control View snapshot to an external planner. Desktop Commander invokes the local one-shot inspector and returns the JSON through the existing connected-tool channel. There is **no HTTP API**, action endpoint, daemon or live event stream yet.
-
-The first version uses a flat `elements` array to avoid deep JSON nesting. Every element's `parentId` points to another element in **the same snapshot**; `n0` is the foreground window.
-
-## 2. Original raw snapshot command (internal primitive)
+A normal ChatGPT Web conversation invokes a local PowerShell CLI through Desktop Commander. The supported `scripts/observe-ui.ps1` wrapper starts a separate read-only UIA process, checks its schema, limits its runtime, and returns a sanitized JSON result. There is no web listener, unattended background agent or LLM API.
 
 ```powershell
-powershell.exe -NoProfile -File .\scripts\inspect-ui.ps1 -MaxDepth 2 -MaxNodes 40
+cd E:\Projects\SemanticDesktopBridge
+.\scripts\observe-ui.ps1 -MaxDepth 2 -MaxNodes 40 -TimeoutMs 8000
 ```
 
-The raw worker retains `MaxDepth` 0–5 and `MaxNodes` 1–200 (defaults 3 and 80). **Do not invoke this raw command for remote operation:** it has no wall-clock timeout. The supported bounded entry point is described immediately below.
+The raw `scripts/inspect-ui.ps1` is for internal use only; it has no hard wall-clock deadline.
 
-## 2A. Implemented bounded-observer envelope (`0.2.0-m1a`)
-
-The supported entry point for connected ChatGPT/remote-tool invocations is now:
-
-```powershell
-powershell.exe -NoProfile -File .\scripts\observe-ui.ps1 -MaxDepth 2 -MaxNodes 40 -TimeoutMs 8000
-```
-
-Parameters: `MaxDepth=0..5`, `MaxNodes=1..200`, `TimeoutMs=250..60000`. The private `InternalTestCase` argument selects bundled synthetic fault cases only; it is for QA, **not** an agent action capability.
-
-The wrapper starts the existing read-only inspector as an isolated Windows PowerShell subprocess. A hard deadline stops the child; stdout and stderr are asynchronously drained in memory without logging UI data. The wrapper returns **one JSON object**, even when the child exits unexpectedly, times out, produces malformed JSON, or violates the snapshot/privacy contract.
-
-**Success shape:**
+## Response envelope
 
 ```json
 {
-  "contractVersion": "0.2.0-m1a",
+  "contractVersion": "0.2.0-m1b",
   "ok": true,
   "status": "ok",
-  "elapsedMs": 2029,
+  "elapsedMs": 2590,
   "worker": { "pid": 1234, "exited": true },
-  "observation": { "schemaVersion": "0.1.0", "snapshotId": "example", "elements": [] },
+  "observation": {
+    "schemaVersion": "0.2.0",
+    "snapshotId": "new-opaque-id-per-observation",
+    "source": "windows-uia-control-view",
+    "window": {
+      "processName": "example",
+      "processId": 100,
+      "handle": 200,
+      "processStartUtcTicks": 638000000000000000,
+      "scopeApplied": false,
+      "scopeMatched": null
+    },
+    "privacy": {
+      "screenshotsCaptured": false,
+      "fieldValuesRead": false,
+      "controlNames": "action-controls-only",
+      "passwordFieldsRedacted": true,
+      "automationIdsRead": false
+    },
+    "limits": { "maxDepth": 2, "maxNodes": 40 },
+    "stats": {
+      "nodeCount": 1,
+      "skippedNodes": 0,
+      "truncated": false,
+      "depthLimited": true
+    },
+    "elements": [
+      {
+        "id": "n0", "parentId": null, "depth": 0,
+        "siblingIndex": 0, "role": "Window", "label": null,
+        "enabled": true, "focused": false, "offscreen": false,
+        "password": false, "patterns": [],
+        "sameParentRoleLabelCount": 1, "ambiguous": false
+      }
+    ]
+  },
   "error": null
 }
 ```
 
-The success example is schematic: a real `observation` contains the entire validated 0.1.0 structure, including at least one root node. A `worker.pid` is diagnostic metadata, not an action target.
+This JSON is illustrative, not a captured Windows state. The actual response also includes `observedAtUtc`. A `scopeApplied=false` observation is **not evidence of an authorization grant**.
 
-**Failure shape:**
+## Explicit foreground scope
 
-```json
-{
-  "contractVersion": "0.2.0-m1a",
-  "ok": false,
-  "status": "error",
-  "elapsedMs": 779,
-  "worker": { "pid": 1234, "exited": true },
-  "observation": null,
-  "error": { "code": "worker_timeout", "message": "The UI observation exceeded the deadline." }
-}
+Observations default to the **foreground window only**, with no arbitrary background-window collection. To require the same window identity on a later read, send **all three** parameters observed previously:
+
+```powershell
+.\scripts\observe-ui.ps1 -ExpectedProcessId 100 -ExpectedWindowHandle 200 -ExpectedStartUtcTicks 638000000000000000
 ```
 
-Implemented error codes: `worker_timeout`, `worker_stream_timeout`, `worker_failed`, `worker_no_output`, `output_limit_exceeded`, `invalid_json`, `invalid_observation`, `worker_start_failed`, and `worker_cleanup_failed`. A `temporary_cleanup_failed` message remains in the implementation's code table but is not emitted by the current in-memory capture path. Output-stream draining has bounded waits; a descendant that keeps a pipe open is reported as an error, not waited on indefinitely. Error text is deliberately generic; child stderr is **never forwarded** to the model.
+These sample values are placeholders, not functional IDs. A missing scope field or mismatched process, HWND or process start time produces `status=blocked`, `error.code=window_scope_mismatch`. A foreground switch during sampling yields `window_changed`. No process or window handle is a permanent identifier, and checking identity still does **not** authorize an input action.
 
-Safety constraints: wrapper enforces a 98,304-byte UTF-8 response limit **after** reading stdout, which is currently buffered in memory; the worker can still emit more bytes temporarily. No action methods, user-approval system, window targeting or task execution exist yet. Child cleanup has tests; unexpected termination of the parent process and some COM edge cases remain untested. A raw invocation of `inspect-ui.ps1` bypasses this deadline.
+A later exact-match read is not guaranteed to succeed: normal Windows focus changes are allowed to invalidate the scope. Caller should stop and re-evaluate, not fall back to a different foreground target.
 
-## 3. Implemented snapshot schema (illustrative sample)
+## Semantic metadata
 
-```json
-{
-  "schemaVersion": "0.1.0",
-  "snapshotId": "example-single-snapshot-id",
-  "observedAtUtc": "2026-10-30T00:00:00.0000000Z",
-  "source": "windows-uia-control-view",
-  "window": { "processName": "notepad", "processId": 1234 },
-  "privacy": {
-    "screenshotsCaptured": false,
-    "fieldValuesRead": false,
-    "controlNames": "action-controls-only",
-    "passwordFieldsRedacted": true
-  },
-  "limits": { "maxDepth": 2, "maxNodes": 40 },
-  "stats": { "nodeCount": 2, "skippedNodes": 0, "truncated": false },
-  "elements": [
-    { "id": "n0", "parentId": null, "depth": 0, "role": "Window", "label": null, "enabled": true, "focused": false, "offscreen": false },
-    { "id": "n1", "parentId": "n0", "depth": 1, "role": "Button", "label": "Close", "enabled": true, "focused": false, "offscreen": false }
-  ]
-}
-```
+Each node has a snapshot-scoped `nX` ID, parent ID, depth, sibling index, type/role, enabled/focused/offscreen states, and a limited label for Button/MenuItem/TabItem/CheckBox/RadioButton only (up to 80 chars). Textbox values, document content, list item names, screenshots, and automation IDs are not read.
 
-The above is a *shape example*, not a captured state or guaranteed Notepad control layout.
+`patterns` lists discovered UIA **capability hints** for supported roles (Invoke, Toggle, ExpandCollapse, SelectionItem, Value); it is not an executable command list. Availability may vary across UI providers, and no pattern value is fetched.
 
-### Field meanings
+`sameParentRoleLabelCount` and `ambiguous` flag repeated labeled controls of the same role under the same captured parent. This is only a **local, partial-tree ambiguity signal**. `ambiguous=false` is NOT proof of a safe, unique target.
 
-- `schemaVersion`: immutable contract identifier for parsers.
-- `snapshotId`: new random opaque identifier for each inspection; not an authentication token.
-- `observedAtUtc`: observation timestamp, not proof that the window remains unchanged.
-- `window`: owning foreground process name and PID (PID alone is not a stable identity).
-- `privacy`: declared sampling policy, not a substitute for auditing.
-- `limits`: requested maximum traversal depth and node budget.
-- `stats`: emitted node count, skipped inaccessible nodes, and whether traversal was cut short by node budget.
-- `elements[]`: snapshot-local `id`, `parentId`, depth, UIA role, optional short label, enabled/focus/offscreen flags.
+`truncated` covers the node budget; `depthLimited` indicates the requested depth limit may omit descendants. Some providers virtualize/hide elements. `skippedNodes` counts provider/metadata exceptions. No field can guarantee complete UI coverage.
 
-Only the following roles may currently carry a label: `Button`, `MenuItem`, `TabItem`, `CheckBox`, `RadioButton`; label is limited to 80 characters and omitted for password controls. **Do not assume labels are safe**: even an action label can contain private information. Textbox values and content-item names are not read.
+## Failure semantics
 
-### Known limitations
+The wrapper returns `status=ok` and `observation` on success, `status=blocked` for window identity mismatch/change, or `status=error` for an inaccessible window and worker errors. Errors include `window_scope_mismatch`, `window_changed`, `window_unavailable`, `worker_timeout`, `worker_stream_timeout`, `worker_failed`, `worker_no_output`, `output_limit_exceeded`, `invalid_json`, `invalid_observation`, `worker_start_failed`, `worker_cleanup_failed`. Child stderr is not sent to ChatGPT.
 
-- `truncated=false` does not mean all invisible/virtual controls were discovered; depth caps and provider failures can omit content.
-- Elements can become stale immediately after sampling. ID `n7` in snapshot A is unrelated to `n7` in B.
-- A `role` alone does not imply any action is supported; the implemented snapshot contains **no action affordance list**.
-- The raw inspector can still throw an exception instead of returning JSON. The supported `observe-ui.ps1` wrapper converts worker errors into the structured 0.2.0-m1a error envelope.
+The parent enforces a time limit and rejects more than 98,304 UTF-8 bytes, though stdout is temporarily buffered in memory. Windows Job Object process-tree cleanup and forced parent termination are not fully tested.
 
-## 4. Candidate v0.2 extension — NOT IMPLEMENTED
+## Future action protocol — NOT IMPLEMENTED
 
-Proposed additions after security and target tests: `windowInstance` with a short-lived identity, `capabilities` for proven UIA patterns, explicit `appScope`, `error` codes, `snapshotRevision` and local timeouts. A future state delta must state which snapshot it depends on and fall back to a complete resync if an event is lost.
+A future M2/M3 action must require a task-specific approval, app/window grant, fresh re-resolution, operation allowlist, timeout, and testable postcondition. A snapshot node ID, matching HWND or advertised UIA pattern alone **never** authorizes an action. No click/type/SetValue APIs exist yet.
 
-### Proposed dry-run request (not an existing endpoint)
+## Evidence and status
 
-```json
-{
-  "protocolVersion": "0.2-draft",
-  "kind": "resolveTarget",
-  "taskId": "test-task",
-  "expectedSnapshotId": "snapshot-from-current-inspection",
-  "target": { "nodeId": "n4", "expectedRole": "Button", "expectedLabel": "Open" },
-  "mode": "dry-run"
-}
-```
-
-`nodeId` alone must never authorize an action. Resolver rules: verify app/window, recapture or re-resolve target, check ambiguity and enabled state, and refuse if stale or mismatched.
-
-### Proposed execution envelope (Phase 3+, not implemented)
-
-A permission-bound instruction must include an approved task, action ID, app scope, target expectation, allowed operation, finite timeout, and postcondition; actions must be idempotent when feasible, and fail closed on ambiguity. Separate authorization is required for deleting, overwriting, sending, payment, credentials and system modifications.
-
-## 5. Protocol evolution rules
-
-- Changes to existing fields or semantics require a new version and contract tests.
-- Additive optional fields can be supported only with backwards-compatible parsers.
-- Use structural IDs, not absolute pixel positions, for supported semantic actions.
-- Never embed screenshots, raw clipboard contents, field values, secrets, network tokens or full document contents in default snapshots.
-- Instrument local size/latency and avoid optimization by assumption.
-
-See [Security](SECURITY.md) and [Test plan](TEST_PLAN.md).
+[M1-A tests](evidence/M1A_RESULTS.md) are 8/8 passing after the schema upgrade. [M1-B partial evidence](evidence/M1B_PROGRESS.md) documents four negative-scope passes and unverified foreground-retry/duplicate-field integration.

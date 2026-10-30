@@ -1,45 +1,46 @@
 # SDB project state
 
 **Updated:** 2026-10-30
-**Project:** Semantic Desktop Bridge (private personal project)
-**Canonical plan:** [Delivery plan v2](DELIVERY_PLAN.md)
-**Workspace:** `E:\Projects\SemanticDesktopBridge`
-**Integration branch:** `main`; M1-A feature branch `feat/m1a-bounded-observer-20261030`, implementation commit `a8ff291` from baseline `fe434dd`. For the latest integration HEAD, run `git rev-parse --short HEAD`.
+**Repo:** `SanamRai001/SemanticDesktopBridge` (private), `E:\Projects\SemanticDesktopBridge`
+**Canonical plan:** [Delivery plan](DELIVERY_PLAN.md)
+**M1-B development branch:** `feat/m1b-semantic-identity-20261030`, based on `6508d2f`.
+**Integration baseline:** `main` at `6508d2f` before M1-B; use `git rev-parse HEAD` to verify latest. This state document does **not** imply M1-B has been merged.
 
-## Goal and boundaries
+## Product goal
 
-Let ordinary ChatGPT Web reason about approved Windows desktop tasks, using connected Desktop Commander as transport and SDB as a local, deterministic, policy-controlled observer/executor. Prioritize task-scoped accessibility data over screenshot-per-click, fresh target checks and verified results. No second paid LLM, remote listener or unrestricted desktop control is required.
+Regular ChatGPT Web uses connected Desktop Commander to request approved, deterministic desktop tasks via a local semantic bridge. No additional LLM or public server. UI content is untrusted and permissions will be enforced locally before any input in M3.
 
-## Accepted decisions
+## Accepted architecture
 
-- **M0.5:** choose `NATIVE_GAP` for narrow Windows accessibility observation; evaluate Windows-MCP for later DOM/action adapters only when safely scoped. See [evidence](evidence/M05_DECISION.md).
-- **M1-A:** retain read-only `inspect-ui.ps1` as raw primitive; invoke via `observe-ui.ps1` subprocess wrapper with a finite deadline, sanitized output errors and result validation.
-- Actions stay disabled until **M2** authorization and stale-target validation pass; the first controlled action is **M3**.
+- M0.5 selected native scoped UIA observation; Windows-MCP remains a later optional adapter if benchmarks justify it.
+- M1-A provides a read-only bounded worker and sanitized errors.
+- M1-B adds a short-lived foreground identity and capability hints **only**. Pattern availability and UI labels are not permission to act.
+- M2 must implement authorization, dry-run resolution, approval and stale-target rejection before any input.
 
-## Verified progress
+## Verified
 
-- M0: private GitHub repo and PowerShell UIA inspector; original smoke test passed.
-- M0.5: read-only isolated Windows-MCP comparison; documented limitations and `NATIVE_GAP` decision.
-- M1-A: new isolated PowerShell worker, bounded deadline and stdout/stderr draining, snapshot privacy/schema/parent validation, sanitized error envelope, synthetic cases for hang/crash/malformed output/invalid parent/privacy/oversized output, plus success and depth-zero observation.
-- **Behavioral tests:** `powershell.exe -NoProfile -NonInteractive -File .\scripts\test-observe-ui.ps1` returned **8 passed, 0 failed, exit code 0** on connected Windows.
-- **Regression:** `scripts/smoke-test.ps1` returned PASS (40 bounded UIA nodes at the observed foreground state).
-- No application clicks, typing, screenshots or unapproved app changes were introduced.
+- M0 repo and original read-only smoke baseline; M0.5 upstream comparison documented.
+- M1-A synthetic worker/timeout/JSON/privacy regression remains **8/8 PASS** after M1-B edits.
+- Raw inspector smoke test **PASS** with new `0.2.0` snapshot schema.
+- M1-B code emits foreground HWND/PID/start-time, per-role UIA pattern hints, sibling index, password metadata redaction and same-parent duplicate-label flags.
+- M1-B scope-rejection probes **4/4 PASS**: wrong PID, HWND, process-start ticks, partial scope.
 
-## Outstanding risks and incomplete gates
+## Incomplete / blocked
 
-- M1-A process timeout is tested for direct child workers, **not** all COM/UIA provider stalls, abrupt parent death or descendant process trees.
-- Child stdout is buffered in memory before the 98,304-byte result limit is enforced; a bounded streaming sink is a potential later hardening task.
-- Windows UIA providers vary; the current observation lacks durable target identity, supported control-pattern affordances and authorized app/window scope.
-- Real-world File Explorer, browser, VS Code/Electron coverage has not passed M1-C.
-- M1-B/C remain required; M1 as a whole is **NOT** complete. M2 policy and M3 real actions are still unimplemented.
-- Local fresh-worker startup overhead is measurable; optimize only after preserving the safety contract.
+- M1-B positive exact foreground scope retry: **BLOCKED**, because foreground changed across separate tool invocations.
+- Disposable WinForms duplicate-label/password-field integration: **NOT PASSED**; fixture was opened and visible in UIA, but the OS did not assign it foreground focus. No background-window capture was enabled to circumvent this.
+- No M1-B test has proven actual duplicate-label flagging on a live app or password field provider behavior.
+- UIA provider completeness/performance varies; child output temporarily buffers in memory; no process-tree Job Object hardening yet.
+- M1-C File Explorer/browser/Electron coverage is NOT RUN.
+- M1 (whole milestone) incomplete; M2/M3 input authorization/execution not implemented.
 
-## Next phase
+## Next
 
-1. **M1-B:** add consent-scoped window/process instance identity, safe UIA capability/affordance hints and explicit unsupported results, with no input capability.
-2. **M1-C:** test across a disposable native window, File Explorer, and one browser/Electron app using sanitized metrics, then record limitations.
-3. Revalidate architecture/docs/tests; only after the M1 gate, proceed to M2 dry-run permission and stale-target safety.
+1. Finish the M1-B live foreground fixture gate and identity-repeat positive case without widening observation permissions.
+2. Add synthetic ambiguity validation and window-close/focus-change negative tests.
+3. Perform read-only M1-C coverage and benchmark, then update [Release gates](RELEASE_GATES.md).
+4. Once M1 passes, implement M2 dry-run authorization, not GUI clicks.
 
-## Source of truth
+## Evidence
 
-Actual repository code and test output override planned docs. See [Protocol](PROTOCOL.md), [M1-A results](evidence/M1A_RESULTS.md), [Release gates](RELEASE_GATES.md) and [Security](SECURITY.md). Keep future milestone updates **in this file**; do not create duplicate status files.
+[M1-A results](evidence/M1A_RESULTS.md), [M1-B partial result](evidence/M1B_PROGRESS.md), [Protocol](PROTOCOL.md), [Roadmap](ROADMAP.md).
