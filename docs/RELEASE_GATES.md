@@ -1,6 +1,51 @@
-# SDB release gates v2 — accepted checks
+# Maple release gates v4 — Windows-first ChatGPT tool extension
 
-**Updated:** 2026-10-30 | **Status:** official prospective criteria, *not* evidence that they have passed.
+**ACTIVE, 2026-10-31:** [DELIVERY_PLAN](DELIVERY_PLAN.md) describes staged evidence. The v3 Android-first and earlier SDB M0–M8 records remain below **historical**, not competing gates. [PROJECT_STATE](PROJECT_STATE.md) is the only progress report.
+
+| Gate | Exit standard | Current |
+|---|---|---|
+| P0A planning | Inspect actual Git/code/evidence; reconcile docs to Web/Desktop Commander/CLI; zero broken links/diff errors; no production code changes | **COMPLETED, uncommitted docs** |
+| P0B read-only comparison | Microsoft-signed WinApp CLI installed by approval; five successful controlled WPF/WinForms reads per adapter, plus search ambiguity, latency/bytes and password-value checks. Unequal output scope and SDB WinForms limitation are explicit | **MEASURED / LIMITED; SDB M1-B cross-framework PARTIAL** ([evidence](evidence/P0B_WINAPP_COMPARISON_20261031.md)) |
+| P1 read-only facade + policy simulation | `inspect/find/plan`, exact foreground identity, safe JSON, ambiguity/staleness guards, review-only typed action/outcome; `act` denied always. Actual trusted local grants, live takeover/stop and real actions require later tests | **P1B PLANNING-ONLY PASS:** policy 28/28, WPF 27/27, WinForms focused 14/14, SDB M1-A 8/8. No live authorization or input. [Evidence](evidence/P1B_PLAN_POLICY_20261031.md) |
+| P1C local review | Owner-visible prompt on exact scoped plan; expiry/cancellation, no action; deny same-account dialog click as proof of trusted grants | **REVIEW-ONLY PASS:** invalid 7/7, WPF 30/30, WinForms 17/17, synthetic modal timeout 18/18; real person click and authenticated grant NOT VERIFIED. [Evidence](evidence/P1C_LOCAL_REVIEW_20261031.md) |
+| P1D offline broker model | Exact plan identity/action binding, short expiry, one-use reservation, deny replay, stopped/uncertain outcome semantics; **zero OS input** | **TEST MODEL PASS 50/50 × 3 runs**, including 4 in-process concurrent reservations; **NOT** a persistent or trusted broker. [Evidence](evidence/P1D_BROKER_BOUNDARY_20261031.md) |
+| P2 native action | Owner approves one reversible fixture operation; 20 trials with zero wrong-target inputs; verifier checks actual changed state; uncertainty stops further effects | **FIXTURE GATE PASS**: 20/20 trials, 40/40 observed On/Off states; first foreground mismatches BLOCKED with 0 input. **Not approval for other apps.** [Evidence](evidence/P2A_WPF_TOGGLE_20261031.md) |
+| P3 browser | Playwright-managed isolated profile; origin-restricted DOM test workflow; stale/ambiguous rejection; no implicit attachment to personal Firefox | **LOCAL FIXTURE PASS:** 20/20 separate form submissions, 400/400 checks; external-origin and stale/duplicate controls rejected; no personal browser touched. General browser permissions NOT IMPLEMENTED. [Evidence](evidence/P3_ISOLATED_BROWSER_20261031.md) |
+| P4 reliability | Locked desktop, virtualized element, focus race, adapter timeout, disconnect, screenshot stale, DPI change and takeover fail safely | **PARTIAL:** browser negative suite 10/10 cases, 30/30 checks ×3; new inert WPF native scope/stale-target tests 29/29 ×2 with no input. Owned-worker process exit, actual local IPC disconnect and synthetic restart/replay: **33/33 checks ×3**; true remote transport/power-loss/production-ledger safety still NOT VERIFIED. **Owned custom WPF UIA provider stall 13/13 ×2 PASS**, client terminated and fresh read recovered; not a production-observer or third-party provider-crash proof. Real lock/UAC, DPI changes, arbitrary UIA crash and user takeover NOT RUN. [Provider evidence](evidence/P4_UIA_PROVIDER_STALL_20261031.md). [Worker evidence](evidence/P4_WORKER_RESTART_REPLAY_20261031.md). [Browser evidence](evidence/P4_RESILIENCE_PROGRESS_20261031.md) / [native evidence](evidence/P4_NATIVE_READONLY_20261031.md) |
+| P5 creative feasibility | Reversible Photoshop UXP on duplicate with state/export proof; CapCut read-only assessment; no undocumented live project mutation | NOT RUN |
+| P6 workflow | Two finite approved workflows; comparable or better reliability than direct tools, bounded time/steps/context/payload and safe stop | NOT RUN |
+
+**All gates require** exact branch/commit, OS, app/fixture version, operation, observation scope/coverage, privacy/approval, actual postcondition, reproducible command, failures and p50/p95 bytes/time. A success-shaped JSON value without target-state proof never counts. No user-environment GUI mutation while merely performing a read-only benchmark.
+
+---
+
+# Historical proposal: Maple release gates v3 — dual-device acceptance (superseded)
+
+
+
+**Updated:** 2026-10-31 | **Status:** proposed future gates, NOT executed. Historical SDB gate results preserved below. Canonical plan: [DELIVERY_PLAN](DELIVERY_PLAN.md); only state file: [PROJECT_STATE](PROJECT_STATE.md).
+
+## Active Maple gates (all NOT RUN unless explicitly evidenced)
+
+| Gate | What must actually pass |
+|---|---|
+| P0 evidence | Inspected branch/worktree; SDB scripts/ADR reconciled; no invented Android implementation; hosted MCP standalone OAuth/terms status explicitly UNKNOWN until tested |
+| P1 Android native | Launch chosen installed app and prepare ACTION_DIAL handoff on real phone; missing app/contact permission and denial safely handled |
+| P1 Android -> Windows | Target verifies registration, grant, expiry, replay/idempotency; reads narrow RAM measurement with actual units/source and verified receipt on same Wi-Fi |
+| P2 Windows -> Android | Foreground/notification constraints handled; permitted local action or honest HANDOFF/BLOCKED; tampered requests denied |
+| P2 cross-network | Phone on cellular mobile data and laptop on distinct network; actual authenticated command + receipt, revoke, connection loss, rejoin |
+| P3 operational | One UI per platform, text/push-to-talk, stop, confirmation, minimal audit, no ChatGPT window; restart/uninstall/rollback |
+| P4 automation | Fresh unique target, authorized UIA/Accessibility supported action and postcondition; bad/stale/ambiguous targets and prompt injections denied |
+
+**Every gate needs:** exact OS/device/build, branch/commit, operation and authority scope, reproducible command/action trace, postcondition evidence, negative test result and sanitized elapsed time. Differentiate NOT_RUN, PASS, FAIL, BLOCKED and SKIPPED. API 200/intent dispatch/LLM claim is not sufficient task verification.
+
+**Zero-release conditions:** no arbitrary shell from model, no surprise incoming Android activity on restricted OS state, no unapproved call/message/purchase, no blind uncertain retry, no model override of device grants, no assumed hosted MCP third-party access, and no false VERIFIED state.
+
+---
+
+## Historical SDB M0–M8 gates (audit record; superseded for future Maple planning)
+
+**Original status:** criteria drafted on 2026-10-30 for ChatGPT-Web-first Windows-only SDB. Preserve recorded M0/M0.5/M1-A/M1-B evidence; subsequent M2–M8 remain unimplemented under that historical plan.
 
 ## Evidence standard
 

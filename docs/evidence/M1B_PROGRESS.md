@@ -48,3 +48,32 @@
 ## Source of truth
 
 `scripts/inspect-ui.ps1`, `scripts/observe-ui.ps1`, `scripts/test-semantic-ui.ps1`, `tests/fixtures/semantic-window.ps1`. See [Current project state](../PROJECT_STATE.md) and [Release gates](../RELEASE_GATES.md).
+
+---
+
+## Continuation — 2026-10-31: controlled foreground and provider matrix
+
+**Source branch/HEAD at test time:** `feat/m1b-semantic-identity-20261030` / `fb99c89dd855a68f313af7b607231e9bd026fc55`. The test harness was locally modified but not committed; existing SDB production observer scripts remain untouched.
+
+### Why the initial fixture failed
+
+The original suite used `Start-Process`, slept a fixed 1800ms and assumed the synthetic window was ready and foreground. A separate sanitized timing probe observed process startup before a stable foreground GUI. The harness now polls for a GUI class matching the selected **disposable fixture** in the foreground, obtains its PID/HWND/process-start identity and invokes `observe-ui.ps1` with that exact scope. It never instructs Windows to foreground an arbitrary app and never captures a different process on a focus race.
+
+### Actual runtime results
+
+| Test | Outcome | Evidence |
+|---|---|---|
+| M1-A `scripts/test-observe-ui.ps1` | **8/8 PASS** fresh | Child exited, no child alive and zero temporary worker leftovers, including hang, crash, invalid JSON, invalid tree, privacy and oversized-output cases |
+| M1-B `scripts/test-semantic-ui.ps1 -FixtureKind Wpf` | **10/10 PASS in 3 independent runs** | Foreground/identity, duplicate buttons, password redaction, Invoke availability, exact repeat, and four rejection tests |
+| M1-B `scripts/test-semantic-ui.ps1` (WinForms) | **8/10 PASS, 2 FAIL** | Same foreground/identity and rejection checks pass; duplicate button and Invoke metadata checks fail |
+| WinForms UIA structure diagnostic | **observed**, not a pass | Actual foreground `WindowsForms10.Window.*`; descendants have Win32 classes `WindowsForms10.BUTTON` (3) and `WindowsForms10.EDIT` (1) yet expose `ControlType.Pane` in **raw, control and content views**; no Button roles or Invoke |
+| WinApp CLI parity benchmark | **NOT RUN / BLOCKED** | `winapp` not in PATH or global .NET tool list; no installation approved |
+| Real Windows UI action, browser, Photoshop, CapCut, Voice | **NOT RUN** | No input/action executor exists in SDB |
+
+### Interpretation and safe stop rule
+
+The WPF fixture demonstrates the observer's correct behavior **when an accessible semantic provider supplies useful controls**. The WinForms test failure is real and must remain visible; adding `AccessibleName`/`AccessibleRole` on the disposable WinForms fixture did **not** improve this environment's managed UIA output, so those exploratory lines were removed. The precise missing UI Automation provider/proxy cause is not proven. Do NOT reclassify `Pane` as `Button` from Win32 class-name guesses, pretend pattern availability or accept a cached `nX` as an actionable reference.
+
+**Current gate:** M1-B is **PARTIAL / HOLD** for cross-framework coverage, despite three WPF fixture passes. The remaining WinForms/provider compatibility issue and unequal/absent WinApp CLI comparison block a general-purpose action decision. No production source code, application state, Windows services or installed packages were changed.
+
+**Next:** when an explicitly approved controlled WinApp CLI test environment is available, compare the **same WPF and WinForms fixtures** at bounded equivalent privacy scope. Separately investigate managed UIA client-side provider registration only if source/real tests justify it. Continue P1 dry-run design without enabling GUI input.
