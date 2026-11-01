@@ -14,7 +14,7 @@ User -> ChatGPT Web/Voice -> existing Desktop Commander Remote
      -> adapter-specific postcondition check -> concise redacted JSON receipt
 ```
 
-Desktop Commander already offers broad file/terminal/process access outside Maple. **Maple policies constrain Maple operations only**; do not present them as a security sandbox around the independent Desktop Commander tool. For stronger isolation later consider a low-privilege dedicated worker and separate permissions.
+Desktop Commander already offers broad file/terminal/process access outside Maple. **Maple policies constrain Maple operations only**; do not present them as a security sandbox around the independent Desktop Commander tool. **R2/P4 design review (2026-11-01):** [explicit two-lane architecture, host restriction gates, operation state machine, and high-risk negative tests](R2_P4_TRUST_BOUNDARY_DESIGN.md). The current ChatGPT connection exposes 29 broad Desktop Commander methods; its official security documentation calls directory/command restrictions *guardrails, not an isolation sandbox*. Therefore current host isolation **fails**, and any narrower configuration is unverified. General `act` remains DENY ALL; a protected owner broker and separately constrained host would have to be demonstrated before claiming stronger action permissions. Keep low-risk, explicitly requested direct Desktop Commander operations separate and honestly labeled.
 
 ## Minimal local components
 
@@ -39,6 +39,10 @@ The adapter selection order is **native/app-supported API > trusted browser DOM 
 5. `stop`: stop new steps, release any local input ownership and report in-flight uncertainty. No guarantee an already-completed external effect can be undone.
 
 CLI shape and exact schema remain design proposals; implement one command at a time. Output avoids secrets, whole trees and arbitrary screenshots by default. A screenshot path in JSON is not a viewable image for ChatGPT unless the bridge separately transfers that actual image.
+
+## Reusable session contract (additive read-only prototype, 2026-11-01)
+
+The [cross-application session milestone](SESSION_CAPABILITY_LAYER.md) replaces a one-off music controller. `scripts/maple-session-core.cjs` is a **pure, contract-only** session resolver for synthetic Playwright-managed browser tabs, Windows UIA process/window identities and Windows GSMTC media identities. Exact provider/schema, fresh observation (at most 5 seconds), optional browser-origin binding and unique match are required. Ambiguous/stale/malformed/missing sessions fail closed. It never launches apps, uses a tab title/foreground HWND as a browser ID, grants actions or persists sessions. The existing `maple-safe-entry.cjs` advertises these as `contractOnly:true`, `liveDiscovery:false`, `actions:false`. The first `maple-managed-browser-reader.cjs` adapter reads only a caller-owned Playwright Browser and has passed mocked browser-object tests; it has **not** been integrated into an actual Chromium runtime. Other real adapters and protected host separation remain future work; the existing `media_status` count cannot supply a stable GSMTC identity.
 
 ## Identity and state model
 

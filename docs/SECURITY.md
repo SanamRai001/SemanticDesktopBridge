@@ -28,6 +28,20 @@ P1's stdout budget is bounded, but Windows Job Object process-tree cleanup, stde
 
 **No security isolation claim:** Desktop Commander already has broad same-account process access and can potentially synthesize dialog clicks. The prototype cannot prove a real person's presence. The manual positive-click path was not automatically tested; the one-second auto-expiry path and invalid-request denials were tested. See [P1C evidence](evidence/P1C_LOCAL_REVIEW_20261031.md).
 
+## R2-G2 live host/approval inspection — 2026-11-01
+
+[Read-only R2-G2 configuration and connected-app permission evidence](evidence/R2_G2_REMOTE_TOOL_SCOPE_FEASIBILITY_20261101.md): current ChatGPT connection exposes 29 broad Desktop Commander methods; visible device config keys include `blockedCommands` and `allowedDirectories` but no per-method tool scope; vendor documents these as **guardrails, not a sandbox**. The ChatGPT default app permission is `Allow low-risk actions`, overridden for **Remote Desktop Commander by `Allow all actions`**. This removes additional app-action prompts for supported actions, not the underlying file/shell authority. **No settings were changed.** The model must use task-specific user authorization; the future protected Maple `act` host boundary remains **NOT IMPLEMENTED**. Recommendation for owner review: use an approval mode that fits the desired friction/risk trade-off; even that will **not** satisfy R2-G2 host isolation.
+
+## R2/P4 host-enforced permission boundary — design review (2026-11-01)
+
+[Detailed threat model, two execution lanes, protected grant and UNKNOWN/replay design, sixteen negative tests](R2_P4_TRUST_BOUNDARY_DESIGN.md). **DOCUMENTATION ONLY / GENERAL ACT HOLD.** The currently connected Desktop Commander Remote exposes broad process and file tools beyond Maple's allowlist; a Maple script cannot restrict those independent calls. Current host method-scoping is **not enforced**; vendor confirms built-in restrictions are guardrails, not a sandbox; independently authenticated owner approval is **not verified**, and a local same-user dialog, SQLite row, or model-authored `approved` flag is not a grant. Review supported tool-host restriction feasibility read-only first; no new system service, sandbox, UIAccess permission, privilege escalation or production dispatcher installed.
+
+## Maple automatic tool selection — narrow dev entry, NOT host enforcement (2026-11-01)
+
+`scripts/maple-safe-entry.cjs` permits only read-only fixed-repository Git status, capabilities, typed risk classification and fixed offline P1B/P1D policy checks. It uses bounded JSON stdin, forbids CLI command parameters, rejects extra fields including fake `approval`/`grant`, spawns only hardcoded commands with `shell:false`, and times out open stdin after 2.5s. **34/34 tests passed**, including hostile/oversized inputs and real read-only subtests. [Evidence](evidence/MAPLE_SAFE_ROUTING_20261101.md).
+
+**No trust-boundary claim:** Desktop Commander is independently capable of broad same-account OS commands, so these protections apply only when the *caller chooses this script*. This is an engineering aid, not a host-enforced tool permission, user authentication, isolated OS principal, signed journal or secure app execution. Automatic Maple selection applies only within a user's task and does not imply standing consent for access to private app data, general `act`, Git pushes, installations or deletion. P4 release HOLD continues.
+
 ## P1D broker model threat boundaries (2026-10-31)
 
 `tests/broker-state-model.ps1` is a non-production offline reference: 50/50 deterministic tests passed in three separate runs. Its synthetic hashes, lock, expiry, stop and one-use states protect **only simulation semantics**. Shared in-memory state is writable by same-account code and lost on process exit. There is no secret-bearing credential or authenticated consent issuer and no actual OS input path. `SIMULATED_VERIFIED` does not signify completion of a Windows action. [Evidence](evidence/P1D_BROKER_BOUNDARY_20261031.md).

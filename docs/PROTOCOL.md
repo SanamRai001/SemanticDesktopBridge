@@ -4,6 +4,18 @@
 **Previous contract:** snapshot `0.1.0`, wrapper `0.2.0-m1a`. The new snapshot version is breaking; consumers must check versions.
 **No UI input capability exists.**
 
+## Maple safe-entry development protocol — non-executing / read-only (2026-11-01)
+
+The separate `scripts/maple-safe-entry.cjs` helper accepts a single bounded JSON object **only from stdin**, version 1. No arbitrary command, file path, user-app target or model-provided approval field is accepted. Its `capabilities` response also lists **contract-only** browser/window/media session shapes (`contractOnly:true`, `liveDiscovery:false`, `actions:false`). These are synthetic data contracts, not actual device/browser attachment and not permission to act. [Session contract](SESSION_CAPABILITY_LAYER.md).
+
+```json
+{"version":1,"operation":"repo_status"}
+```
+
+Allowed `operation` values: `capabilities`, `repo_status`, `media_status`, `route` with one known `task` enum, and `verify_policy` with `suite` `P1B` or `P1D`. `media_status` runs only the fixed read-only Windows GSMTC probe for Firefox playback-state/session-count (never titles, URLs or browser tab data); it does **not** start music, enable YouTube autoplay or issue playback commands. All requests validate an exact key set, receive a sanitized `maple.safe-entry/0.1` response and enforce process/input/output deadlines. Replies always contain `trustedGrant:false` and `generalActEnabled:false`; `route` is **classification only**, not a user grant. The git status and policy-test verbs may read/run only fixed Maple files; they have no general Windows app action capability.
+
+This helper does **not** provide a host-enforced connector boundary or protect against other Desktop Commander functions available to the same ChatGPT session. See [P4/P5 research and auto-routing evidence](evidence/MAPLE_SAFE_ROUTING_20261101.md). Production Maple `act` remains denied.
+
 ## Transport and safety
 
 A normal ChatGPT Web conversation invokes a local PowerShell CLI through Desktop Commander. The supported `scripts/observe-ui.ps1` wrapper starts a separate read-only UIA process, checks its schema, limits its runtime, and returns a sanitized JSON result. There is no web listener, unattended background agent or LLM API.

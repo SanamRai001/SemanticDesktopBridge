@@ -22,6 +22,34 @@ node .\scripts\demo-maple-boundary-phases.cjs --permit-disposable-demos
 
 **Important:** The broker approval is simulated and cannot protect against Desktop Commander or code running under the same Windows account. Early direct UIA toggle attempts also revealed unexpected foreground activation; the final demo uses internal fixture dispatch instead. See [complete evidence, test failures and limits](docs/evidence/MAPLE_FOUR_PHASE_DEMO_20261101.md). P4 real-app release remains HOLD.
 
+## Automatic Maple selection (development-only safe entry)
+
+When a requested task is suited to Maple, I can use the available Maple tools directly rather than asking you to say "use Maple". The `scripts/maple-safe-entry.cjs` development helper supplies a **fixed-root Git summary, offline policy tests and four explicitly allowlisted synthetic/mock code checks**, plus a non-executing task-risk classifier. Running repository tests still executes local code and requires authorization by the current task. It does **not** automatically run in the background or grant permission to edit real applications.
+
+```powershell
+# Read-only Maple Git summary:
+'{"version":1,"operation":"repo_status"}' | node .\scripts\maple-safe-entry.cjs
+
+# Run one reviewed, fixed-source JS regression suite:
+'{"version":1,"operation":"run_checks","suite":"SESSION_CORE"}' | node .\scripts\maple-safe-entry.cjs
+
+# One owner-authorized multi-step project diagnosis (fixed Maple repository):
+'{"version":1,"operation":"project_health"}' | node .\scripts\maple-safe-entry.cjs
+
+# FMS-only read-only target discovery: lists candidate worktrees (no test runs):
+'{"version":1,"operation":"target_preflight","project":"FMS"}' |
+  node .\scripts\maple-safe-entry.cjs
+
+# FMS exact-checkout preflight, NOT execution:
+'{"version":1,"operation":"target_preflight","project":"FMS","checkout":"FMS-figma-fidelity-20261031","expectedBranch":"feat/futu-figma-fidelity-20261031","expectedHead":"f303c44554dd9cce31a01507b4f4fb8b4fb1e9a9"}' |
+  node .\scripts\maple-safe-entry.cjs
+
+# Full negative tests; includes independent P1B/P1D policy checks:
+node .\scripts\test-maple-safe-entry.cjs
+```
+
+The safe entry now passes **56/56 checks**, including denial of arbitrary commands/fake approvals, test-runner exit/status mismatches and an input deadline for abandoned pipes. Git status uses a single structured Git call rather than three processes; [real-world measurements and parser bug fixes](docs/evidence/MAPLE_DEV_WORKFLOW_AUDIT_20261101.md). The owner-authorized `project_health` operation combines Git state and all four reviewed synthetic/mock **Maple-only** suites into one result ([local evidence](docs/evidence/MAPLE_PROJECT_HEALTH_20261101.md)); it now explicitly returns `fullProjectVerified:false`, `targetScope:MAPLE_FIXED_REPOSITORY_ONLY`. [Cross-project FMS trial](docs/evidence/MAPLE_DIAGNOSIS_V2_FMS_20261101.md) demonstrated why the correct Git worktree and workspace-local test runner must be identified before interpreting any green test. It does not constrain ChatGPT's separate Desktop Commander access and is **not** a trusted execution broker; the production `act` command remains disabled. [Evidence and automatic-use policy](docs/evidence/MAPLE_SAFE_ROUTING_20261101.md).
+
 ## Historical SDB Windows prototype
 
 SDB originally allowed a ChatGPT web conversation using connected Desktop Commander to inspect limited Windows UI as compact JSON rather than repeated screenshots. This **working baseline is not a standalone Maple app**.
