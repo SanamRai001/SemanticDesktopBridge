@@ -6,6 +6,22 @@
 
 **Canonical ACTIVE docs:** [Architecture v4](docs/ARCHITECTURE.md) · [Delivery plan v4](docs/DELIVERY_PLAN.md) · [Roadmap v4](docs/ROADMAP.md) · [Requirements v4](docs/PRODUCT_REQUIREMENTS.md) · [Security v4](docs/SECURITY.md) · [Decisions](docs/DECISIONS.md). [PROJECT_STATE](docs/PROJECT_STATE.md) is the **only project status source**. [PROTOCOL](docs/PROTOCOL.md) separates the implemented read-only SDB snapshot from proposed CLI tools. Older Android/API product plans remain historical sections/ADRs for possible future use.
 
+## A–D permission and creative-workflow demos (fixture-only)
+
+A runnable, **disposable** four-phase demonstration now covers typed tool restrictions (A), cross-process SQLite reservation/UNKNOWN/replay refusal (B), an offscreen owned WPF checkbox with an independently re-observed postcondition (C), and a duplicate-only editable SVG modification (D). It passed **44/44 checks on three full runs**. No Photoshop, CapCut, personal apps or production Maple `act` paths were used.
+
+```powershell
+cd E:\Projects\SemanticDesktopBridge
+
+# Expected BLOCKED (no fixture created):
+node .\scripts\demo-maple-boundary-phases.cjs
+
+# Test-only; creates and removes owned temporary fixtures:
+node .\scripts\demo-maple-boundary-phases.cjs --permit-disposable-demos
+```
+
+**Important:** The broker approval is simulated and cannot protect against Desktop Commander or code running under the same Windows account. Early direct UIA toggle attempts also revealed unexpected foreground activation; the final demo uses internal fixture dispatch instead. See [complete evidence, test failures and limits](docs/evidence/MAPLE_FOUR_PHASE_DEMO_20261101.md). P4 real-app release remains HOLD.
+
 ## Historical SDB Windows prototype
 
 SDB originally allowed a ChatGPT web conversation using connected Desktop Commander to inspect limited Windows UI as compact JSON rather than repeated screenshots. This **working baseline is not a standalone Maple app**.
