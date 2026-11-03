@@ -1,5 +1,7 @@
 # Maple R2/P4 — host-enforced trust boundary and operation lifecycle
 
+**2026-11-02 browser adapter boundary reminder:** selecting Playwright CLI does **not** resolve R2-G2's missing host-enforced restriction; CLI action filters, named sessions and request schema remain bypassable from the same broad Desktop Commander process/file interface. Only narrow owned-fixture B2–B4 experiments can proceed with explicit task scope. Real/sensitive B7 actions remain blocked until independently enforced host isolation plus trusted consent/replay/UNKNOWN verification pass. The [Playwright CLI decision and B0–B7 gates](BROWSER_ADAPTER_DECISION_AND_PLAN_20261102.md) are additional P3/P4/P6 design slices, **not** an alternate general-action permission policy.
+
 **Design review:** 2026-11-01 | **Decision:** DESIGN ACCEPTED FOR DOCUMENTATION ONLY; production general actions remain HOLD.
 **Baseline:** `feat/m1b-semantic-identity-20261030` at `4584d94c8fdf845136aa09e5f4e1afc55d43386f`, with pre-existing uncommitted work preserved.
 **Canonical progress:** [PROJECT_STATE.md](PROJECT_STATE.md). Existing [security](SECURITY.md), [architecture](ARCHITECTURE.md), [P4 disposition](evidence/P4_RELEASE_DISPOSITION_20261101.md), [fixture demos](evidence/MAPLE_FOUR_PHASE_DEMO_20261101.md), [DeepSeek Harness critique](evidence/DEEPSEEK_HARNESS_ARCHITECTURE_CRITIQUE_20261101.md) and [previous host/media proposal](HOST_BOUNDARY_MEDIA_PROPOSAL_20261101.md) remain evidence and background, not parallel release plans.

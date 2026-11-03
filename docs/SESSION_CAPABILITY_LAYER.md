@@ -1,4 +1,6 @@
-# Maple reusable session and capability layer — active next milestone
+# Maple reusable session and capability layer — phased design and read-only prototype
+
+**Current addendum (2026-11-02):** Phase A (pure session core) and R1A/R1B read-only owned-fixture proofs have run; historic text below naming them “next” describes the earlier sequence. The new selected **Playwright CLI** is present locally but **ten named-session owned-fixture runtimes passed 280/280** with exact current tab, unique button, local server effect and cleanup; **tab-index reuse was guarded against**, but immutable CDP identity, process restart and real-app semantics remain NOT VERIFIED. [B2.1 evidence](evidence/MAPLE_B21_SERIAL_SESSION_RELIABILITY_20261102.md). Run isolated loopback B2 tests before deciding whether to adapt it, retaining SDK page-object identity for tasks where a positional CLI tab reference is insufficient. No personal Firefox-tab access, audio verification or general action grant. [Browser adapter phased plan](BROWSER_ADAPTER_DECISION_AND_PLAN_20261102.md) · [canonical state](PROJECT_STATE.md).
 
 **Date:** 2026-11-01
 **Decision:** Replace the music-only four-phase roadmap with a small **cross-application read-only session/capability milestone**. This is an additive cross-cutting slice under the existing Windows-first v4 roadmap, **not** permission to skip P4 trusted execution gates.

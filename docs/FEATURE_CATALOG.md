@@ -1,5 +1,7 @@
 # Maple capability catalog v4 — Windows-first CLI extension
 
+**Current browser-tool inventory (2026-11-02):** installed Microsoft Playwright **SDK + CLI 1.64.1**; local CLI help **VERIFIED** (no installation needed). The existing managed-browser session reader is read-only and owned-browser-only; isolated SDK fixtures and FMS mocked-API frontend runs were tested, and a **dedicated test-only Playwright CLI named-session harness** has **10/10 fresh owned sessions and 280/280 checks PASS** (unique button, exact active tab, index-reuse/stale/ambiguity denial, ten independent local POST effects, scoped cleanup). [B2.1 evidence](evidence/MAPLE_B21_SERIAL_SESSION_RELIABILITY_20261102.md). However a **general CLI action adapter, CLI dashboard, robust cross-tab/stale-ref enforcement, page-media verifier, and independent task-result state machine remain NOT RELEASED/NOT VERIFIED**. [B2 trial](evidence/MAPLE_B2_PLAYWRIGHT_CLI_OWNED_TRIAL_20261102.md). A proposed task-result receipt is **not** the existing `maple.safe-entry/0.1` schema. Do not mislabel `Start-Process`/URL navigation as media playback. See [browser decision, exact gates and priorities](BROWSER_ADAPTER_DECISION_AND_PLAN_20261102.md) and [canonical live state](PROJECT_STATE.md). General `act` remains DENY ALL.
+
 **ACTIVE, 2026-10-31:** Prior v3 Android-first plan and SDB inventory are preserved below as history. Current reality is SDB's read-only UIA observer plus Maple P1's bounded read-only WinApp CLI facade; no input-enabled Maple operation exists.
 
 | Capability | Status | Gate |

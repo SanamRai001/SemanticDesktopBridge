@@ -5,10 +5,22 @@ const path=require('node:path');
 const {spawnSync}=require('node:child_process');
 const {parseGitStatus}=require('./maple-git-status.cjs');
 const {parseWorktrees,selectWorktree}=require('./maple-target-selector.cjs');
+const {reviewedDigest}=require('./maple-reviewed-source-digest.cjs');
 const ROOT='D:\\Projects\\FMS';
 const CANDIDATES=Object.freeze([
  'src/components/BestCourtFinder.test.tsx',
  'src/api/owner-operations.contract.test.ts'
+]);
+// Only specifically reviewed source/test/config files; not a whole-tree claim.
+const CONTENT_SCOPE=Object.freeze([
+ 'apps/web/package.json','apps/web/vite.config.ts',
+ 'apps/web/vitest.config.ts','apps/web/playwright.config.ts',
+ 'apps/web/src/components/BestCourtFinder.test.tsx',
+ 'apps/web/src/api/owner-operations.contract.test.ts',
+ 'apps/web/src/api/owner.ts','apps/web/src/api/owner.contract.test.ts',
+ 'apps/web/src/screens/OwnerOnboardingScreen.tsx',
+ 'apps/web/e2e/figma-owner-actions.spec.ts',
+ 'apps/web/e2e/owner-workspace.spec.ts'
 ]);
 const failure=(status,reason)=>({status,reason,execution:'NONE',
  project:'FMS',testExecution:'NOT_RUN',generalActEnabled:false,trustedGrant:false});
@@ -29,6 +41,10 @@ function scopedFile(dir,relative){
 }
 function inspectFmsTarget(selection={}){
  try{
+  const expectedFingerprint=selection?.expectedFingerprint;
+  if(expectedFingerprint!==undefined&&
+     (typeof expectedFingerprint!=='string'||!/^[a-f0-9]{64}$/.test(expectedFingerprint)))
+   return failure('TARGET_BLOCKED','invalid_expected_fingerprint');
   if(!fs.existsSync(ROOT))return failure('TARGET_UNAVAILABLE','registered_repository_missing');
   const inventory=git(ROOT,['worktree','list','--porcelain'],32768);
   const list=parseWorktrees(inventory);
@@ -61,6 +77,8 @@ function inspectFmsTarget(selection={}){
   if(!meta)return failure('TARGET_UNAVAILABLE','git_status_unavailable');
   if(meta.head!==target.head||meta.branch!==target.branch)
    return failure('TARGET_STALE','branch_or_head_changed');
+  const sourceBefore=reviewedDigest(target.path,CONTENT_SCOPE,statusRaw);
+  if(!sourceBefore)return failure('PREFLIGHT_INCOMPLETE','source_attestation_unavailable');
   const webPackage=scopedFile(target.path,'apps\\web\\package.json');
   if(!webPackage)return failure('TARGET_BLOCKED','workspace_not_scoped');
   const packageSize=fs.statSync(webPackage).size;
@@ -99,12 +117,24 @@ function inspectFmsTarget(selection={}){
   const branchAfter=git(target.path,['symbolic-ref','--quiet','--short','HEAD']);
   if(headAfter!==target.head||branchAfter!==(target.branch||null))
    return failure('TARGET_STALE','identity_changed_during_preflight');
+  const statusAfter=git(target.path,['status','--porcelain=v2','--branch','-z']);
+  if(!statusAfter)return failure('PREFLIGHT_INCOMPLETE','post_capture_git_status_unavailable');
+  const sourceAfter=reviewedDigest(target.path,CONTENT_SCOPE,statusAfter);
+  if(!sourceAfter)return failure('PREFLIGHT_INCOMPLETE','post_capture_source_unavailable');
+  if(sourceBefore.fingerprint!==sourceAfter.fingerprint)
+   return failure('TARGET_STALE','source_changed_during_preflight');
+  if(expectedFingerprint!==undefined&&expectedFingerprint!==sourceAfter.fingerprint)
+   return failure('TARGET_STALE','source_fingerprint_changed');
   const ready=reviewedScript&&runner&&runnerVersion&&candidates.some(x=>x.exists);
   return {status:ready?'PREFLIGHT_REVIEW_READY':'PREFLIGHT_INCOMPLETE',
    project:'FMS',execution:'READONLY_TARGET_PREFLIGHT',testExecution:'NOT_RUN',
    generalActEnabled:false,trustedGrant:false,
    target:{checkout:target.checkout,head:target.head,branch:target.branch,
-    clean:meta.clean,changedEntries:meta.changedEntries},
+    clean:meta.clean,changedEntries:meta.changedEntries,
+    sourceFingerprint:sourceAfter.fingerprint,
+    sourceCoverage:sourceAfter.coverage,sourceFilesReviewed:sourceAfter.filesReviewed,
+    sourceFilesHashed:sourceAfter.filesHashed,
+    sourceFingerprintAtomic:false},
    workspace:{name:'@fms/web',testScriptReviewed:reviewedScript,
     runnerLocation:runner?.[0]||'MISSING',
     runnerVersion,cliFlagsVerified:false,

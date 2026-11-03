@@ -154,10 +154,12 @@ function handle(req){
  case 'target_preflight':{
   const inventory=sameKeys(req,['version','operation','project']);
   const selected=sameKeys(req,['version','operation','project','checkout','expectedBranch','expectedHead']);
-  if(!inventory&&!selected)return fail('unexpected_fields');
+  const attested=sameKeys(req,['version','operation','project','checkout','expectedBranch','expectedHead','expectedFingerprint']);
+  if(!inventory&&!selected&&!attested)return fail('unexpected_fields');
   if(req.project!=='FMS')return fail('unregistered_project');
-  const report=inspectFmsTarget(selected?{checkout:req.checkout,
-   expectedBranch:req.expectedBranch,expectedHead:req.expectedHead}:{});
+  const report=inspectFmsTarget(selected||attested?{checkout:req.checkout,
+   expectedBranch:req.expectedBranch,expectedHead:req.expectedHead,
+   ...(attested?{expectedFingerprint:req.expectedFingerprint}:{})}:{});
   return response(report.status,Object.fromEntries(Object.entries(report).filter(([key])=>key!=='status')));
  }
  case 'media_status':

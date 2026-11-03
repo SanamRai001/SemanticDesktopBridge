@@ -15,6 +15,22 @@ if(figma){
  check('exact_target_preflight_available',selected.status==='PREFLIGHT_REVIEW_READY');
  check('same_explicit_identity',selected.target?.head===figma.head&&
   selected.target?.branch===figma.branch&&selected.target?.checkout===figma.checkout);
+ const fingerprint=selected.target?.sourceFingerprint;
+ check('content_fingerprint_is_scoped',/^[a-f0-9]{64}$/.test(fingerprint||'')&&
+  selected.target?.sourceCoverage==='REVIEWED_FMS_FILES_AND_GIT_STATUS_ONLY'&&
+  selected.target?.sourceFingerprintAtomic===false);
+ const accepted=inspectFmsTarget({checkout:figma.checkout,expectedHead:figma.head,
+  expectedBranch:figma.branch,expectedFingerprint:fingerprint});
+ check('same_fingerprint_accepted',accepted.status==='PREFLIGHT_REVIEW_READY'&&
+  accepted.target?.sourceFingerprint===fingerprint);
+ const changed=inspectFmsTarget({checkout:figma.checkout,expectedHead:figma.head,
+  expectedBranch:figma.branch,expectedFingerprint:'0'.repeat(64)});
+ check('different_fingerprint_denied',changed.status==='TARGET_STALE'&&
+  changed.reason==='source_fingerprint_changed'&&changed.testExecution==='NOT_RUN');
+ const invalid=inspectFmsTarget({checkout:figma.checkout,expectedHead:figma.head,
+  expectedBranch:figma.branch,expectedFingerprint:'not-a-digest'});
+ check('invalid_expected_fingerprint_denied',invalid.status==='TARGET_BLOCKED'&&
+  invalid.testExecution==='NOT_RUN');
  check('read_only_no_tests',selected.testExecution==='NOT_RUN'&&
   selected.generalActEnabled===false&&selected.trustedGrant===false);
  check('runner_found_in_workspace',selected.workspace?.runnerLocation==='workspace-local');

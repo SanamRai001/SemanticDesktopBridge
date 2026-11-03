@@ -1,5 +1,7 @@
 # Maple product requirements v4 — computer-use tools inside ChatGPT
 
+**2026-11-02 acceptance clarification:** Maple's product promise is **verified task outcomes**, not merely launching an app, returning HTTP 200, receiving a UI toast or showing a browser page. Every bounded workflow must declare a target, exact observable postcondition, side-effect classification, safe stop policy and evidence source before action. Return `VERIFIED` only after checking the intended effect; otherwise distinguish `PARTIAL`, `BLOCKED`, `FAILED`, `UNKNOWN` or `NOT_VERIFIED` without hiding uncertainty. An exercise-music request requires exact-video and playback/audio evidence, not `Start-Process` success. Playwright CLI is the preferred **candidate**, with SDK verification and no personal Firefox attachment; [browser phased plan](BROWSER_ADAPTER_DECISION_AND_PLAN_20261102.md). This is a **new requirement and plan**, not an implemented universal task engine.
+
 **CURRENT PRODUCT, 2026-10-31:** This supersedes the historical v3 independent dual-device app below. The user talks to **ordinary ChatGPT Web** (and supported Voice once verified); ChatGPT uses the **already-connected Desktop Commander Remote** to call bounded local Maple CLI tools on Windows. **No required independent Maple chat UI, OpenAI API, Codex, server or subscription.** The current SDB implementation is read-only, not an action-capable product.
 
 **User jobs and acceptance:**

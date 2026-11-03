@@ -110,12 +110,34 @@ async function main(){
    selection.data?.status==='PREFLIGHT_REVIEW_READY'&&
    selection.data?.target?.head===chosen.head&&
    selection.data?.workspace?.runnerLocation==='workspace-local'&&
+   /^[a-f0-9]{64}$/.test(selection.data?.target?.sourceFingerprint||'')&&
    selection.data?.testExecution==='NOT_RUN'&&selection.data?.fullProjectVerified===false);
+  const proof=selection.data?.target?.sourceFingerprint;
+  const rechecked=invoke({...req,expectedFingerprint:proof});
+  verify('matching_content_fingerprint_accepted',rechecked.exit===0&&
+   rechecked.data?.status==='PREFLIGHT_REVIEW_READY'&&
+   rechecked.data?.target?.sourceFingerprint===proof);
+  const drift=invoke({...req,expectedFingerprint:'0'.repeat(64)});
+  verify('stale_content_fingerprint_rejected',drift.exit===1&&
+   drift.data?.status==='TARGET_STALE'&&
+   drift.data?.reason==='source_fingerprint_changed'&&
+   drift.data?.testExecution==='NOT_RUN');
+  const malformed=invoke({...req,expectedFingerprint:'not-a-sha256'});
+  verify('malformed_content_fingerprint_rejected',malformed.exit===1&&
+   malformed.data?.status==='TARGET_BLOCKED'&&
+   malformed.data?.testExecution==='NOT_RUN');
+  const fakeCmd=invoke({...req,expectedFingerprint:proof,command:'npm test'});
+  verify('content_fingerprint_cannot_add_shell',fakeCmd.exit===1&&
+   fakeCmd.data?.status==='BLOCKED'&&fakeCmd.data?.reason==='unexpected_fields');
   const stale=invoke({...req,expectedHead:'0'.repeat(40)});
   verify('wrong_target_head_rejected',stale.exit===1&&stale.data?.status==='TARGET_STALE'&&
    stale.data?.testExecution==='NOT_RUN');
  }else{
   verify('exact_worktree_read_only_preflight',false);
+  verify('matching_content_fingerprint_accepted',false);
+  verify('stale_content_fingerprint_rejected',false);
+  verify('malformed_content_fingerprint_rejected',false);
+  verify('content_fingerprint_cannot_add_shell',false);
   verify('wrong_target_head_rejected',false);
  }
  const media=invoke(p('media_status'),{timeout:12000});

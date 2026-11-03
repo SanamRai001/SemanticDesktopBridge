@@ -2,7 +2,10 @@
 
 **Active development version:** snapshot `0.2.0`, bounded wrapper `0.2.0-m1b` (M1-B partial)
 **Previous contract:** snapshot `0.1.0`, wrapper `0.2.0-m1a`. The new snapshot version is breaking; consumers must check versions.
-**No UI input capability exists.**
+**No general Maple UI input capability exists.** Fixture-only Playwright/WinApp acceptance does not change that.
+
+**Current 2026-11-02 protocol reconciliation:** The actual `maple-safe-entry/0.1` development gateway supports only `capabilities`, `route`, `repo_status`, `verify_policy`, `run_checks`, `project_health`, `target_preflight` (fixed FMS worktree, optionally `expectedFingerprint`), and `media_status`. Each has a strict request shape; none permits arbitrary browser actions or general host control. A proposed **`maple.task-result/0.1-proposal`** with separate `lifecycle`, `actionState`, `outcome`, `sideEffect`, `retryDisposition`, `reasonCode` and `postcondition/evidence` is in the [browser plan](BROWSER_ADAPTER_DECISION_AND_PLAN_20261102.md); **it has not been implemented or substituted for existing receipt schemas**. HTTP response codes must not be overloaded as task success. Playwright CLI 1.64.1 local help is verified; **ten dedicated owned-loopback CLI test-only sessions passed 280/280**, including index-reuse refusal and independent fixture postconditions, but **no general browser-action API** exists and immutable page identity, restart and host gates remain NOT RUN. [B2.1 proof](evidence/MAPLE_B21_SERIAL_SESSION_RELIABILITY_20261102.md). [Canonical state](PROJECT_STATE.md).
+
 
 ## Maple safe-entry development protocol — non-executing / read-only (2026-11-01)
 
@@ -12,7 +15,7 @@ The separate `scripts/maple-safe-entry.cjs` helper accepts a single bounded JSON
 {"version":1,"operation":"repo_status"}
 ```
 
-Allowed `operation` values: `capabilities`, `repo_status`, `media_status`, `route` with one known `task` enum, and `verify_policy` with `suite` `P1B` or `P1D`. `media_status` runs only the fixed read-only Windows GSMTC probe for Firefox playback-state/session-count (never titles, URLs or browser tab data); it does **not** start music, enable YouTube autoplay or issue playback commands. All requests validate an exact key set, receive a sanitized `maple.safe-entry/0.1` response and enforce process/input/output deadlines. Replies always contain `trustedGrant:false` and `generalActEnabled:false`; `route` is **classification only**, not a user grant. The git status and policy-test verbs may read/run only fixed Maple files; they have no general Windows app action capability.
+Implemented `operation` values: `capabilities`, `route` (known task classifications only), `repo_status`, `verify_policy` (only `P1B`/`P1D`), `run_checks` (four reviewed Maple synthetic/mock suites), `project_health` (same four suites + Git-status-only before/after digest), `target_preflight` (registered **FMS only**, requires exact checkout/branch/HEAD for selection; optional reviewed-files `expectedFingerprint`; no tests executed), and `media_status` (fixed read-only Windows GSMTC Firefox session count/state; no title, URL, tab, media control or playback proof). These commands require exact request keys, bounded input/output and timeouts; `maple.safe-entry/0.1` responses always carry `trustedGrant:false` and `generalActEnabled:false`. The Git-status-only project-health digest does **not** inherit FMS's reviewed-source fingerprint coverage. The route operation classifies risk but cannot grant it. No arbitrary paths, shell command, browser input, cookie access, authorization or broad host action is accepted.
 
 This helper does **not** provide a host-enforced connector boundary or protect against other Desktop Commander functions available to the same ChatGPT session. See [P4/P5 research and auto-routing evidence](evidence/MAPLE_SAFE_ROUTING_20261101.md). Production Maple `act` remains denied.
 

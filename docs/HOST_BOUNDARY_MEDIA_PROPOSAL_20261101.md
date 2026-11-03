@@ -1,5 +1,7 @@
 # Maple restricted host and media workflow — design proposal
 
+**2026-11-02 clarification:** a follow-up request opened a public YouTube video, but Maple returned `NO_FIREFOX_SESSION` and a separate Windows GSMTC check found **zero media sessions**. Therefore the exercise music request remained **NOT_VERIFIED**; opening the URL was not task completion. For future media tests, prioritize an explicitly owned Playwright-managed browser, exact video identity, player time advancement and independent OS audio evidence; this is a **separate opt-in experimental gate B5**, not a release. [Browser decision and phase plan](BROWSER_ADAPTER_DECISION_AND_PLAN_20261102.md) · [ADR-056](DECISIONS.md). The older proposal below does not authorize personal-tab control or change P4 HOLD.
+
 **Date:** 2026-11-01
 **Status:** PROPOSAL / review needed. No privileged host, consent broker, installed plugin, or production action adapter was created.
 **Source baseline:** `feat/m1b-semantic-identity-20261030` at `4584d94`; preserve the existing local working tree.

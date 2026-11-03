@@ -1,5 +1,7 @@
 # Maple — Computer-use capabilities for ChatGPT Web (evolving Semantic Desktop Bridge)
 
+**Current 2026-11-02 direction:** [Playwright CLI is the selected *candidate* for Maple's next isolated agent-browser trial](docs/BROWSER_ADAPTER_DECISION_AND_PLAN_20261102.md). The installed Playwright **1.64.1** CLI responds to `node tools/browser/node_modules/playwright/cli.js cli --help`, so **no install is needed to evaluate it**. Preserve the SDK for deterministic browser tests; do not create a new browser/MCP server or attach personal Firefox profiles. **B2.1 test-only repeatability is verified:** **10/10 fresh owned sessions and 280/280 checks passed**, with exact pre-click tab checks, observed tab-index reuse without wrong-target action, one independent localhost POST each and no observed session/artifact leaks. [B2.1 evidence](docs/evidence/MAPLE_B21_SERIAL_SESSION_RELIABILITY_20261102.md). However, tab indices/URLs are not durable CDP identities; **crash/restart behavior, external egress restrictions, general action permissions and real music playback remain unverified**. The nearest-rank p50 was **43.7s** per full fixture trial, so **B3 SDK-vs-CLI comparison is next**. Maple's **R2/P4 general action permission gate is still HOLD**. [Canonical project state](docs/PROJECT_STATE.md) tracks what's done; [roadmap](docs/ROADMAP.md) and [release gates](docs/RELEASE_GATES.md) track what comes next. A launched URL is not a finished task.
+
 **ACTIVE direction (31 October 2026):** ordinary ChatGPT Web (supported Voice later) is the reasoning interface; existing Desktop Commander Remote is the bridge; **Maple** is a local, permissioned CLI layer providing scoped Windows `inspect / find / act / verify / stop` operations. No separate chatbot, OpenAI API, Codex, background AI service or Android requirement for the Windows MVP. App-supported scripting, UIA, managed Playwright browser and future targeted screenshots are adapter candidates, not promises of universal automation.
 
 **Current code reality:** SDB's bounded Windows UIA observer and Maple's read-only `inspect/find/plan` CLI remain intact. General `act` is always denied; no trusted local grant broker exists. **P2 has a test-only reversible WPF checkbox action (20/20 trials), and P3 has a test-only Playwright isolated-browser form flow (20/20 trials).** Neither exposes general desktop/browser actions or accesses real user applications. No standalone model or cloud service was added. See [PROJECT_STATE](docs/PROJECT_STATE.md).
@@ -48,7 +50,23 @@ When a requested task is suited to Maple, I can use the available Maple tools di
 node .\scripts\test-maple-safe-entry.cjs
 ```
 
-The safe entry now passes **56/56 checks**, including denial of arbitrary commands/fake approvals, test-runner exit/status mismatches and an input deadline for abandoned pipes. Git status uses a single structured Git call rather than three processes; [real-world measurements and parser bug fixes](docs/evidence/MAPLE_DEV_WORKFLOW_AUDIT_20261101.md). The owner-authorized `project_health` operation combines Git state and all four reviewed synthetic/mock **Maple-only** suites into one result ([local evidence](docs/evidence/MAPLE_PROJECT_HEALTH_20261101.md)); it now explicitly returns `fullProjectVerified:false`, `targetScope:MAPLE_FIXED_REPOSITORY_ONLY`. [Cross-project FMS trial](docs/evidence/MAPLE_DIAGNOSIS_V2_FMS_20261101.md) demonstrated why the correct Git worktree and workspace-local test runner must be identified before interpreting any green test. It does not constrain ChatGPT's separate Desktop Commander access and is **not** a trusted execution broker; the production `act` command remains disabled. [Evidence and automatic-use policy](docs/evidence/MAPLE_SAFE_ROUTING_20261101.md).
+The safe entry now passes **60/60 checks**, including denial of arbitrary commands/fake approvals, stale reviewed-source fingerprints, test-runner exit/status mismatches and an input deadline for abandoned pipes. For repeated FMS diagnosis, save the first `target_preflight` result's `target.sourceFingerprint` and send it as `expectedFingerprint` alongside the exact checkout/branch/HEAD in the next request; a mismatch returns `TARGET_STALE` without running tests. The digest covers **only eleven reviewed FMS source/test/config files plus Git status**, not the whole repository. [Source-drift evidence and limits](docs/evidence/MAPLE_REVIEWED_SOURCE_FINGERPRINT_20261102.md). Git status uses a single structured Git call rather than three processes; [real-world measurements and parser bug fixes](docs/evidence/MAPLE_DEV_WORKFLOW_AUDIT_20261101.md). The owner-authorized `project_health` operation combines Git state and all four reviewed synthetic/mock **Maple-only** suites into one result ([local evidence](docs/evidence/MAPLE_PROJECT_HEALTH_20261101.md)); it now explicitly returns `fullProjectVerified:false`, `targetScope:MAPLE_FIXED_REPOSITORY_ONLY`. [Cross-project FMS trial](docs/evidence/MAPLE_DIAGNOSIS_V2_FMS_20261101.md) demonstrated why the correct Git worktree and workspace-local test runner must be identified before interpreting any green test. It does not constrain ChatGPT's separate Desktop Commander access and is **not** a trusted execution broker; the production `act` command remains disabled. [Evidence and automatic-use policy](docs/evidence/MAPLE_SAFE_ROUTING_20261101.md).
+
+## Phase 2: owned multi-step browser workflow (test-only)
+
+The [Phase 2 fixture acceptance](docs/evidence/MAPLE_PHASE2_OWNED_BROWSER_WORKFLOW_20261101.md) reuses Playwright 1.64.1 and Maple's read-only session identity for a **local-only** entry → review → confirm flow. It checks bad form data, a definite no-write stock rejection, lost acknowledgment **after** persistence, server-enforced idempotency, stale targets and independent HTTP postconditions. A generic HTTP 409 is **not** proof that retry is safe.
+
+```powershell
+cd E:\Projects\SemanticDesktopBridge
+
+# No opt-in: fails closed with zero browser actions:
+node .\scripts\test-maple-phase2-browser-workflow.cjs
+
+# Explicitly owned localhost fixture only:
+node .\scripts\test-maple-phase2-browser-workflow.cjs --permit-owned-loopback-workflow
+```
+
+This is **not** a reusable arbitrary-site browser action API or permission-grant mechanism. Use **direct Playwright for a simple browser test**; Maple identity checks are useful when exact tab/page targeting and stale-session detection matter. General Windows and browser `act` remains on security HOLD.
 
 ## Historical SDB Windows prototype
 
