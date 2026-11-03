@@ -1,6 +1,14 @@
 # Maple / SemanticDesktopBridge — single project state
 
-**Updated:** 2026-11-02 | **Active product:** ordinary ChatGPT Web/eligible Voice (reasoning) -> already connected Desktop Commander Remote (bridge) -> **local Maple Windows CLI** (bounded computer-use capabilities). This is the ONLY canonical progress/state file. [Architecture v4](ARCHITECTURE.md), [Delivery plan v4](DELIVERY_PLAN.md), [Roadmap v4](ROADMAP.md), [Security v4](SECURITY.md), [Protocol](PROTOCOL.md), [Decisions](DECISIONS.md) describe design, not duplicate status.
+**Updated:** 2026-11-03 | **Active product:** ChatGPT Web with independently verified Secure MCP Tunnel echo; real Maple Windows tool access still **NOT VERIFIED**. The existing Desktop Commander Remote transport is no longer required for the proposed read-only MCP path. This is the ONLY canonical progress/state file. [Architecture v4](ARCHITECTURE.md), [Delivery plan v4](DELIVERY_PLAN.md), [Roadmap v4](ROADMAP.md), [Security v4](SECURITY.md), [Protocol](PROTOCOL.md), [Decisions](DECISIONS.md) retain the prior local development architecture.
+
+## Secure MCP transport v0.1 — 2026-11-03 (PUBLISHED TO FEATURE BRANCH / LIVE HOLD)
+
+- **Verified in ChatGPT:** the owner's existing tunnel and demo `echo` returned the requested text. The connection works, but Windows file access has not been proven.
+- **Published source:** additive `tools/maple-mcp` stdio adapter, with `maple_status`, `maple_repo_status` (reuses `scripts/maple-safe-entry.cjs`), and allowlisted bounded `maple_read_project_file` for `README.md`, including SHA-256. No unrestricted shell, file edits or Windows input tools.
+- **Off-machine verification:** 7/7 Node fixture/protocol tests and syntax checks passed on the prepared implementation, not on this owner's Windows checkout. No live ChatGPT-to-Windows tool call is claimed.
+- **Next gate:** pull this feature-branch commit, run the two focused Windows tests, switch the existing tunnel's backend from the echo stub to the Maple stdio adapter and verify all three tools from this conversation, including blocked non-allowlisted file access.
+- **Release holds:** general `act`, trusted consent broker, protected host boundary and real browser/UI automation remain blocked. No merge, deployment, installation or background service was performed for this code release.
 
 ## Playwright CLI B2.1 serial fresh-session and tab-index regression — 2026-11-02 (10/10 VERIFIED / GENERAL ACT HOLD)
 
