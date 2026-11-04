@@ -31,7 +31,6 @@ const TOOLS = Object.freeze([
 })));
 
 const SUPPORTED = new Set(['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28']);
-let initialized = false;
 
 function reply(id, result) { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n'); }
 function error(id, code, message) { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }) + '\n'); }
@@ -43,7 +42,6 @@ function handle(message) {
   const method = message.method;
   if (method === 'initialize') {
     const requested = message.params?.protocolVersion;
-    initialized = true;
     reply(id, {
       protocolVersion: SUPPORTED.has(requested) ? requested : '2025-06-18',
       capabilities: { tools: { listChanged: false } },
@@ -51,7 +49,10 @@ function handle(message) {
     });
     return;
   }
-  if (!initialized) { error(id, -32000, 'not_initialized'); return; }
+  // Newer MCP callers send independent tools/list and tools/call requests.
+  // The tunnel-client enforces the legacy initialize exchange where needed.
+  // Our three tools have no per-client session state, so requiring a prior
+  // initialize on this stdio child would incorrectly block stateless calls.
   if (method === 'ping') { reply(id, {}); return; }
   if (method === 'tools/list') { reply(id, { tools: TOOLS }); return; }
   if (method === 'tools/call') {

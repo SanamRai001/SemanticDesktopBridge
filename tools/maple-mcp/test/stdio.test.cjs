@@ -52,3 +52,27 @@ test('MCP stdio initialize/list/status/refusal and no unsolicited stdout', async
   assert.equal((await wait(5)).error.code, -32602);
   child.stdin.end();
 });
+
+// Protocol 2026-07-28 supports independent requests. A newly created stdio
+// child must not reject a stateless tools/list or tools/call as not_initialized.
+test('stateless MCP discovery and tool calls work without initialize', () => {
+  const { spawnSync } = require('node:child_process');
+  const requests = [
+    {jsonrpc: '2.0', id: 11, method: 'tools/list'},
+    {jsonrpc: '2.0', id: 12, method: 'tools/call', params: {name: 'maple_status', arguments: {}}},
+    {jsonrpc: '2.0', id: 13, method: 'tools/call', params: {name: 'maple_read_project_file', arguments: {file: '../.env'}}}
+  ];
+  const child = spawnSync(process.execPath, [server], {
+    input: requests.map(r => JSON.stringify(r)).join('\n') + '\n',
+    encoding: 'utf8', windowsHide: true, timeout: 4000, maxBuffer: 65536
+  });
+  assert.equal(child.status, 0, child.stderr);
+  const replies = child.stdout.trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(replies.map(r => r.id), [11, 12, 13]);
+  assert.deepEqual(replies[0].result.tools.map(t => t.name), [
+    'maple_status', 'maple_repo_status', 'maple_read_project_file'
+  ]);
+  assert.equal(JSON.parse(replies[1].result.content[0].text).status, 'AVAILABLE');
+  assert.equal(JSON.parse(replies[2].result.content[0].text).status, 'BLOCKED');
+  assert.equal(replies[2].result.isError, true);
+});
