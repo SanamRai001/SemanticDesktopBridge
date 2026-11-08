@@ -7,6 +7,7 @@ param(
  [ValidateRange(0,2147483647)][int]$ExpectedProcessId=0,
  [ValidateRange(0,[long]::MaxValue)][long]$ExpectedWindowHandle=0,
  [ValidateRange(0,[long]::MaxValue)][long]$ExpectedStartUtcTicks=0,
+ [ValidateSet('','firefox','notepad','code','explorer','chrome','msedge')][string]$ExpectedProcessName='',
  [ValidateSet('None','Hang','Crash','Malformed','BadParent','BadPrivacy','LargeOutput')][string]$InternalTestCase='None'
 )
 $ErrorActionPreference='Stop'
@@ -43,7 +44,11 @@ try {
  if($InternalTestCase -ne 'None'){$worker=Join-Path $root 'tests\fixtures\observation-worker.ps1'}
  if(!(Test-Path -LiteralPath $worker -PathType Leaf)){throw 'Worker unavailable'}
  $argv=@('-NoProfile','-NonInteractive','-File',('"'+$worker+'"'))
- if($InternalTestCase -eq 'None'){$argv+=@('-MaxDepth',"$MaxDepth",'-MaxNodes',"$MaxNodes",'-ExpectedProcessId',"$ExpectedProcessId",'-ExpectedWindowHandle',"$ExpectedWindowHandle",'-ExpectedStartUtcTicks',"$ExpectedStartUtcTicks")}
+ if($InternalTestCase -eq 'None'){
+  $argv+=@('-MaxDepth',"$MaxDepth",'-MaxNodes',"$MaxNodes",'-ExpectedProcessId',"$ExpectedProcessId",'-ExpectedWindowHandle',"$ExpectedWindowHandle",'-ExpectedStartUtcTicks',"$ExpectedStartUtcTicks")
+  # Omit an empty optional argument; ProcessStartInfo.Arguments is a joined string.
+  if($ExpectedProcessName -ne ''){$argv+=@('-ExpectedProcessName',$ExpectedProcessName)}
+ }
  else{$argv+=@('-Case',$InternalTestCase)}
  $start=[Diagnostics.ProcessStartInfo]::new()
  $start.FileName=Join-Path $PSHOME 'powershell.exe'
