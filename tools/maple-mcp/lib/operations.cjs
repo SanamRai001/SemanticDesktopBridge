@@ -29,9 +29,10 @@ function status(args) {
   if (!onlyKeys(args, [])) return blocked('invalid_arguments');
   return {
     schema: 'maple.mcp/0.1', status: 'AVAILABLE', execution: 'NONE',
-    version: '0.1.0', scope: 'fixed_project_read_only',
-    capabilities: ['maple_status', 'maple_repo_status', 'maple_read_project_file'],
-    generalActEnabled: false
+    version: '0.1.0', scope: 'fixed_reads_media_observation_and_synthetic_fixtures_only',
+    capabilities: ['maple_status', 'maple_repo_status', 'maple_read_project_file', 'maple_visual_fixture', 'maple_browser_fixture', 'maple_media_status', 'maple_playwright_preflight', 'maple_foreground_app_status', 'maple_window_inspect'],
+    generalActEnabled: false, hostEnforcement: 'NOT_ATTESTED',
+    ownerGrantAvailable: false
   };
 }
 

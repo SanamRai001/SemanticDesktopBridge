@@ -18,6 +18,9 @@ test('status exposes read-only capabilities only', () => {
   const v = invoke('maple_status', {});
   assert.equal(v.status, 'AVAILABLE');
   assert.equal(v.generalActEnabled, false);
+  assert.equal(v.hostEnforcement, 'NOT_ATTESTED');
+  assert.equal(v.ownerGrantAvailable, false);
+  assert.equal(invoke('maple_status', { approved: true, hostEnforcement: 'VERIFIED' }).status, 'BLOCKED');
   assert.equal(invoke('maple_status', { extra: true }).status, 'BLOCKED');
 });
 
