@@ -215,7 +215,7 @@ function createTaskReadGrants({approve=requestLocalApproval,
       catch{decision={status:'BLOCKED'};}
       finally{authorizing=false;pendingCount--;}
       if(decision?.status==='DENIED')return result('DENIED','owner_declined',{granted:false});
-      if(decision?.status!=='APPROVED')return result('BLOCKED','local_approval_unavailable',{granted:false});
+      if(decision?.status!=='APPROVED')return result('BLOCKED',decision?.reason==='owner_approval_timed_out'?'owner_approval_timed_out':'local_approval_unavailable',{granted:false});
       if(generation!==epoch)return result('BLOCKED','grant_revoked_during_approval',{granted:false});
       const rechecked=directoryPlan(raw,{userProfile});
       if(!rechecked||DIGEST(canonicalPlanJson(rechecked))!==digest){
@@ -264,7 +264,7 @@ function createTaskReadGrants({approve=requestLocalApproval,
       try{decision=await approve(description);}catch{decision={status:'BLOCKED'};}
       finally{authorizing=false;pendingCount--;}
       if(decision?.status==='DENIED')return result('DENIED','owner_declined',{granted:false});
-      if(decision?.status!=='APPROVED')return result('BLOCKED','local_approval_unavailable',{granted:false});
+      if(decision?.status!=='APPROVED')return result('BLOCKED',decision?.reason==='owner_approval_timed_out'?'owner_approval_timed_out':'local_approval_unavailable',{granted:false});
       if(generation!==epoch)return result('BLOCKED','grant_revoked_during_approval',{granted:false});
       const rechecked=makePlan(args.reads);
       if(!rechecked||DIGEST(JSON.stringify(rechecked))!==digest)

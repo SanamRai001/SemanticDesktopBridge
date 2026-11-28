@@ -35,6 +35,7 @@ $form.Size = New-Object System.Drawing.Size(900,650)
 $form.MinimumSize = New-Object System.Drawing.Size(640,450)
 $form.StartPosition = 'CenterScreen'
 $form.ShowInTaskbar = $true
+$form.TopMost = $true
 $details = New-Object System.Windows.Forms.RichTextBox
 $details.ReadOnly = $true
 $details.Multiline = $true
@@ -84,6 +85,7 @@ function requestExactApproval(prompt,mode='exact_launch',{runner=execFile}={}){
      TEMP:process.env.TEMP||'C:\\Windows\\Temp',MAPLE_APPROVAL_LENGTH:String(preview.length),
      MAPLE_APPROVAL_TITLE:'Maple — Rank '+policy.rank+' / '+policy.title,MAPLE_APPROVAL_BUTTON:policy.button}
    },(err,out)=>{
+    if(err?.killed===true)return resolve(blocked('owner_approval_timed_out'));
     if(err||typeof out!=='string')return resolve(blocked('owner_approval_unavailable_or_expired'));
     const result=out.trim();
     if(result==='MAPLE_EXACT_ALLOW')return resolve({status:'APPROVED'});

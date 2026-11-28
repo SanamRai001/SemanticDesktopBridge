@@ -16,6 +16,7 @@ const {
   MAX_GRANTS
 } = require('../src/child/task-read-grants.cjs');
 const { createAuditLogger } = require('../src/audit-log.cjs');
+const { requestExactApproval, SOURCE: APPROVAL_SOURCE } = require('../src/ranked-exact-approval.cjs');
 
 // Create temp fixtures under a non-denied base folder inside the workspace scratch/tmp
 // Note: os.tmpdir() on Windows often includes 'Temp' or 'AppData', which DENIED_PART blocks by design!
@@ -263,5 +264,77 @@ test('Gateway schema exposes preview_directory/start_directory and audit log red
     assert.match(event.args.file.pathHash, /^[a-f0-9]{16}$/);
   } finally {
     fs.rmSync(appData, { recursive: true, force: true });
+  }
+});
+
+test('ranked-exact-approval configures TopMost, preserves deny defaults, and propagates owner_approval_timed_out without issuing a grant', async () => {
+  // 1. Source contract: TopMost immediately after ShowInTaskbar; Deny remains AcceptButton and CancelButton
+  assert.match(APPROVAL_SOURCE, /\$form\.ShowInTaskbar = \$true\r?\n\$form\.TopMost = \$true/);
+  assert.match(APPROVAL_SOURCE, /\$form\.AcceptButton = \$deny/);
+  assert.match(APPROVAL_SOURCE, /\$form\.CancelButton = \$deny/);
+
+  // 2. Simulated timeout (err.killed === true) returns BLOCKED: owner_approval_timed_out
+  const timeoutRunner = (_exe, _args, _opts, cb) => {
+    const fakeChild = { stdin: { on() {}, end() {} } };
+    setImmediate(() => cb(Object.assign(new Error('Command timed out'), { killed: true, signal: 'SIGTERM' }), ''));
+    return fakeChild;
+  };
+  const timeoutRes = await requestExactApproval('Approve test directory?', 'read_directory', { runner: timeoutRunner });
+  assert.deepEqual(timeoutRes, { status: 'BLOCKED', reason: 'owner_approval_timed_out' });
+
+  // 3. Simulated non-timeout launch failure remains BLOCKED: owner_approval_unavailable_or_expired
+  const launchFailRunner = (_exe, _args, _opts, cb) => {
+    const fakeChild = { stdin: { on() {}, end() {} } };
+    setImmediate(() => cb(Object.assign(new Error('spawn ENOENT'), { killed: false }), ''));
+    return fakeChild;
+  };
+  const failRes = await requestExactApproval('Approve test directory?', 'read_directory', { runner: launchFailRunner });
+  assert.deepEqual(failRes, { status: 'BLOCKED', reason: 'owner_approval_unavailable_or_expired' });
+
+  // 4. Simulated owner denial remains DENIED: owner_declined
+  const denyRunner = (_exe, _args, _opts, cb) => {
+    const fakeChild = { stdin: { on() {}, end() {} } };
+    setImmediate(() => cb(null, 'MAPLE_EXACT_DENY'));
+    return fakeChild;
+  };
+  const denyRes = await requestExactApproval('Approve test directory?', 'read_directory', { runner: denyRunner });
+  assert.deepEqual(denyRes, { status: 'DENIED', reason: 'owner_declined' });
+
+  // 5. task-read-grants propagates owner_approval_timed_out and issues NO grant
+  const base = makeSafeBase();
+  const dir = path.join(base, 'timeout-check');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'sample.md'), 'hello\n');
+  try {
+    const grantsTimeout = createTaskReadGrants({
+      approveDirectory: (prompt) => requestExactApproval(prompt, 'read_directory', { runner: timeoutRunner })
+    });
+    const tOut = await grantsTimeout.act({ action: 'start_directory', directory: dir });
+    assert.equal(tOut.status, 'BLOCKED');
+    assert.equal(tOut.reason, 'owner_approval_timed_out');
+    assert.equal(tOut.granted, false);
+    assert.equal(grantsTimeout.status().activeGrants, 0);
+
+    // Launch failure still collapses to local_approval_unavailable, no grant issued
+    const grantsFail = createTaskReadGrants({
+      approveDirectory: (prompt) => requestExactApproval(prompt, 'read_directory', { runner: launchFailRunner })
+    });
+    const fOut = await grantsFail.act({ action: 'start_directory', directory: dir });
+    assert.equal(fOut.status, 'BLOCKED');
+    assert.equal(fOut.reason, 'local_approval_unavailable');
+    assert.equal(fOut.granted, false);
+    assert.equal(grantsFail.status().activeGrants, 0);
+
+    // Owner denial stays DENIED: owner_declined, no grant issued
+    const grantsDeny = createTaskReadGrants({
+      approveDirectory: (prompt) => requestExactApproval(prompt, 'read_directory', { runner: denyRunner })
+    });
+    const dOut = await grantsDeny.act({ action: 'start_directory', directory: dir });
+    assert.equal(dOut.status, 'DENIED');
+    assert.equal(dOut.reason, 'owner_declined');
+    assert.equal(dOut.granted, false);
+    assert.equal(grantsDeny.status().activeGrants, 0);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
   }
 });
