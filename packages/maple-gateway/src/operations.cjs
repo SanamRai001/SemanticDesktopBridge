@@ -267,8 +267,9 @@ function gitStage(args,ctx){
  if(!keys(args,['repo','paths','expectedBranch','expectedHead'],['paths','expectedBranch','expectedHead'])||
   !Array.isArray(args.paths)||!args.paths.length||args.paths.length>10||args.paths.some(p=>typeof p!=='string'))return blocked('invalid_arguments');
  if(!branchAndHead(ctx.root,args.expectedBranch,args.expectedHead))return blocked('git_state_changed');
+ if(!require('./git-stage-scope.cjs').stagePin(ctx.root,args))return blocked('stage_scope_unverified');
  for(const p of args.paths)validPath(ctx.root,p,true);
- const res=run(ctx.root,'git',['add','--',...args.paths],8000);
+ const res=run(ctx.root,'git',['--literal-pathspecs','add','--',...args.paths],8000);
  return res.exitCode===0?ok({repo:ctx.id,execution:'SCOPED_GIT_STAGE',...res}):fail('git_stage_failed',res);
 }
 function gitCommit(args,ctx){

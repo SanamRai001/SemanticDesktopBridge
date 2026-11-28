@@ -10,6 +10,7 @@ const CATALOG=Object.freeze({
  'source.read':{rank:RANK.OBSERVE,kind:'repository',path:true},
  'source.edit':{rank:RANK.DEVELOP,kind:'repository',path:true},
  'tests.run':{rank:RANK.DEVELOP,kind:'repository'},
+ 'git.stage':{rank:RANK.DEVELOP,kind:'repository'},
  'git.commit':{rank:RANK.DEVELOP,kind:'repository'},
  'git.push_review':{rank:RANK.OPERATE,kind:'repository'},
  'process.start_owned':{rank:RANK.OPERATE,kind:'owned_process'},

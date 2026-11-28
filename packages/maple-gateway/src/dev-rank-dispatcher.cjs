@@ -13,11 +13,12 @@ const REPO_ID=/^[a-z0-9][a-z0-9_-]{0,89}$/;
 const BLOCKED_SEGMENTS=new Set(['.git','.ssh','node_modules','dist','build','coverage','.aws','secrets','credentials']);
 const BANNED=/(?:secret|credential|password|token|api[-_]?key|private[-_]?key)/i;
 const SHA=/^[a-f0-9]{40}$/;
-const RANK_ACTIONS=Object.freeze(['source.edit','tests.run']);
+const RANK_ACTIONS=Object.freeze(['source.edit','tests.run','git.stage']);
 function actionFor(name,args){
  switch(name){
  case 'maple_dev_replace_text':
  case 'maple_dev_create_file':return {action:'source.edit',grant:'write',path:args?.path};
+ case 'maple_dev_git_stage':return {action:'git.stage',grant:'write',path:null};
  case 'maple_dev_check':
   if(args?.operation==='node_test'||args?.operation==='npm_script')
    return {action:'tests.run',grant:'test',path:null};
@@ -71,6 +72,8 @@ function resolveTarget(name,args,repoConfig,{allowCustomNpm=false}={}){
  if(!branch||!SHA.test(head??''))return null;
  if(spec.action==='source.edit'){
   if(!scopedFile(root,args.path,{mustExist:name==='maple_dev_replace_text'}))return null;
+ }else if(name==='maple_dev_git_stage'){
+  if(branch!==args.expectedBranch||head!==args.expectedHead||!require('./git-stage-scope.cjs').stagePin(root,args))return null;
  }else if(name==='maple_dev_check'&&args.operation==='node_test'){
   if(!/\.(cjs|mjs|js)$/i.test(args.path??'')||
      !scopedFile(root,args.path,{mustExist:true}))return null;
@@ -80,6 +83,7 @@ function resolveTarget(name,args,repoConfig,{allowCustomNpm=false}={}){
  }else return null;
  let codePin=null;
  try{
+  if(name==='maple_dev_git_stage'){codePin=require('./git-stage-scope.cjs').stagePin(root,args);if(!codePin)return null}
   if(name==='maple_dev_check'&&args.operation==='node_test'){
    const abs=path.resolve(root,...args.path.split('/'));
    const stat=fs.statSync(abs);if(stat.size>512*1024)return null;
@@ -110,7 +114,7 @@ function createDevRankDispatcher({invoke,repoConfig,approve,
   const activeBranch=gitValue(root,['branch','--show-current']);
   if(!activeBranch||activeBranch!==request.resource.branch)return false;
   if(request.action==='source.edit')return scopedFile(root,request.path,{mustExist:false});
-  return request.action==='tests.run'&&request.path===null;
+  return ['tests.run','git.stage'].includes(request.action)&&request.path===null;
  };
  const workspace=workspaceMode?require('./project-routing.cjs').workspaceScope(repoConfig,require('./discovery.cjs')):null;
  const localApprove=approve||require('./local-rank-approval.cjs').requestRankApproval;

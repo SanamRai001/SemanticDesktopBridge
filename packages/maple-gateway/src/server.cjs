@@ -33,7 +33,7 @@ const browserRoute=async a=>{
  if(a?.action==='open'&&(existingBrowser.status().active||existingBrowser.status().opening))return {content:[{type:'text',text:JSON.stringify({status:'BLOCKED',reason:'existing_browser_active'})}],isError:true};
  return browserTool.handle(a);
 };
-let browserShutdown=null;const closeBrowser=()=>{publicBrowserRank.shutdown();existingBrowser.shutdown();desktopRank.shutdown();reviewedService.shutdown();return browserShutdown??=Promise.all([closeTerminal(),Promise.resolve().then(()=>browserTool.shutdown()).catch(()=>({cleanupVerified:false}))]).then(([terminal,browser])=>({...browser,cleanupVerified:terminal.cleanupVerified===true&&browser?.cleanupVerified===true,terminalCleanupVerified:terminal.cleanupVerified===true}))};
+let browserShutdown=null;const closeBrowser=()=>{publicBrowserRank.shutdown();existingBrowser.shutdown();desktopRank.shutdown();reviewedService.shutdown();projectService?.shutdown();return browserShutdown??=Promise.all([closeTerminal(),Promise.resolve().then(()=>browserTool.shutdown()).catch(()=>({cleanupVerified:false}))]).then(([terminal,browser])=>({...browser,cleanupVerified:terminal.cleanupVerified===true&&browser?.cleanupVerified===true,terminalCleanupVerified:terminal.cleanupVerified===true}))};
 const desktopRank=require('./desktop-rank-approval.cjs').createDesktopRankApproval({resolveTransport:gatewayRankMode?()=>gatewayRankIdentity:null,approveExact:require('./ranked-exact-approval.cjs').requestExactApproval});
 const desktopSession=require('./desktop-session.cjs').createDesktopSession({backend:require('./winapp-desktop-backend.cjs').createWinAppBackend(),approve:desktopRank.approve,onScopeEnd:desktopRank.revokeAll});
 const projectSelection=require('./project-selection.cjs').createProjectSelection({repoConfig,
@@ -60,11 +60,13 @@ const devJob=baseLongJob&&process.env.MAPLE_DURABLE_JOBS==='1'?require('./durabl
 }):null;
 const longJob=devJob?require('./queued-dev-integration.cjs').wrapRoute(require('./durable-dev-check.cjs').attachDevCheckRoute(baseLongJob,devJob),waitingQueue):baseLongJob;
 const genericCooperation=baseLongJob&&durableEnabled?require('./generic-cli-cooperation.cjs').createGenericCliCooperation({scheduler:baseLongJob,approve:requestLocalApproval,enabled:cooperativePlanner.enabled}):null;
+const genericJobRoute=input=>genericCooperation&&input?.action==='start'&&Object.hasOwn(input,'scheduling')?genericCooperation.handle(input):longJob.handle(input);
+const rank2CliRoute=require('./rank2-cli-routing.cjs').createRank2CliRoute({projectRouter,typedRoute:input=>longJob.handle(input),genericRoute:genericJobRoute,enabled:!!devJob});
 const jobRoute=input=>{
  const resolver=require('./executable-discovery.cjs');
  if(require('./job-context.cjs').hasContext(input)&&(!durableEnabled||input.action!=='start'||Object.hasOwn(input,'scheduling')||(input.approvalMode!==undefined&&input.approvalMode!=='once')))return Promise.resolve({status:'BLOCKED',reason:'job_context_requires_exact_exclusive_start',dispatchAttempted:false});
  if(input?.action==='start'&&resolver.validName(input.program))return Promise.resolve({schema:'maple.host-job/0.1',status:'BLOCKED',reason:'executable_resolution_required',dispatchAttempted:false,...resolver.resolutionGuidance(input.program)});
- return genericCooperation&&input?.action==='start'&&Object.hasOwn(input,'scheduling')?genericCooperation.handle(input):longJob.handle(input);
+ return rank2CliRoute(input);
 };
 const devJobBatch=devJob?require('./dev-job-batch.cjs').createDevJobBatch({route:projectRouter.route,start:longJob.handle,maxJobMs:require('./durable-job-limits.cjs').readLocalLimits().maxJobMs}):null;
 const managedProcesses=devJob?require('./managed-processes.cjs').createManagedProcesses({
@@ -74,6 +76,7 @@ const managedProcesses=devJob?require('./managed-processes.cjs').createManagedPr
  common:require('./durable-job-common.cjs'),maxServices:process.env.MAPLE_MAX_SERVICES===undefined?8:Number(process.env.MAPLE_MAX_SERVICES)
 }):null;
 const reviewedService=require('./reviewed-service-config.cjs').createConfiguredServiceBoundary({manager:managedProcesses,resolveTransport:gatewayRankMode?()=>gatewayRankIdentity:null});
+const projectService=managedProcesses?require('./rank3-project-service.cjs').createProjectServiceRoute({manager:managedProcesses,projectRouter,repoConfig,resolveTransport:gatewayRankMode?()=>gatewayRankIdentity:null}):null;
 const terminalEnabled=process.env.MAPLE_TERMINAL_ENABLED==='1';
 const terminalModule=require('./scripts/maple-terminal-gateway.cjs');
 const terminalBoundary=terminalEnabled?terminalModule.configure({scheduler:baseLongJob,resolveTransport:()=>gatewayRankIdentity,approveExact:require('./ranked-exact-approval.cjs').requestExactApproval,cwd:repoConfig.repositories.maple.path,dependencies:process.env.MAPLE_TERMINAL_DEPENDENCIES}):require('./scripts/maple-terminal-boundary.cjs').createTerminalBoundary();
@@ -114,8 +117,8 @@ const extra=[
   {...repos,path:{type:'string'},content:{type:'string'}},['path','content'],false),
  tool('maple_dev_check','Short checks only. Prefer maple_host_job start_dev for builds, tests and other finite checks that may exceed the synchronous budget. Use maple_managed_process for servers/watchers. Rank 2 required for project code.',
   {...repos,operation:{type:'string',enum:['git_diff_check','node_syntax','node_test','npm_script']},path:{type:'string'},cwd:{type:'string',enum:['.','apps/web','apps/api']},script:{type:'string',enum:['test','lint','typecheck','build','test:unit','test:ci']}},['operation'],false),
- tool('maple_dev_git_stage','Stage only 1-10 explicit source file paths. Requires session write grant and matching branch/HEAD, no wildcard.',
-  {repo:publicationRepoProp,paths:{type:'array',items:{type:'string'},minItems:1,maxItems:10},expectedBranch:{type:'string'},expectedHead:{type:'string'}},['paths','expectedBranch','expectedHead'],false),
+ tool('maple_dev_git_stage','Stage only 1-10 explicitly requested existing source files under reusable Rank 2, matching branch/HEAD and content preflight. No directories, deletion staging, wildcard, commit or push.',
+  {repo:{type:'string',minLength:1,maxLength:500},paths:{type:'array',items:{type:'string'},minItems:1,maxItems:10},expectedBranch:{type:'string'},expectedHead:{type:'string'}},['paths','expectedBranch','expectedHead'],false),
  tool('maple_dev_git_commit','Commit only explicitly listed paths on expected branch/HEAD. Requires separate local COMMIT approval; never auto-commit.',
   {repo:publicationRepoProp,paths:{type:'array',items:{type:'string'},minItems:1,maxItems:10},message:{type:'string'},expectedBranch:{type:'string'},expectedHead:{type:'string'}},['paths','message','expectedBranch','expectedHead'],false),
  tool('maple_dev_git_push_review','Non-force push of exact HEAD to review/* branch only, never main. Requires separate local PUSH approval and matching branch/HEAD.',
@@ -179,7 +182,7 @@ if(longJob){
    ...(devJob?{scheduling:cooperativeScheduleSchema,context:{type:'object',additionalProperties:false,description:'Only exclusive generic start with requestKey and exact one-run approval. Nonsecret data only. Byte limits also enforced locally.',properties:{env:{type:'array',maxItems:16,items:{type:'object',additionalProperties:false,required:['name','value'],properties:{name:{type:'string',pattern:'^[A-Z][A-Z0-9_]{0,63}$'},value:{type:'string',maxLength:512}}}},stdinText:{type:'string',maxLength:4096}}}}:{}),
    ...(jobDiscovery?{jobRef:{type:'string',pattern:'^[a-f0-9]{64}$'},limit:{type:'integer',minimum:1,maximum:50}}:{}),
    ...(devJobBatch?{jobs:{type:'array',minItems:2,maxItems:2,description:'Exactly two typed developer checks. Each retains its own requestKey and timeout. Admission is not atomic; resource conflicts still apply. Use existing job status/output for returned handles.',items:{type:'object',additionalProperties:false,required:['check','requestKey','timeoutMs'],properties:{check:{type:'object',additionalProperties:false,required:['operation'],properties:{repo:{type:'string',minLength:1,maxLength:500},operation:{type:'string',enum:['node_test','npm_script']},path:{type:'string',minLength:1,maxLength:240},cwd:{type:'string',enum:['.','apps/web','apps/api']},script:{type:'string',pattern:'^[A-Za-z0-9][A-Za-z0-9:._-]{0,79}$',description:'Built-in checks reuse Rank 2; other manifest-defined scripts require exact local review and exclusive admission.'}}},requestKey:{type:'string',pattern:'^[a-f0-9]{32,64}$'},timeoutMs:{type:'integer',minimum:1000,maximum:86400000},scheduling:cooperativeScheduleSchema}}}}:{}),
-   ...(devJob?{approvalMode:{type:'string',enum:['once','repeat_exact'],description:'Optional for generic start only. repeat_exact requires explicit local consent to repeated identical launches; never use for consequential actions.'}}:{}),
+   ...(devJob?{approvalMode:{type:'string',enum:['once','repeat_exact','rank2'],description:'Optional for generic start only. Prefer start_dev for tests/builds. rank2 explicitly routes an equivalent canonical Node single-test or Node npm-cli supported script invocation through existing validated typed Rank 2 checks; unsupported commands are refused, never fall back. once/repeat_exact preserve exact local approval.'}}:{}),
    program:{type:'string',minLength:3,maxLength:400},
    args:{type:'array',items:{type:'string'},description:'Arguments kept separate; aggregate quoted command line must fit the Windows native limit.'},
    cwd:{type:'string',minLength:3,maxLength:400},
@@ -197,7 +200,7 @@ if(managedProcesses){
  if(names.has(name))throw Error('managed_process_tool_collision');
  names.add(name);
  extra.push(tool(name,'Use for servers, watchers and persistent executables (not short host_command or finite build jobs). Check list before starting; retain name, jobId and requestKey. Start returns promptly; poll status for TCP/HTTP readiness and output for logs. Output uses byte cursors and UTF-8 continuation; bytesBase64 is the exact raw page. Recover with owner approval; stop only exact owned job. No implicit shell or PID kill. Locally configured recipes only: list_reviewed and start_reviewed by name/requestKey, with explicit scoped Rank 3 approval.',{
-  action:{type:'string',enum:['start','list','status','output','stop','recover','list_reviewed','start_reviewed']},
+  action:{type:'string',enum:['start','list','status','output','stop','recover','list_reviewed','start_reviewed','start_project']},repo:{type:'string',minLength:1,maxLength:500},projectCwd:{type:'string',enum:['.','apps/web','apps/api']},script:{type:'string',enum:['dev','start']},
   approvalMode:{type:'string',enum:['once','repeat_exact'],description:'Optional for start. First repeat_exact launch asks explicit local consent; identical reviewed restarts may reuse it.'},
   name:{type:'string',pattern:'^[a-z0-9][a-z0-9_-]{0,79}$'},
   program:{type:'string',minLength:3,maxLength:400},
@@ -268,7 +271,7 @@ old.on('line',line=>{
      const item=reply.result?.content?.[0];
      const payload=JSON.parse(item?.text||'null');
      if(payload?.schema==='maple.command-policy/0.1'&&((request.action==='status'&&payload.status==='ACTIVE')||(request.action==='revoke_all'&&payload.status==='REVOKED'))){
-      item.text=JSON.stringify({...payload,repeatLaunchApprovals:request.result||launchApprovals.status(),developmentRank:rankDispatcher.status(),desktopScope:desktopSession.permissionStatus(),browserScope:browserTool.permissionStatus(),publicBrowserRank:publicBrowserRank.status(),existingBrowserRank:existingBrowser.status(),desktopRank:desktopRank.status(),reviewedServiceRank:reviewedService.status(),terminalScope:terminalBoundary.status(),revocationScope:'CACHED_GRANTS_AND_SELECTED_SCOPES',runningProcessesStopped:false,allPendingOneTimeApprovalsCancelled:false});
+      item.text=JSON.stringify({...payload,repeatLaunchApprovals:request.result||launchApprovals.status(),developmentRank:rankDispatcher.status(),desktopScope:desktopSession.permissionStatus(),browserScope:browserTool.permissionStatus(),publicBrowserRank:publicBrowserRank.status(),existingBrowserRank:existingBrowser.status(),desktopRank:desktopRank.status(),reviewedServiceRank:reviewedService.status(),projectServiceRank:projectService?.status()??null,terminalScope:terminalBoundary.status(),revocationScope:'CACHED_GRANTS_AND_SELECTED_SCOPES',runningProcessesStopped:false,allPendingOneTimeApprovalsCancelled:false});
      }
     }catch{}
    }
@@ -297,7 +300,7 @@ input.on('line',line=>{
  if(msg.method==='tools/call'&&msg.params?.name==='maple_command_permissions'&&Object.hasOwn(msg,'id')){
   const a=msg.params.arguments;
   if(a&&typeof a==='object'&&!Array.isArray(a)&&Object.keys(a).length===1&&['status','revoke_all'].includes(a.action)){
-   if(a.action==='revoke_all'){rankDispatcher.revokeAll();suspendWaiting();publicBrowserRank.revokeAll();existingBrowser.revokeAll();reviewedService.revokeAll();desktopSession.revoke();void terminalBoundary.revoke().catch(()=>{});void browserTool.revoke();}
+   if(a.action==='revoke_all'){rankDispatcher.revokeAll();suspendWaiting();publicBrowserRank.revokeAll();existingBrowser.revokeAll();reviewedService.revokeAll();projectService?.revokeAll();desktopSession.revoke();void terminalBoundary.revoke().catch(()=>{});void browserTool.revoke();}
    if(permissionReplies.size>=128)permissionReplies.delete(permissionReplies.keys().next().value);
    permissionReplies.set(JSON.stringify(msg.id),{action:a.action,result:a.action==='revoke_all'?launchApprovals.revokeAll():null});
   }
@@ -359,7 +362,7 @@ input.on('line',line=>{
    return;
   }
   if(managedProcesses&&canonical==='maple_managed_process'){
-   void terminalRoutes.route(['start','start_reviewed'].includes(msg.params.arguments?.action),()=>reviewedService.route(msg.params.arguments??{}),r=>r).then(r=>output({jsonrpc:'2.0',id:msg.id,result:{content:[{type:'text',text:JSON.stringify(r)}],isError:['BLOCKED','DENIED','UNKNOWN'].includes(r.status)}}),()=>output({jsonrpc:'2.0',id:msg.id,result:{content:[{type:'text',text:JSON.stringify({status:'UNKNOWN',reason:'managed_process_dispatch_failed'})}],isError:true}}));
+   void terminalRoutes.route(['start','start_reviewed','start_project'].includes(msg.params.arguments?.action),()=>(msg.params.arguments?.action==='start_project'?projectService.route(msg.params.arguments):reviewedService.route(msg.params.arguments??{})),r=>r).then(r=>output({jsonrpc:'2.0',id:msg.id,result:{content:[{type:'text',text:JSON.stringify(r)}],isError:['BLOCKED','DENIED','UNKNOWN'].includes(r.status)}}),()=>output({jsonrpc:'2.0',id:msg.id,result:{content:[{type:'text',text:JSON.stringify({status:'UNKNOWN',reason:'managed_process_dispatch_failed'})}],isError:true}}));
    return;
   }
   if(jobDiscovery&&canonical==='maple_host_job'&&['list','recover'].includes(msg.params.arguments?.action)){

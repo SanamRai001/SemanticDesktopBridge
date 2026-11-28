@@ -3,7 +3,7 @@
 // broker: every resulting request still goes through the original dispatcher.
 const path=require('node:path');
 const ID=/^[a-z0-9][a-z0-9_-]{0,89}$/;
-const ROUTED=new Set(['maple_dev_git','maple_dev_search','maple_dev_read_file','maple_dev_replace_text','maple_dev_create_file','maple_dev_check']);
+const ROUTED=new Set(['maple_dev_git','maple_dev_search','maple_dev_read_file','maple_dev_replace_text','maple_dev_create_file','maple_dev_check','maple_dev_git_stage']);
 const plain=x=>x!==null&&typeof x==='object'&&!Array.isArray(x)&&Object.getPrototypeOf(x)===Object.prototype;
 const fail=reason=>({status:'BLOCKED',reason});
 function createProjectRouter({selection,repoConfig,inventory}={}){
