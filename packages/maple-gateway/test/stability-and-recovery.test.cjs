@@ -39,8 +39,10 @@ test('maple_status exposes gatewayHealth metadata without altering existing fiel
     assert.equal(res.status, 0, res.stderr);
     const msg = JSON.parse(res.stdout.trim());
     const status = JSON.parse(msg.result.content[0].text);
+    const pkgVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8')).version;
     assert.equal(status.status, 'AVAILABLE');
-    assert.equal(status.gatewayHealth.version, '0.2.0');
+    assert.equal(status.gatewayHealth.version, pkgVersion);
+    assert.equal(status.gatewayHealth.releaseDir, 'src');
     assert.equal(status.gatewayHealth.childAlive, true);
     assert.equal(status.gatewayHealth.auditLogActive, true);
     assert.equal(status.gatewayHealth.terminalEnabled, false);

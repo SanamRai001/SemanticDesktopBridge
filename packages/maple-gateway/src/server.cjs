@@ -214,6 +214,14 @@ if(managedProcesses){
  },['action'],false));
 }
 const gatewayStartedAt=Date.now();
+const gatewayVersion=(()=>{
+ const f=require('node:fs');
+ for(const p of [path.join(__dirname,'release-manifest.json'),path.join(__dirname,'..','package.json')]){
+  try{const v=JSON.parse(f.readFileSync(p,'utf8'))?.version;if(typeof v==='string'&&v)return v;}catch{}
+ }
+ return 'unknown';
+})();
+const gatewayReleaseDir=path.basename(__dirname);
 const child=spawn(process.execPath,[childPath],{stdio:['pipe','pipe','pipe'],windowsHide:true,cwd:baseRoot});
 process.stdout.on('error',()=>{});
 child.stdin.on('error',()=>{});
@@ -251,7 +259,7 @@ old.on('line',line=>{
  // The actual rank session is dynamic; consult its authoritative read-only tool.
  const clarified={...receipt,
   statusScope:'NATIVE_CHILD_ONLY',
-  gatewayHealth:{version:'0.2.0',uptimeSec:Math.max(0,Math.floor((Date.now()-gatewayStartedAt)/1000)),childAlive:child.exitCode===null&&child.signalCode===null,auditLogActive:process.env.MAPLE_AUDIT_DISABLED!=='1',terminalEnabled},
+  gatewayHealth:{version:gatewayVersion,releaseDir:gatewayReleaseDir,uptimeSec:Math.max(0,Math.floor((Date.now()-gatewayStartedAt)/1000)),childAlive:child.exitCode===null&&child.signalCode===null,auditLogActive:process.env.MAPLE_AUDIT_DISABLED!=='1',terminalEnabled},
   permissionStatus:{
    development:{state:'CHECK_RANK_SESSION',tool:'maple_rank_session',arguments:{action:'status'},
     note:'An active Rank 2 grant can permit scoped repository edits/tests while native-child ownerGrantAvailable and generalActEnabled are false. Individual requester identity is not attested.'},

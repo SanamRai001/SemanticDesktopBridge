@@ -15,6 +15,7 @@ const modes=Object.freeze({
  qa_session:{rank:2,title:'Disposable QA',button:'Allow this QA session',note:'Exact local test scope; no standing write grant.'},
  public_browser:{rank:3,title:'Public browsing',button:'Allow this session',note:'Exact isolated public session; no personal profile.'},
  read_once:{rank:1,title:'Observe',button:'Allow this read',note:'Only this exact file and line range.'},
+ read_directory:{rank:1,title:'Observe directory',button:'Allow Rank 1 scope',note:'Only the listed unchanged immediate text files; at most 30 minutes / 120 bounded reads.'},
  read_plan:{rank:1,title:'Observe',button:'Allow Rank 1 scope',note:'Only the listed content-pinned read windows; at most 5 minutes / 8 uses.'},
  source_test:{rank:2,title:'Develop',button:'Allow scoped test',note:'Only the reviewed test invocation and source snapshot; existing reuse limits apply.'},
  owned_recover:{rank:3,title:'Operate',button:'Allow this recovery',note:'Only the existing owned control handle; does not launch a process.'},

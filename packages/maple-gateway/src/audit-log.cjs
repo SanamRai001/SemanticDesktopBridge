@@ -1,6 +1,8 @@
 'use strict';
 // Unified, append-only, secret-redacting JSONL audit logger for Maple Gateway.
-// Records every MCP tool call and outcome without persisting raw secrets, stdin, or file contents.
+// Records every MCP tool call and outcome without persisting raw secrets, stdin,
+// bearer grant handles, raw file contents, or raw external file/directory paths.
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -8,7 +10,8 @@ const path = require('node:path');
 const SCHEMA = 'maple.audit-event/1';
 const MAX_VALUE_LEN = 160;
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
-const REDACT_KEY = /(?:secret|token|password|passwd|credential|api[-_]?key|auth|cookie|stdin|content|text|oldText|newText|env)/i;
+const REDACT_KEY = /(?:secret|token|password|passwd|credential|api[-_]?key|auth|cookie|stdin|content|text|oldText|newText|env|grantId)/i;
+const PATH_PRIVACY_TOOLS = new Set(['maple_task_read_grant', 'maple_host_read_file']);
 
 function defaultAuditDir() {
   if (process.env.MAPLE_AUDIT_DIR) return process.env.MAPLE_AUDIT_DIR;
@@ -16,12 +19,30 @@ function defaultAuditDir() {
   return path.join(base, 'Maple', 'audit');
 }
 
-function summarizeArgs(args) {
+function minimizePath(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath) return '<invalid>';
+  const norm = rawPath.replaceAll('/', '\\').toLowerCase();
+  const pathHash = crypto.createHash('sha256').update(norm).digest('hex').slice(0, 16);
+  const ext = path.win32.extname(norm) || null;
+  const scopeKind = norm.includes('\\.gemini\\antigravity\\brain\\') ? 'antigravity_brain' : 'external_path';
+  return { pathHash, ext, scopeKind };
+}
+
+function summarizeArgs(args, toolName = '') {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return null;
+  const minimizePaths = PATH_PRIVACY_TOOLS.has(toolName);
   const summary = {};
   for (const [k, v] of Object.entries(args)) {
     if (REDACT_KEY.test(k)) {
       summary[k] = '<redacted>';
+      continue;
+    }
+    if (minimizePaths && (k === 'file' || k === 'directory') && typeof v === 'string') {
+      summary[k] = minimizePath(v);
+      continue;
+    }
+    if (minimizePaths && k === 'reads' && Array.isArray(v)) {
+      summary[k] = `[reads:${v.length}]`;
       continue;
     }
     if (typeof v === 'string') {
@@ -91,11 +112,12 @@ function createAuditLogger({ dir = defaultAuditDir(), enabled = process.env.MAPL
   function observeRequest(msg) {
     if (!enabled || !msg || msg.method !== 'tools/call' || !Object.hasOwn(msg, 'id')) return;
     if (inflight.size > 512) inflight.clear();
+    const tool = typeof msg.params?.name === 'string' ? msg.params.name : 'unknown';
     inflight.set(msg.id, {
       startedAt: Date.now(),
-      tool: typeof msg.params?.name === 'string' ? msg.params.name : 'unknown',
+      tool,
       action: typeof msg.params?.arguments?.action === 'string' ? msg.params.arguments.action : null,
-      args: summarizeArgs(msg.params?.arguments)
+      args: summarizeArgs(msg.params?.arguments, tool)
     });
   }
 
@@ -120,4 +142,4 @@ function createAuditLogger({ dir = defaultAuditDir(), enabled = process.env.MAPL
   return Object.freeze({ observeRequest, observeReply, filePath });
 }
 
-module.exports = { createAuditLogger, summarizeArgs, extractOutcome, SCHEMA };
+module.exports = { createAuditLogger, summarizeArgs, minimizePath, extractOutcome, SCHEMA };

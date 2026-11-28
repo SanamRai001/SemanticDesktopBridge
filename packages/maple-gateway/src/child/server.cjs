@@ -116,7 +116,7 @@ const TOOLS = Object.freeze([
   },
   {
     name: 'maple_host_read_file',
-    description: 'Read bounded text from one selected Windows file with fresh on-device consent OR an exact short-lived local read grant. Grants cannot execute commands. Rejects sensitive files and unsafe paths.',
+    description: 'Read bounded text from one selected Windows file with fresh on-device consent OR an approved exact-read or content-pinned directory grant. Grants cannot execute commands. Rejects sensitive files and unsafe paths.',
     inputSchema:{type:'object',required:['file'],additionalProperties:false,
       properties:{
         file:{type:'string',minLength:4,maxLength:500},
@@ -127,10 +127,11 @@ const TOOLS = Object.freeze([
   },
   {
     name: 'maple_task_read_grant',
-    description: 'Preview or locally approve one short-lived grant for up to four exact Windows file/line reads. Can inspect or revoke grant; NEVER authorizes commands or other paths. Approval required on device.',
+    description: 'Rank 1: preview/start exact read plans (up to four file/line windows) or preview_directory/start_directory for one explicit nonrecursive directory snapshot (up to 24 eligible text files, 120 reads/30 minutes). Approved grantId works across bounded line ranges of listed unchanged files. No JSON/YAML, new files, sensitive paths, commands or subdirectories. Status/revoke retain existing grant handles.',
     inputSchema:{type:'object',required:['action'],additionalProperties:false,
       properties:{
-        action:{type:'string',enum:['preview','start','status','revoke']},
+        action:{type:'string',enum:['preview','start','status','revoke','preview_directory','start_directory']},
+        directory:{type:'string',minLength:4,maxLength:430},
         grantId:{type:'string',pattern:'^[a-f0-9]{64}$'},
         reads:{type:'array',minItems:1,maxItems:4,
           items:{type:'object',additionalProperties:false,

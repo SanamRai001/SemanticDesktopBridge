@@ -43,15 +43,29 @@ function valid(args){
   return Number.isInteger(start)&&start>=1&&start<=100000 &&
     Number.isInteger(count)&&count>=1&&count<=MAX_LINES;
 }
+function verifyNoSymlinkAncestors(target){
+  const normalized=path.win32.normalize(target);
+  const root=path.win32.parse(normalized).root;
+  if(!root)return false;
+  const parts=normalized.slice(root.length).split('\\').filter(Boolean);
+  let cur=root;
+  for(const part of parts){
+    cur=path.win32.join(cur,part);
+    const st=fs.lstatSync(cur);
+    if(st.isSymbolicLink())return false;
+  }
+  return true;
+}
 function inspect(file){
   try{
     const requested=path.win32.normalize(file);
+    if(!verifyNoSymlinkAncestors(requested))return null;
     const canonical=fs.realpathSync.native(requested);
     // Fail closed on junctions, symlinks, substituted parent directories.
     if(path.win32.normalize(canonical).toLowerCase()!==requested.toLowerCase())
       return null;
     const stat=fs.lstatSync(requested);
-    if(stat.isSymbolicLink()||!stat.isFile()||stat.size>MAX_SOURCE_BYTES)return null;
+    if(stat.isSymbolicLink()||!stat.isFile()||stat.nlink!==1||stat.size>MAX_SOURCE_BYTES)return null;
     return {requested,stat};
   }catch{return null;}
 }
@@ -102,18 +116,21 @@ function createHostFileRead({approve=requestLocalApproval,grants=null}={}){
       const second=inspect(file);
       if(!second||!sameFile(candidate.stat,second.stat))
         return receipt('BLOCKED','file_changed_before_read');
-      let bytes;
+      let bytes,fdStat;
       const fd=fs.openSync(file,'r');
       try{
         const before=fs.fstatSync(fd);
-        if(!before.isFile()||before.size>MAX_SOURCE_BYTES||
+        if(!before.isFile()||before.nlink!==1||before.size>MAX_SOURCE_BYTES||
           !sameFile(second.stat,before))
           return receipt('BLOCKED','file_changed_before_read');
         bytes=fs.readFileSync(fd);
         const after=fs.fstatSync(fd);
-        if(!sameFile(before,after)||bytes.length!==after.size||
+        if(!sameFile(before,after)||after.nlink!==1||bytes.length!==after.size||
           bytes.length>MAX_SOURCE_BYTES)
           return receipt('BLOCKED','file_changed_during_read');
+        if(path.win32.normalize(fs.realpathSync.native(file)).toLowerCase()!==file.toLowerCase())
+          return receipt('BLOCKED','file_changed_during_read');
+        fdStat=after;
       }finally{fs.closeSync(fd);}
       let sourceText;
       try{sourceText=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}
@@ -137,7 +154,7 @@ function createHostFileRead({approve=requestLocalApproval,grants=null}={}){
       // If a token is unknown, expired, revoked or the source changed,
       // never fall back to an invisible fresh permission.
       if(args.grantId&&!grants.consume(args.grantId,{
-        file,startLine,maxLines,bytes
+        file,startLine,maxLines,bytes,stat:fdStat
       }))return receipt('BLOCKED','task_grant_invalid_or_stale',{executed:false});
       return receipt('READONLY_OK',null,{
         file,sha256:createHash('sha256').update(bytes).digest('hex'),
@@ -151,4 +168,4 @@ function createHostFileRead({approve=requestLocalApproval,grants=null}={}){
   }
   return {handle,revoke:()=>{epoch++}};
 }
-module.exports={createHostFileRead,valid,inspect};
+module.exports={createHostFileRead,valid,inspect,verifyNoSymlinkAncestors};
