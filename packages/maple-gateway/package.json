@@ -1,0 +1,19 @@
+{
+  "name": "maple-gateway",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Self-contained, provider-independent Windows MCP gateway for Maple",
+  "main": "./src/server.cjs",
+  "bin": {
+    "maple-gateway": "./src/server.cjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node ./src/server.cjs",
+    "test": "node --test ./test/*.test.cjs",
+    "smoke": "node ./scripts/setup-client.cjs --smoke",
+    "stage": "node ./scripts/stage-release.cjs"
+  }
+}

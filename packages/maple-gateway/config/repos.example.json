@@ -1,0 +1,17 @@
+{
+  "schema": "maple.dev.repos/0.3",
+  "repositories": {
+    "maple": {
+      "path": "%USERPROFILE%/Projects/SemanticDesktopBridge"
+    }
+  },
+  "discovery": {
+    "enabled": true,
+    "roots": [
+      "%USERPROFILE%/source/repos",
+      "%USERPROFILE%/Projects",
+      "%USERPROFILE%/Documents/Projects"
+    ],
+    "maxDepth": 5
+  }
+}

@@ -1,0 +1,213 @@
+'use strict';
+// Runtime permission adapter for the installed development gateway.
+// Only selected Rank-2 edit/test tools are integrated in this slice.
+// Git commit/push, staging, arbitrary shell and new sources stay denied.
+const fs=require('node:fs');
+const path=require('node:path');
+const {spawnSync}=require('node:child_process');
+const {createHash}=require('node:crypto');
+const {createRankWideBroker}=require('./rank-wide-broker.cjs');
+const {runAuthorized}=require('./rank-execution-context.cjs');
+const {createRankPolicy}=require('./permission-ranks.cjs');
+const REPO_ID=/^[a-z0-9][a-z0-9_-]{0,89}$/;
+const BLOCKED_SEGMENTS=new Set(['.git','.ssh','node_modules','dist','build','coverage','.aws','secrets','credentials']);
+const BANNED=/(?:secret|credential|password|token|api[-_]?key|private[-_]?key)/i;
+const SHA=/^[a-f0-9]{40}$/;
+const RANK_ACTIONS=Object.freeze(['source.edit','tests.run']);
+function actionFor(name,args){
+ switch(name){
+ case 'maple_dev_replace_text':
+ case 'maple_dev_create_file':return {action:'source.edit',grant:'write',path:args?.path};
+ case 'maple_dev_check':
+  if(args?.operation==='node_test'||args?.operation==='npm_script')
+   return {action:'tests.run',grant:'test',path:null};
+  return null;
+ default:return null;
+ }
+}
+const isPlain=x=>x!==null&&typeof x==='object'&&!Array.isArray(x)&&
+ Object.getPrototypeOf(x)===Object.prototype;
+function scopedFile(root,p,{mustExist=false}={}){
+ if(typeof p!=='string'||p.length<1||p.length>240||p.includes('\\')||
+    p.includes('\0')||p.startsWith('/')||p.includes(':')||p.includes('//'))return false;
+ const parts=p.split('/');
+ if(parts.some(x=>!x||x==='.'||x==='..'||x.endsWith('.')||
+   BLOCKED_SEGMENTS.has(x.toLowerCase())||BANNED.test(x)))return false;
+ const absolute=path.resolve(root,...parts);
+ const relative=path.relative(root,absolute);
+ if(!relative||relative.startsWith('..')||path.isAbsolute(relative))return false;
+ try{
+  const base=fs.realpathSync.native(root);
+  const parent=fs.realpathSync.native(path.dirname(absolute));
+  const pr=path.relative(base,parent);
+  if(pr.startsWith('..')||path.isAbsolute(pr))return false;
+  if(fs.existsSync(absolute)){
+    const s=fs.lstatSync(absolute);
+    if(!s.isFile()||s.isSymbolicLink())return false;
+  }else if(mustExist)return false;
+  return true;
+ }catch{return false;}
+}
+function gitValue(root,args){
+ const p=spawnSync('git',['-C',root,...args],{
+  encoding:'utf8',shell:false,windowsHide:true,
+  timeout:4000,maxBuffer:1024});
+ return p.status===0&&!p.error&&!p.signal&&typeof p.stdout==='string'?
+   p.stdout.trim():null;
+}
+function resolveTarget(name,args,repoConfig,{allowCustomNpm=false}={}){
+ if(!isPlain(args))return null;
+ const spec=actionFor(name,args);
+ if(!spec)return null;
+ const id=args.repo??'maple';
+ if(typeof id!=='string'||!REPO_ID.test(id)||
+    !isPlain(repoConfig?.repositories)||!Object.hasOwn(repoConfig.repositories,id))return null;
+ const root=repoConfig.repositories[id]?.path;
+ if(typeof root!=='string'||!path.isAbsolute(root))return null;
+ try{if(!fs.statSync(root).isDirectory()||!fs.existsSync(path.join(root,'.git')))return null;}
+ catch{return null;}
+ const branch=gitValue(root,['branch','--show-current']);
+ const head=gitValue(root,['rev-parse','HEAD']);
+ if(!branch||!SHA.test(head??''))return null;
+ if(spec.action==='source.edit'){
+  if(!scopedFile(root,args.path,{mustExist:name==='maple_dev_replace_text'}))return null;
+ }else if(name==='maple_dev_check'&&args.operation==='node_test'){
+  if(!/\.(cjs|mjs|js)$/i.test(args.path??'')||
+     !scopedFile(root,args.path,{mustExist:true}))return null;
+ }else if(name==='maple_dev_check'&&args.operation==='npm_script'){
+  if(!['.','apps/web','apps/api'].includes(args.cwd)||
+    (!['test','lint','typecheck','build','test:unit','test:ci'].includes(args.script)&&!(allowCustomNpm&&typeof args.script==='string'&&/^[A-Za-z0-9][A-Za-z0-9:._-]{0,79}$/.test(args.script))))return null;
+ }else return null;
+ let codePin=null;
+ try{
+  if(name==='maple_dev_check'&&args.operation==='node_test'){
+   const abs=path.resolve(root,...args.path.split('/'));
+   const stat=fs.statSync(abs);if(stat.size>512*1024)return null;
+   codePin=createHash('sha256').update(fs.readFileSync(abs)).digest('hex');
+  }else if(name==='maple_dev_check'&&args.operation==='npm_script'){
+   const cwd=args.cwd==='.'?root:path.join(root,...args.cwd.split('/'));
+   const manifest=path.join(cwd,'package.json');
+   if(!scopedFile(root,path.relative(root,manifest).replaceAll('\\','/'),{mustExist:true}))return null;
+   const stat=fs.statSync(manifest);if(stat.size>256*1024)return null;
+   codePin=createHash('sha256').update(fs.readFileSync(manifest)).digest('hex');
+  }
+ }catch{return null;}
+ return Object.freeze({name,id,branch,head,action:spec.action,
+   kind:spec.grant,path:spec.path??null,codePin});
+}
+function createDevRankDispatcher({invoke,repoConfig,approve,
+ resolveRequester=null,lookup=resolveTarget,workspaceMode=false}={}){
+ if(typeof invoke!=='function'||!isPlain(repoConfig?.repositories)||
+   typeof lookup!=='function'||(resolveRequester!==null&&typeof resolveRequester!=='function'))
+   throw TypeError('trusted_dispatcher_dependencies_required');
+ const rankPolicy=createRankPolicy();
+ const targetAllowed=request=>{
+  if(!isPlain(request)||request.resource?.kind!=='repository'||
+    !REPO_ID.test(request.resource.id??'')||
+    !Object.hasOwn(repoConfig.repositories,request.resource.id))return false;
+  const resource=repoConfig.repositories[request.resource.id];
+  const root=resource.path;
+  const activeBranch=gitValue(root,['branch','--show-current']);
+  if(!activeBranch||activeBranch!==request.resource.branch)return false;
+  if(request.action==='source.edit')return scopedFile(root,request.path,{mustExist:false});
+  return request.action==='tests.run'&&request.path===null;
+ };
+ const workspace=workspaceMode?require('./project-routing.cjs').workspaceScope(repoConfig,require('./discovery.cjs')):null;
+ const localApprove=approve||require('./local-rank-approval.cjs').requestRankApproval;
+ const broker=createRankWideBroker({
+   ...(workspace?{approve:details=>localApprove(workspace.approvalDetails(details))}:approve?{approve}:{}),resolveRequester,
+   authorizeTarget:targetAllowed,
+   eligibleActions:RANK_ACTIONS,
+   scopeForRequest:workspace?workspace.scopeForRequest:req=>JSON.stringify(req.resource)
+ });
+ let closed=false;
+ const modifiedPaths=new Map();
+ const normRel=p=>typeof p==='string'?p.replaceAll('\\','/').replace(/^\.\//,'').toLowerCase():'';
+ function recordModified(repoId,relPath){
+  const n=normRel(relPath);if(!n)return;
+  let set=modifiedPaths.get(repoId);
+  if(!set){set=new Set();modifiedPaths.set(repoId,set);}
+  if(set.size<256)set.add(n);
+ }
+ function modifiedExecutableTarget(repoId,args){
+  if(process.env.MAPLE_ALLOW_MODIFIED_TEST_REUSE==='1')return null;
+  const set=modifiedPaths.get(repoId);
+  if(!set||set.size===0)return null;
+  if(args?.operation==='node_test'){
+   const target=normRel(args?.path);
+   if(target&&set.has(target))return target;
+  }
+  if(args?.operation==='npm_script'){
+   const pkgTarget=args?.cwd&&args.cwd!=='.'?normRel(`${args.cwd}/package.json`):'package.json';
+   if(set.has('package.json')||set.has(pkgTarget))return set.has(pkgTarget)?pkgTarget:'package.json';
+  }
+  return null;
+ }
+ async function dispatchInternal(name,args,executeCheck=null,queuedGrant=null){
+   if(closed)return {status:'BLOCKED',reason:'authorization_adapter_shutdown'};
+   const spec=actionFor(name,args);
+   if(!spec)return invoke(name,args); // Nonintegrated mutators remain guarded by operations.cjs.
+   const before=lookup(name,args,repoConfig);
+   if(!before)return {status:'BLOCKED',reason:'rank_target_preflight_failed'};
+   if(spec.action==='tests.run'){
+    const modifiedTarget=modifiedExecutableTarget(before.id,args);
+    if(modifiedTarget)return {status:'BLOCKED',reason:'modified_executable_requires_fresh_approval',modifiedTarget,guidance:'This test file or package.json was modified in this session. Inspect the diff or run with explicit exact approval rather than reusing a standing Rank 2 grant.'};
+   }
+   const req={action:spec.action,
+     resource:{kind:'repository',id:before.id,branch:before.branch},
+     path:spec.path??null};
+   // Deny protected branches and invalid requests before prompting.
+   const policy=rankPolicy.evaluate(req,null);
+   if(policy.status!=='ASK_RANK')return {status:'BLOCKED',reason:'rank_policy_'+policy.reason};
+   if(queuedGrant&&broker.queueGrant()!==queuedGrant)return {status:'BLOCKED',reason:'queue_rank_changed'};
+   const permission=await (queuedGrant?broker.check(req):broker.authorize(req));
+   if(permission.status!=='ALLOW')return {status:'BLOCKED',reason:'rank_'+permission.reason,authorizationState:broker.status(),guidance:'Check rank_session preflight for this repository. Renew only when needed; never retry an uncertain dispatch.'};
+   if(closed)return {status:'BLOCKED',reason:'authorization_adapter_shutdown'};
+   const after=lookup(name,args,repoConfig);
+   if(!after||JSON.stringify(after)!==JSON.stringify(before))
+      return {status:'BLOCKED',reason:'target_changed_after_approval'};
+   // The scoped grant is available ONLY to this synchronous tool invocation.
+   if(queuedGrant&&broker.queueGrant()!==queuedGrant)return {status:'BLOCKED',reason:'queue_rank_changed'};
+   const value=runAuthorized(before.kind,()=>executeCheck?executeCheck(after):invoke(name,args));
+   if(executeCheck)return value;
+   const r=await value;
+   if(spec.action==='source.edit'&&r&&typeof r==='object'&&r.status!=='BLOCKED'&&r.status!=='DENIED')recordModified(before.id,spec.path);
+   return r&&typeof r==='object'?{...r,authorizationMode:permission.approvalMode,developmentGrantActive:broker.status().active}:r;
+ }
+ async function workflow(args,renew=false){
+   if(closed)return {status:'BLOCKED',reason:'authorization_adapter_shutdown'};
+   const id=args?.repo??'maple';
+   if(!REPO_ID.test(id??'')||!Object.hasOwn(repoConfig.repositories,id))return {status:'BLOCKED',reason:'rank_target_preflight_failed'};
+   const root=repoConfig.repositories[id].path;
+   function identity(){
+    try{
+     if(!path.isAbsolute(root)||!fs.statSync(root).isDirectory()||fs.lstatSync(root).isSymbolicLink()||fs.realpathSync.native(root).toLowerCase()!==path.resolve(root).toLowerCase())return null;
+     const top=gitValue(root,['rev-parse','--show-toplevel']),branch=gitValue(root,['branch','--show-current']),head=gitValue(root,['rev-parse','HEAD']);
+     return top&&path.resolve(top).toLowerCase()===path.resolve(root).toLowerCase()&&branch&&SHA.test(head??'')?{branch,head}:null;
+    }catch{return null}
+   }
+   const before=identity();if(!before)return {status:'BLOCKED',reason:'rank_target_preflight_failed'};
+   const req={action:'tests.run',resource:{kind:'repository',id,branch:before.branch},path:null};
+   const policy=rankPolicy.evaluate(req,null);
+   if(policy.status!=='ASK_RANK')return {status:'BLOCKED',reason:'rank_policy_'+policy.reason};
+   const permission=await (renew?broker.authorize(req,{rankOnly:true}):broker.check(req));
+   const state=broker.status();
+   if(JSON.stringify(identity())!==JSON.stringify(before))return {status:'BLOCKED',reason:'target_changed_during_preflight',grantActive:state.active};
+   const ready=permission.status==='ALLOW'&&permission.approvalMode==='RANK'&&state.active;
+   return {status:ready?'READY':permission.status==='ASK_RANK'?'NEEDS_RENEWAL':permission.status,reason:permission.reason,
+    repo:id,branch:before.branch,head:before.head,grantActive:state.active,expiresInMs:state.expiresInMs,lastGrantChange:state.lastGrantChange,
+    authorizationMode:ready?'RANK':null,workflowReady:ready,observationOnly:true,mutationPerformed:false,
+    eligibleOperations:['source.edit','tests.run'],customNpmRequiresExactApproval:true,
+    guidance:ready?'Scoped edit and built-in test requests reuse this grant while valid. Every target and admission is rechecked.':permission.status==='ASK_RANK'?'Use rank_session renew with this repository before starting edits. Renewal requires a local rank approval.':'Inspect the reason; do not blindly repeat approval requests.'};
+ }
+ // Internal synchronous handoff only. Never accept this callback from MCP.
+ function dispatch(name,args){return dispatchInternal(name,args);}
+ function dispatchCheckJob(args,executeCheck,queuedGrant=null){
+  if(typeof executeCheck!=='function'||actionFor('maple_dev_check',args)?.action!=='tests.run')
+   return {status:'BLOCKED',reason:'invalid_scoped_check'};
+  return dispatchInternal('maple_dev_check',args,executeCheck,queuedGrant);
+ }
+ const shutdown=()=>{closed=true;return broker.shutdown();};
+ return Object.freeze({dispatch,dispatchCheckJob,workflow,queueGrant:broker.queueGrant,status:()=>({...broker.status(),authorizationScope:workspace?'VALIDATED_LOCAL_PROJECTS':'SINGLE_REPOSITORY_BRANCH'}),revokeAll:()=>broker.revokeAll(),shutdown});
+}
+module.exports={createDevRankDispatcher,resolveTarget,scopedFile,actionFor};
