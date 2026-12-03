@@ -10,6 +10,8 @@ build/
 coverage/
 artifacts/
 tmp/
+/tools/maple-broker/bin/
+/tools/maple-broker/obj/
 *.user
 .vscode/
 .idea/
