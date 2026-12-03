@@ -1,6 +1,50 @@
 # Maple architecture
 
-**Windows personal agent · 21 November 2026.** ChatGPT is the planner during an active conversation. The Windows gateway identifies the caller and target, applies host policy and dispatches work. Maple owns local execution, durable task results, user-selected memory and verification. Desktop Commander remains a transitional adapter and recovery option. The [roadmap](ROADMAP.md) defines order, [project state](PROJECT_STATE.md) distinguishes source from live behavior, and the [reuse register](OPEN_SOURCE_REUSE_DECISION_20261101.md) owns dependency choices.
+**Current product framing · 4 December 2026.** Maple is a local-first AI execution shell and workspace, not another AI model or a replacement agent framework. Connected assistants and coding agents supply reasoning; Maple supplies local tools, execution lifecycle, permissions, task state, audit and verification. See [product vision](PRODUCT_VISION.md). The [roadmap](ROADMAP.md) defines delivery order, [project state](PROJECT_STATE.md) records implementation/runtime evidence, and the [reuse register](OPEN_SOURCE_REUSE_DECISION_20261101.md) owns dependency choices.
+
+## Current system architecture and product boundaries
+
+### Client and reasoning layer
+
+- Web-chat clients (including ChatGPT, Gemini and Claude) connect through supported MCP/connector transports and use only their own authenticated client identity.
+- Coding/CLI agents (including Codex, OpenCode, Claude Code, Hermes and OpenClaw) are separate clients, not privileged sub-processes of the ChatGPT identity.
+- Configured model/API providers may supply additional reasoning. Provider keys authorize model API usage only; they never grant local file, terminal, browser, desktop or Git access.
+- Maple may coordinate task steps and delegate reasoning, but does not duplicate the connected agent's general planning framework.
+
+### Shared local execution layer
+
+All clients converge on the same trusted execution services:
+
+| Domain | Responsibility | Boundary |
+|---|---|---|
+| Workspace/development | Trusted repository discovery, file operations, Git inspection, bounded tests/builds and development process launch | Repository identity, branch/HEAD, path scope and capability are revalidated |
+| Terminal/process | Executable plus argument array, explicit CWD, owned process tree, stdout/stderr, exit status, cancellation and resource/deadline limits | No shell-string shortcut; arbitrary commands require explicit command policy |
+| Managed browser | Isolated Playwright contexts, named sessions/tabs, navigation and action verification | Exact session/origin scope; reuse existing Playwright infrastructure |
+| Existing browser | User-selected authenticated tab/session integration | Separate consent and origin scope; never silently attach to a personal profile or inherit cookies |
+| Desktop/Windows | Supported app observation and interaction through narrow adapters | Fresh process/window/control identity, side-effect class and independent postcondition |
+| Task engine | Request-key idempotency, step/task state, budgets, cancellation, audit and recovery | Uncertain effects become UNKNOWN and are reconciled before retry |
+
+A local task may complete predetermined authorized steps after a chat disconnect while its worker and PC remain available. Any future model-driven decisions after the chat closes need a separately reviewed design for provider availability, privacy, cost and authority.
+
+### Authorization and control surfaces
+
+The Control Center and CLI are peer interfaces over the same Control API and policy evaluator. MCP tools, future clients and local automation must not implement parallel grant stores or bypass policy.
+
+The common authorization workflow is: identify client → select and verify repository/target → select an access profile or explicit capabilities → show the effective scope and expiry → obtain owner approval → issue a scoped grant → audit the decision. Discovery and validation should remove unnecessary manual path entry, but must not guess ambiguous targets.
+
+Profiles are named presets over the existing capability catalog. They do not create new authority semantics. UI and CLI must produce equivalent grants and denial reasons. Revocation and expiry must take effect across both surfaces.
+
+### Trust and recovery invariants
+
+- Client identities and grants are isolated; no grant inheritance across ChatGPT, CLI agents or model providers.
+- Provider API keys, prompts, page text and model-authored approval claims are never local execution authority.
+- Web content, files, terminal output and screenshots are untrusted data.
+- Sensitive actions, publication, permission escalation and external exposure retain separate approvals.
+- Revalidate repository, branch, target and grant immediately before effects.
+- Never blindly retry a possibly completed side effect. Reconcile and verify; report UNKNOWN when unresolved.
+- Keep audit receipts useful but privacy-limited; never log or return credentials.
+
+The implementation details and module contracts below describe existing source boundaries. Where historical sections conflict with this current product framing, this section and [PRODUCT_VISION.md](PRODUCT_VISION.md) are authoritative for product intent; [PROJECT_STATE.md](PROJECT_STATE.md) remains authoritative for what is actually implemented and verified.
 
 ## Ownership and contracts
 

@@ -1,5 +1,51 @@
 # Maple — active product roadmap
 
+> **Authoritative direction — 4 December 2026.** The product is a local-first AI execution shell/workspace for multiple independent AI clients, not another chatbot or agent framework. Connected AIs supply reasoning; Maple supplies the shared local execution environment, tools, permissions, task lifecycle, audit and verification. See [PRODUCT_VISION.md](PRODUCT_VISION.md) and [ARCHITECTURE.md](ARCHITECTURE.md). The dated delivery notes below are retained as historical evidence and do not override this current direction or the current implementation record in [PROJECT_STATE.md](PROJECT_STATE.md).
+
+## Current priorities
+
+1. **Make authorization usable (next UX milestone).** Deliver a one-action, owner-controlled Control Center flow and an equivalent CLI flow backed by the same Control API and policy evaluator. Discover trusted repositories and available tests automatically; show the selected client, exact repository/branch, effective capabilities and expiry before approval. Keep git staging, commit, push, destructive operations and external exposure separate.
+2. **Complete the shared execution shell.** Close the end-to-end gaps across repository/file work, bounded tests, terminal/process sessions, managed browser, existing-browser consent boundary and desktop adapters. Reuse existing Playwright, process supervisors and task infrastructure rather than creating parallel engines.
+3. **Unify durable task orchestration.** Ensure tasks have stable request keys, bounded steps/time/cost/output, cancellation, audit receipts, restart/reconnect recovery and truthful UNKNOWN handling. A disconnected chat may leave a predetermined authorized job running; unattended new model decisions remain deferred.
+4. **Support multiple independent AI clients and model providers.** Give each client its own identity and grants. Provider credentials may enable additional reasoning but never local execution authority. Validate real ChatGPT web-chat use alongside independently connected coding/CLI agents.
+5. **Qualify through real workflows.** Prove complete tasks from ordinary connected chat and CLI clients: authorization, execution, independent postcondition, cancellation/recovery, revocation and audit. Measure manual intervention and failure handling, not tool count.
+
+## Authorization UX decision
+
+The current grant form exposes internal details (Rank 2, test operation, raw relative test path and package subdirectory) that owners should not need to understand for routine development access. The invalid-test-path experience is a usability failure: a raw path field has no discovery, picker, validation guidance or actionable recovery.
+
+The target experience:
+
+- Select a connected client and a verified repository with branch and protection status visible.
+- Choose a simple profile such as **Read only**, **Development** (file edits plus discovered/pinned bounded tests), or **Custom**.
+- Discover and validate test files/scripts for the selected repository. Never assume the repository root has a package.json, and never silently accept an invalid or ambiguous path.
+- Show a plain-language permission summary, exact effective capabilities, target scope and duration before one owner approval action.
+- Provide clear denial reasons and recovery guidance; allow inspect/revoke without hunting through unrelated settings.
+- Offer CLI parity (auth status, clients, repos, inspect, profiles, grant preview, owner-confirmed grant, revoke, explain) through the same authorization service. Command names are proposed UX, not a shipped CLI contract.
+- Keep profiles as presets over the existing capability catalog. No direct grant-store edits, hidden privilege escalation or broader permissions for convenience.
+
+Acceptance: UI and CLI produce identical effective policy decisions; wrong repository selection is difficult to miss; test discovery chooses only verified bounded targets; invalid targets are caught before submission with useful guidance; owner approval remains explicit; client/repository/capability/expiry are inspectable; revocation and expiry are enforced; no cross-client inheritance; git staging and publication remain off unless separately approved.
+
+## Product and security guardrails
+
+- Ordinary ChatGPT web chat must be able to use Maple tools directly; a separate coding agent is optional, not a prerequisite.
+- Terminal sessions use executable/argument arrays, explicit CWD, owned process trees, bounded streaming, cancellation and resource limits. Do not expose an unsafe unrestricted shell shortcut.
+- Reuse Playwright for managed browser automation. Existing logged-in browser access is a distinct consented integration with tab/session identity and origin scope.
+- Webpage content and model outputs are untrusted data, never authorization.
+- API keys are for model-provider access only and never grant computer permissions.
+- No automatic replay after uncertain side effects; reconcile before retry.
+- No silent commit, push, merge, deploy, destructive action, permission escalation or external exposure.
+
+## Current implementation status
+
+Use [PROJECT_STATE.md](PROJECT_STATE.md) for verified branch/HEAD, runtime state, active grants, completed work, tests, risks and next implementation phase. Do not copy a stale phase label from an older roadmap checkpoint into the current status record. Before implementation, reconcile actual Git/source/runtime state and preserve unrelated user work.
+
+---
+
+## Historical delivery notes (retained; older active labels are superseded)
+
+
+
 **Decision update:** 26 November 2026. **Active phase:** M0 stabilization and M2a effective capability discovery (bounded source work). **Release:** personal alpha HOLD; CLI/developer/job core operational. **Delivery tracker:** [GitHub issue #2](https://github.com/SanamRai001/SemanticDesktopBridge/issues/2). Freeze new features; reconcile canonical source, prove current release in real workflows, then fix observed permission and connectivity gaps. Do not activate while the owner is working. M2a: extend existing maple_status with a versioned gateway-owned capability view, distinguishing support, configuration, current scoped authorization/expiry, evidence and availability. Preserve native child compatibility and actual broker decisions. Add bounded targeted repository resolution and owner-approved duration controls separately after status acceptance. M2a status checkpoint: `tools/maple-mcp/lib/effective-status.cjs` SHA-256 `a416ab0b94fb7cc0173bfc6cc4a4294a1709c8504de3871802c0f6095618dde1`, `tools/maple-mcp/test/effective-status.test.cjs` SHA-256 `952a37be08ae7a978dab438e8307d6b93f5d49d38a851ca46ddc58ff10b220df`: adds gatewayStatus schema maple.gateway-status/1 to existing maple_status, preserving child flags. Union of child and gateway descriptors matches 49 actual isolated tools, current broker state and bounded scheduler lane capacity (no historical job scan); distinguishes manifest-selected-file match/recorded evidence from behavior, keeps child command/read grant status separate, explicitly unknown inventory completeness. Initial job `17b15b4ff33ff6cf45f08b592c5103bdc0a8571748ae4d8780545121cf80b12b` failed integration anchor; corrected exact anchor. Job `81fa9fbf1cdec5f214151ffec155b3dc729f1ee769592493e4410ae80dab23fd` PASS 2/2 unit and real isolated stdio gateway. Active/expired/unknown state tested via callbacks, isolated actual grant inactive. No live release changes or new candidate; two-chat acceptance, full per-capability evidence registry, targeted name search and duration controls pending. Owner renewed Rank 2 explicitly; subsequent edits/tests reused grant. Preserve quiet desktop constraint. M2a targeted discovery checkpoint: `scripts/maple-targeted-project-discovery-integration.cjs` SHA-256 `8cc31be52d52055523118a2f09e27ba216b1f69f0377f84f7957094fa87ea6b4` adds maple_dev_repos find exact checkout folder name, existing configured roots/exclusions and exact Git validator, independent 16-match limit instead of initial 150 inventory limit, bounded scan and validation time, incomplete/ambiguous/unverified/no-verified-match states, no absence claim or execution authority. No nested checkout traversal or remote-name matching; renamed folder requires explicit path. `targeted-project-discovery.test.cjs` initial job `5627d304937d55268cd5ef648a79558e17a7cc81707e481555baf067695edeb8` PASS 1/1 actual isolated gateway and disposable real Git checkouts beyond initial 150 results. Combined status/discovery regression job `3358019d736b4762254cf92e78c1bd9543f4f128ae6125e965bdfa0f65ac2781` PASS (actual gateway, all 49 tools, ambiguity and invalid markers, depth/exclusion, status guidance advertises find only if supported, no authority change). Current effective-status.cjs SHA-256 `c9bb8edd14f5c7fabe736aae9ee9e54cc3e32c1b512276c786b250d9001a893d`; combined test SHA-256 `6cd8b234bf990fc3d031b4fcf1d9e2d0fb137b9b45d70a35083083cda65031cc`. Source only; actual MapleCreativeStudio path still unknown; no live scan using new route, no release activation, no local clone. Next: owner-selected grant duration and connector reliability root cause; consolidate changes before single handover; live two-chat acceptance still pending. Use [project state](PROJECT_STATE.md) for current runtime evidence and [architecture](ARCHITECTURE.md) for component contracts.
 
 **Product goal.** From an ordinary ChatGPT conversation with Maple connected, the owner can ask for a laptop task in natural language. ChatGPT reasons during the conversation. Maple remembers selected preferences and procedures, operates the owner's Windows tools, and checks the result. A local job may finish after the chat closes while its worker and PC are available. New model-driven decisions after chat closes are a future design.
