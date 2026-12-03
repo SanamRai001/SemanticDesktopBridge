@@ -276,12 +276,62 @@ function createParallelJobScheduler({root,common,createManager,createDiscovery,a
   if(!['typed','generic'].includes(kind))return blocked('invalid_admission_kind');
   return admit(input,authorize,resources,kind);
  }
+ function classifyJobRecord(row){
+  if(!row||typeof row!=='object')return {state:'CORRUPTED',rawStatus:null,cleanup:null,stopped:false};
+  const status=typeof row.status==='string'?row.status:null;
+  const cleanup=typeof row.cleanup==='string'?row.cleanup:null;
+  if(status==='CANCELLED'||cleanup==='TREE_STOP_VERIFIED'){
+   return {state:'STOPPED_VERIFIED',rawStatus:status,cleanup,stopped:true};
+  }
+  if(status==='STARTING'||status==='RUNNING'||status==='STOPPING'){
+   return {state:'RUNNING',rawStatus:status,cleanup,stopped:false};
+  }
+  if(status==='SUCCEEDED'||status==='FAILED'||status==='TIMED_OUT'){
+   return {state:'COMPLETED_TERMINAL',rawStatus:status,cleanup,stopped:false};
+  }
+  if(status==='UNKNOWN'){
+   return {state:'CORRUPTED',rawStatus:status,cleanup,stopped:false};
+  }
+  return {state:'UNAVAILABLE',rawStatus:status,cleanup,stopped:false};
+ }
+ function inspectJob(jobId){
+  if(!ID.test(jobId??''))return Object.freeze({state:'UNAVAILABLE',rawStatus:null,cleanup:null,stopped:false,reason:'invalid_job_id'});
+  try{
+   const inventory=lanes();
+   const matches=[];
+   for(const lane of inventory){
+    const dir=path.join(lane.root,jobId);
+    if(!fs.existsSync(dir))continue;
+    const row=common.readRecord(dir);
+    if(!row)return Object.freeze({state:'CORRUPTED',rawStatus:null,cleanup:null,stopped:false,reason:'job_record_corrupted'});
+    matches.push({lane,row});
+   }
+   if(matches.length===0)return Object.freeze({state:'UNAVAILABLE',rawStatus:null,cleanup:null,stopped:false,reason:'job_not_found'});
+   if(matches.length>1)return Object.freeze({state:'CORRUPTED',rawStatus:null,cleanup:null,stopped:false,reason:'duplicate_job_identity'});
+   const classified=classifyJobRecord(matches[0].row);
+   return Object.freeze({...classified,laneId:matches[0].lane.id,exitCode:matches[0].row.exitCode??null});
+  }catch{
+   return Object.freeze({state:'UNAVAILABLE',rawStatus:null,cleanup:null,stopped:false,reason:'job_scheduler_state_unverified'});
+  }
+ }
+ function findJobByRequestHash(requestHash){
+  if(!ID.test(requestHash??''))return Object.freeze({found:false,state:'UNAVAILABLE',jobId:null,reason:'invalid_request_hash'});
+  try{
+   const matches=records(lanes()).filter(({row})=>row.requestHash===requestHash);
+   if(matches.length===0)return Object.freeze({found:false,state:'NOT_FOUND',jobId:null,reason:null});
+   if(matches.length>1)return Object.freeze({found:false,state:'CORRUPTED',jobId:null,reason:'duplicate_request_identity'});
+   const classified=classifyJobRecord(matches[0].row);
+   return Object.freeze({found:true,jobId:matches[0].row.jobId,laneId:matches[0].lane.id,...classified});
+  }catch{
+   return Object.freeze({found:false,state:'UNAVAILABLE',jobId:null,reason:'job_scheduler_state_unverified'});
+  }
+ }
  async function shutdown(){
   closed=true;for(const d of discoveries.values())d.shutdown();
   await Promise.all([...managers.values()].map(m=>m.shutdown()));
   return {status:'DETACHED_WORKERS_UNTOUCHED'};
  }
- return Object.freeze({handle,discover,startScopedCheck,reserveTerminal,recoverTerminal,terminalOccupied,shutdown});
+ return Object.freeze({handle,discover,startScopedCheck,reserveTerminal,recoverTerminal,terminalOccupied,inspectJob,findJobByRequestHash,shutdown});
 }
 // Apply only to the reviewed gateway construction point. No change to
 // generic/global exclusivity or scoped authorization.

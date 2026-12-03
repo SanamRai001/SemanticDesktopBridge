@@ -12,7 +12,8 @@
   },
   "scripts": {
     "start": "node ./src/server.cjs",
-    "test": "node --test ./test/*.test.cjs",
+    "test": "node --test --test-concurrency=2 ./test/*.test.cjs",
+    "test:serial": "node --test --test-concurrency=1 ./test/*.test.cjs",
     "smoke": "node ./scripts/setup-client.cjs --smoke",
     "stage": "node ./scripts/stage-release.cjs"
   }

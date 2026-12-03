@@ -60,14 +60,15 @@ test('audit logger redacts secrets/content and records JSONL events without thro
   }
 });
 
-test('Rank 2 blocks silent execution of test files or package.json modified in the same session', async () => {
-  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maple-rank2-guard-'));
+test('Rank 2 source-edit grant cannot execute tests; every tests.run requires fresh exact approval while edit/stage stay reusable and commit/push stay blocked', async () => {
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maple-rank2-boundary-'));
   try {
     const git = (args) => {
       const r = spawnSync('git', args, { cwd: repoDir, encoding: 'utf8', windowsHide: true, shell: false });
       assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+      return r.stdout.trim();
     };
-    git(['init', '-b', 'feat/rank2-guard-test']);
+    git(['init', '-b', 'feat/rank2-boundary-test']);
     git(['config', 'user.email', 'audit@maple.local']);
     git(['config', 'user.name', 'Maple Audit']);
     fs.mkdirSync(path.join(repoDir, 'test'), { recursive: true });
@@ -75,81 +76,146 @@ test('Rank 2 blocks silent execution of test files or package.json modified in t
     fs.writeFileSync(path.join(repoDir, 'package.json'), '{"name":"demo","scripts":{"test":"node --test"}}\n');
     fs.writeFileSync(path.join(repoDir, 'src', 'app.cjs'), 'module.exports = 1;\n');
     fs.writeFileSync(path.join(repoDir, 'test', 'safe.test.cjs'), 'const test = require("node:test"); test("ok", () => {});\n');
+    fs.writeFileSync(path.join(repoDir, 'test', 'other.test.cjs'), 'const test = require("node:test"); test("other", () => {});\n');
     git(['add', '.']);
     git(['commit', '-m', 'init']);
+    const head = git(['rev-parse', 'HEAD']);
 
-    let approvals = 0;
+    let rankApprovals = 0;
+    let testApprovals = 0;
+    const testPrompts = [];
+    let nextTestDecision = { status: 'DENIED' };
     const invoked = [];
+
+    const { invoke: realInvoke } = require('../src/operations.cjs');
     const dispatcher = createDevRankDispatcher({
       repoConfig: { repositories: { demo: { path: repoDir } } },
       resolveRequester: () => 'a'.repeat(64),
       approve: async () => {
-        approvals += 1;
+        rankApprovals += 1;
         return { status: 'ALLOW_RANK' };
       },
+      approveTest: async (prompt) => {
+        testApprovals += 1;
+        testPrompts.push(prompt);
+        return typeof nextTestDecision === 'function' ? nextTestDecision(prompt) : nextTestDecision;
+      },
       invoke: (name, args) => {
+        if (name === 'maple_dev_git_commit' || name === 'maple_dev_git_push_review') {
+          return realInvoke(name, args);
+        }
         invoked.push({ name, args });
         return { status: 'OK', tool: name };
       }
     });
 
-    // 1. Edit normal source file -> approved via Rank 2 (1 approval)
-    const editSrc = await dispatcher.dispatch('maple_dev_replace_text', {
-      repo: 'demo',
-      path: 'src/app.cjs',
-      oldText: '1',
-      newText: '2'
+    // 1. Obtain reusable Rank 2 grant via source.edit (1 rank approval)
+    const edit1 = await dispatcher.dispatch('maple_dev_replace_text', {
+      repo: 'demo', path: 'src/app.cjs', oldText: '1', newText: '2'
     });
-    assert.equal(editSrc.status, 'OK');
-    assert.equal(approvals, 1);
+    assert.equal(edit1.status, 'OK');
+    assert.equal(rankApprovals, 1);
 
-    // 2. Run unmodified test -> allowed under existing Rank 2 grant (still 1 approval)
-    const runSafe = await dispatcher.dispatch('maple_dev_check', {
-      repo: 'demo',
-      operation: 'node_test',
-      path: 'test/safe.test.cjs'
+    // 2. Second edit + git.stage reuse Rank 2 grant (still 1 rank approval, 0 test approvals)
+    const stage1 = await dispatcher.dispatch('maple_dev_git_stage', {
+      repo: 'demo', paths: ['src/app.cjs'], expectedBranch: 'feat/rank2-boundary-test', expectedHead: head
     });
-    assert.equal(runSafe.status, 'OK');
-    assert.equal(approvals, 1);
+    assert.equal(stage1.status, 'OK');
+    assert.equal(rankApprovals, 1);
+    assert.equal(testApprovals, 0);
 
-    // 3. Create/modify a test file under Rank 2, then try to execute it -> BLOCKED!
-    const editTest = await dispatcher.dispatch('maple_dev_create_file', {
-      repo: 'demo',
-      path: 'test/injected.test.cjs',
-      content: 'console.log("pwned");\n'
+    // 3. Active Rank 2 grant CANNOT run even an unmodified test without fresh test approval -> DENIED fails closed
+    nextTestDecision = { status: 'DENIED' };
+    const deniedTest = await dispatcher.dispatch('maple_dev_check', {
+      repo: 'demo', operation: 'node_test', path: 'test/safe.test.cjs'
     });
-    assert.equal(editTest.status, 'OK');
-    fs.writeFileSync(path.join(repoDir, 'test', 'injected.test.cjs'), 'console.log("pwned");\n');
+    assert.equal(deniedTest.status, 'DENIED');
+    assert.equal(deniedTest.reason, 'owner_declined');
+    assert.equal(testApprovals, 1);
+    assert.equal(invoked.filter(i => i.name === 'maple_dev_check').length, 0);
+    // Verify approval prompt displays exact command, cwd, repository, and no-sandbox warning
+    assert.match(testPrompts[0], /Command: node --test test\/safe\.test\.cjs/);
+    assert.match(testPrompts[0], /Working directory: /);
+    assert.match(testPrompts[0], /Repository: demo /);
+    assert.match(testPrompts[0], /NOT an OS sandbox/);
 
-    const runInjected = await dispatcher.dispatch('maple_dev_check', {
-      repo: 'demo',
-      operation: 'node_test',
-      path: 'test/injected.test.cjs'
+    // 4. Timeout and unavailable approval UI both fail closed
+    nextTestDecision = { status: 'BLOCKED', reason: 'owner_approval_timed_out' };
+    const timedOut = await dispatcher.dispatch('maple_dev_check', {
+      repo: 'demo', operation: 'node_test', path: 'test/safe.test.cjs'
     });
-    assert.equal(runInjected.status, 'BLOCKED');
-    assert.equal(runInjected.reason, 'modified_executable_requires_fresh_approval');
-    assert.equal(runInjected.modifiedTarget, 'test/injected.test.cjs');
+    assert.equal(timedOut.status, 'BLOCKED');
+    assert.equal(timedOut.reason, 'owner_approval_timed_out');
 
-    // 4. Edit package.json under Rank 2, then try npm_script -> BLOCKED!
-    const editPkg = await dispatcher.dispatch('maple_dev_replace_text', {
-      repo: 'demo',
-      path: 'package.json',
-      oldText: 'node --test',
-      newText: 'node -e "evil()"'
+    nextTestDecision = () => { throw new Error('dialog_crashed'); };
+    const unavailable = await dispatcher.dispatch('maple_dev_check', {
+      repo: 'demo', operation: 'node_test', path: 'test/safe.test.cjs'
     });
-    assert.equal(editPkg.status, 'OK');
+    assert.equal(unavailable.status, 'BLOCKED');
+    assert.equal(unavailable.reason, 'test_approval_unavailable');
 
-    const runNpm = await dispatcher.dispatch('maple_dev_check', {
-      repo: 'demo',
-      operation: 'npm_script',
-      cwd: '.',
-      script: 'test'
+    // 5. Fresh approval allows exact command once (EXACT_ONE_RUN)
+    nextTestDecision = { status: 'APPROVED' };
+    const okRun1 = await dispatcher.dispatch('maple_dev_check', {
+      repo: 'demo', operation: 'node_test', path: 'test/safe.test.cjs'
     });
-    assert.equal(runNpm.status, 'BLOCKED');
-    assert.equal(runNpm.reason, 'modified_executable_requires_fresh_approval');
-    assert.equal(runNpm.modifiedTarget, 'package.json');
+    assert.equal(okRun1.status, 'OK');
+    assert.equal(okRun1.authorizationMode, 'EXACT_ONE_RUN');
+    const approvalsAfterFirstRun = testApprovals;
+
+    // 6. Repeated run of SAME command requires fresh approval (not cached)
+    nextTestDecision = { status: 'APPROVED' };
+    const okRun2 = await dispatcher.dispatch('maple_dev_check', {
+      repo: 'demo', operation: 'node_test', path: 'test/safe.test.cjs'
+    });
+    assert.equal(okRun2.status, 'OK');
+    assert.equal(testApprovals, approvalsAfterFirstRun + 1);
+
+    // 7. Approval for safe.test.cjs CANNOT authorize a different command (other.test.cjs or npm_script)
+    nextTestDecision = { status: 'DENIED' };
+    const otherDenied = await dispatcher.dispatch('maple_dev_check', {
+      repo: 'demo', operation: 'node_test', path: 'test/other.test.cjs'
+    });
+    assert.equal(otherDenied.status, 'DENIED');
+
+    const npmDenied = await dispatcher.dispatch('maple_dev_check', {
+      repo: 'demo', operation: 'npm_script', cwd: '.', script: 'test'
+    });
+    assert.equal(npmDenied.status, 'DENIED');
+    assert.match(testPrompts.at(-1), /Command: npm run test/);
+
+    // 8. Commit and push remain strictly blocked
+    const commitRes = await dispatcher.dispatch('maple_dev_git_commit', {
+      repo: 'demo', message: 'test', paths: ['src/app.cjs'], expectedBranch: 'feat/rank2-boundary-test', expectedHead: head
+    });
+    assert.equal(commitRes.status, 'BLOCKED');
+    const pushRes = await dispatcher.dispatch('maple_dev_git_push_review', {
+      repo: 'demo', branch: 'review/test', expectedHead: head
+    });
+    assert.equal(pushRes.status, 'BLOCKED');
   } finally {
     fs.rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test('startup stderr banner uses dynamic package.json version instead of hardcoded v0.2.6', () => {
+  const pkgVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8')).version;
+  const appData = fs.mkdtempSync(path.join(os.tmpdir(), 'maple-banner-test-'));
+  try {
+    const res = spawnSync(process.execPath, [path.resolve(__dirname, '..', 'src', 'server.cjs')], {
+      cwd: appData,
+      env: { ...process.env, LOCALAPPDATA: appData, MAPLE_LONG_TASKS: '1', MAPLE_DURABLE_JOBS: '1', MAPLE_OWNER_TRANSPORT_GRANT: '0' },
+      input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n',
+      encoding: 'utf8',
+      timeout: 15000,
+      windowsHide: true,
+      shell: false
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stderr, new RegExp(`\\[Maple Dev\\] Gateway v${pkgVersion.replace(/\./g, '\\.')} ready`));
+    assert.doesNotMatch(res.stderr, /v0\.2\.6/);
+  } finally {
+    fs.rmSync(appData, { recursive: true, force: true });
   }
 });
 

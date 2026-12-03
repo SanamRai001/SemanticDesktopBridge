@@ -66,6 +66,7 @@ function requestRankApproval(details,{runner=execFile}={}){
     return Promise.resolve({status:'BLOCKED',reason:'invalid_approval_details'});
   const minutes=Math.ceil(details.durationMs/60000);
   const lines=[
+    ...(typeof details.clientLabel==='string'&&details.clientLabel.trim()&&!/[\0\x01-\x08\x0b-\x1f\x7f]/.test(details.clientLabel)?['Requesting AI client: '+details.clientLabel.trim()]:[]),
     'Maple wants permission for Rank '+details.rank+' — '+details.rankName+'.',
     details.rankOnly?'Renew development access only; no edit or test will execute now. Allow once is disabled.':details.taskBatch?'Allow once: exactly the requested edit-and-test task.':
       'Allow once: only the requested operation.',

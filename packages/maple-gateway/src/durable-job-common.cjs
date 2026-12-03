@@ -24,21 +24,45 @@ function writeAtomic(file,value){
   fs.renameSync(tmp,file);
  }finally{try{fs.unlinkSync(tmp)}catch{}}
 }
+function validateRecord(dir,x){
+ if(!plain(x)||x.schema!==SCHEMA||!JOB_ID.test(x.jobId)||path.basename(dir)!==x.jobId||
+    !Number.isFinite(x.created)||!Number.isInteger(x.timeoutMs)||x.timeoutMs<1000||x.timeoutMs>MAX_TIMER_MS||
+    !Number.isInteger(x.stdoutBytes)||!Number.isInteger(x.stderrBytes)||
+    !Number.isInteger(x.stdoutStored)||!Number.isInteger(x.stderrStored)||
+    (!Number.isInteger(recordLogLimit(x))||recordLogLimit(x)<MAX_OUTPUT||recordLogLimit(x)>MAX_LOG_BYTES)||
+    x.stdoutStored<0||x.stdoutStored>recordLogLimit(x)||x.stderrStored<0||x.stderrStored>recordLogLimit(x)||
+    !/^(STARTING|RUNNING|STOPPING|SUCCEEDED|FAILED|CANCELLED|TIMED_OUT|UNKNOWN)$/.test(x.status))return null;
+ return x;
+}
 function readRecord(dir){
  try{
   safeDirectory(dir);
   const file=path.join(dir,'state.json'),s=fs.lstatSync(file);
   if(!s.isFile()||s.isSymbolicLink()||s.size>8192)return null;
-  const x=JSON.parse(fs.readFileSync(file,'utf8'));
-  if(!plain(x)||x.schema!==SCHEMA||!JOB_ID.test(x.jobId)||path.basename(dir)!==x.jobId||
-     !Number.isFinite(x.created)||!Number.isInteger(x.timeoutMs)||x.timeoutMs<1000||x.timeoutMs>MAX_TIMER_MS||
-     !Number.isInteger(x.stdoutBytes)||!Number.isInteger(x.stderrBytes)||
-     !Number.isInteger(x.stdoutStored)||!Number.isInteger(x.stderrStored)||
-     (!Number.isInteger(recordLogLimit(x))||recordLogLimit(x)<MAX_OUTPUT||recordLogLimit(x)>MAX_LOG_BYTES)||
-     x.stdoutStored<0||x.stdoutStored>recordLogLimit(x)||x.stderrStored<0||x.stderrStored>recordLogLimit(x)||
-     !/^(STARTING|RUNNING|STOPPING|SUCCEEDED|FAILED|CANCELLED|TIMED_OUT|UNKNOWN)$/.test(x.status))return null;
-  return x;
+  return validateRecord(dir,JSON.parse(fs.readFileSync(file,'utf8')));
  }catch{return null;}
+}
+async function safeDirectoryAsync(dir){
+ if(typeof dir!=='string'||!path.isAbsolute(dir)||dir.includes('\0')||dir.startsWith('\\\\'))throw Error('invalid_job_directory');
+ const stat=await fs.promises.lstat(dir);
+ if(!stat.isDirectory()||stat.isSymbolicLink())throw Error('unsafe_job_directory');
+ const real=await fs.promises.realpath(dir);
+ if(real.toLowerCase()!==path.resolve(dir).toLowerCase())throw Error('unsafe_job_directory');
+ return dir;
+}
+async function readRecordWithStatAsync(dir){
+ try{
+  await safeDirectoryAsync(dir);
+  const file=path.join(dir,'state.json'),s=await fs.promises.lstat(file);
+  if(!s.isFile()||s.isSymbolicLink()||s.size>8192)return null;
+  const raw=await fs.promises.readFile(file,'utf8');
+  const record=validateRecord(dir,JSON.parse(raw));
+  return record?{record,mtimeMs:s.mtimeMs,size:s.size}:null;
+ }catch{return null;}
+}
+async function readRecordAsync(dir){
+ const res=await readRecordWithStatAsync(dir);
+ return res?res.record:null;
 }
 function lockFile(root){return path.join(root,'active.lock')}
 function releaseLock(root,id){
@@ -52,4 +76,4 @@ function cleanEnv(){
  }
  return out;
 }
-module.exports={fs,path,randomBytes,sha,plain,receipt,sleep,safeDirectory,writeAtomic,readRecord,lockFile,releaseLock,cleanEnv,SCHEMA,MAX_JOB_MS,MAX_OUTPUT,JOB_ID,TERMINAL};
+module.exports={fs,path,randomBytes,sha,plain,receipt,sleep,safeDirectory,safeDirectoryAsync,writeAtomic,readRecord,readRecordAsync,readRecordWithStatAsync,lockFile,releaseLock,cleanEnv,SCHEMA,MAX_JOB_MS,MAX_OUTPUT,JOB_ID,TERMINAL};

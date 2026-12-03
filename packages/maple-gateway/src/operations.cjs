@@ -10,10 +10,10 @@ const repoConfig = require('./config-loader.cjs').loadRepoConfig();
 const {scanRepositories}=require('./discovery.cjs');
 let discoveredCache=null;
 const CACHE_MS=30000;
-function registry(refresh=false){
+function registry(refresh=false,forceScan=false){
  const now=Date.now();
- if(refresh||!discoveredCache||now-discoveredCache.at>CACHE_MS){
-  const discovery=repoConfig.discovery?.enabled===true?scanRepositories(repoConfig.discovery):{repositories:{},roots:[],visited:0,ignoredSymlinks:0,errors:0,truncated:false,elapsedMs:0};
+ if(refresh||forceScan||!discoveredCache||now-discoveredCache.at>CACHE_MS){
+  const discovery=repoConfig.discovery?.enabled===true?scanRepositories(repoConfig.discovery,{refresh:forceScan}):{repositories:{},roots:[],visited:0,ignoredSymlinks:0,errors:0,truncated:false,elapsedMs:0};
   const merged={...repoConfig.repositories};
   const normalizedPath=p=>{
    let canonical;try{canonical=fs.realpathSync.native(path.resolve(p));}
@@ -65,7 +65,21 @@ function run(root,command,args,timeoutMs=8000){
  const output=(p.stdout||'')+(p.stderr||'');
  return {exitCode:p.status??null,elapsedMs:Date.now()-began,timedOut:p.error?.code==='ETIMEDOUT',errorCode:p.error?.code||null,output:output.slice(0,16000),truncated:output.length>16000};
 }
-function repository(args){
+function repository(args,opts=null){
+ if(opts&&opts.resolvedRepo){
+  const rr=opts.resolvedRepo;
+  const root=path.resolve(rr.root);
+  if(!fs.existsSync(root)||!fs.statSync(root).isDirectory())throw Error('repo_unavailable');
+  if(!fs.existsSync(path.join(root,'.git')))throw Error('repo_not_git_checkout');
+  const result=run(root,'git',['rev-parse','--show-toplevel'],5000);
+  const top=(result.output||'').trim().replaceAll('\\','/').replace(/\/$/,'');
+  if(result.exitCode!==0||top.toLowerCase()!==root.replaceAll('\\','/').replace(/\/$/,'').toLowerCase())throw Error('repo_identity_mismatch');
+  if(rr.info?.expectedRemote){
+   const rem=run(root,'git',['remote','get-url','origin'],5000);
+   if(rem.exitCode!==0||!safeRemoteMatch(rem.output.trim(),rr.info.expectedRemote))throw Error('remote_identity_mismatch');
+  }
+  return {id:rr.id,root,info:rr.info||{path:root}};
+ }
  const repo=args.repo??'maple';
  const registered=registry().repositories;
  if(typeof repo!=='string'||!Object.hasOwn(registered,repo))throw Error('repo_not_registered');
@@ -115,8 +129,8 @@ function readUtf8(abs,max=1024*1024){
  if(text.includes('\0'))throw Error('binary_file');return {buf,text};
 }
 function repoList(args){
- if(!keys(args,[]))return blocked('invalid_arguments');
- const current=registry(true);
+ if(!keys(args,['refresh'])||(Object.hasOwn(args,'refresh')&&typeof args.refresh!=='boolean'))return blocked('invalid_arguments');
+ const current=registry(true,args.refresh===true);
  const repos=[];
  for(const [id,info] of Object.entries(current.repositories)){
   // Only the pinned aliases need an up-front remote-identity attestation.
@@ -126,7 +140,7 @@ function repoList(args){
    catch(e){repos.push({id,path:info.path,status:'UNAVAILABLE',reason:e.message});}
   }else repos.push({id,path:info.path,status:'DISCOVERED_UNVERIFIED_GIT_IDENTITY'});
  }
- return ok({execution:'REGISTERED_AND_DISCOVERED_GIT_CHECKOUTS',repos,grants,discovery:{scannedRoots:current.discovery.roots,visitedDirectories:current.discovery.visited,ignoredSymlinks:current.discovery.ignoredSymlinks,scanErrors:current.discovery.errors,truncated:current.discovery.truncated,elapsedMs:current.discovery.elapsedMs}});
+ return ok({execution:'REGISTERED_AND_DISCOVERED_GIT_CHECKOUTS',repos,grants,configStatus:repoConfig.configStatus||null,configWarning:repoConfig.configWarning||null,discovery:{scannedRoots:current.discovery.roots,visitedDirectories:current.discovery.visited,ignoredSymlinks:current.discovery.ignoredSymlinks,scanErrors:current.discovery.errors,truncated:current.discovery.truncated,fromCache:current.discovery.fromCache===true,elapsedMs:current.discovery.elapsedMs}});
 }
 function gitRead(args,ctx){
  if(!keys(args,['repo','operation','path'],['operation']))return blocked('invalid_arguments');
@@ -263,7 +277,7 @@ function branchAndHead(root,expectedBranch,expectedHead){
  return br.exitCode===0&&head.exitCode===0&&br.output.trim()===expectedBranch&&head.output.trim()===expectedHead;
 }
 function gitStage(args,ctx){
- if(!isAuthorized('write'))return blocked('session_write_grant_missing');
+ if(!isAuthorized('stage')&&!isAuthorized('write'))return blocked('session_write_grant_missing');
  if(!keys(args,['repo','paths','expectedBranch','expectedHead'],['paths','expectedBranch','expectedHead'])||
   !Array.isArray(args.paths)||!args.paths.length||args.paths.length>10||args.paths.some(p=>typeof p!=='string'))return blocked('invalid_arguments');
  if(!branchAndHead(ctx.root,args.expectedBranch,args.expectedHead))return blocked('git_state_changed');
@@ -291,13 +305,13 @@ function gitPushReview(args,ctx){
  const res=run(ctx.root,'git',['push','origin',`${args.expectedHead}:refs/heads/${args.reviewBranch}`],30000);
  return res.exitCode===0?ok({repo:ctx.id,execution:'NON_FORCE_REVIEW_PUSH',...res}):fail(res.timedOut?'deadline_exceeded':'review_push_failed',res);
 }
-function invoke(name,args){
+function invoke(name,args,opts=null){
  const started=Date.now();let result;
  try{
   if(name==='maple_dev_repos')result=repoList(args);
   else if(!keys(args,['repo','operation','path','expectedSha256','oldText','newText','content','cwd','script','paths','message','expectedBranch','expectedHead','reviewBranch','query','prefix','startLine','endLine','offset','maxBytes']))result=blocked('invalid_arguments');
   else{
-   const ctx=repository(args);
+   const ctx=repository(args,opts);
    if(name==='maple_dev_git')result=gitRead(args,ctx);
    else if(name==='maple_dev_search')result=search(args,ctx);
    else if(name==='maple_dev_read_file')result=fileRead(args,ctx);

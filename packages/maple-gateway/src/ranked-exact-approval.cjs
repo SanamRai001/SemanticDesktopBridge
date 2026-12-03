@@ -71,11 +71,14 @@ if ($result -eq [System.Windows.Forms.DialogResult]::OK) {[Console]::Out.Write('
 else {[Console]::Out.Write('MAPLE_EXACT_DENY')}
 `;
 const ENCODED=Buffer.from(SOURCE,'utf16le').toString('base64');
-function requestExactApproval(prompt,mode='exact_launch',{runner=execFile}={}){
+function requestExactApproval(prompt,mode='exact_launch',{runner=execFile,clientLabel=null}={}){
  const policy=Object.hasOwn(modes,mode)?modes[mode]:null;
  const blocked=reason=>({status:'BLOCKED',reason});
  if(!policy||typeof prompt!=='string'||!prompt.trim()||/[\0\x01-\x08\x0b-\x1f\x7f]/.test(prompt))return Promise.resolve(blocked('invalid_approval_preview'));
- const preview='Rank '+policy.rank+' — '+policy.title+'\n'+policy.note+'\n\n'+prompt;
+ const hasClient=typeof clientLabel==='string'&&clientLabel.trim().length>0;
+ if(hasClient&&/[\0\x01-\x08\x0b-\x1f\x7f]/.test(clientLabel))return Promise.resolve(blocked('invalid_approval_preview'));
+ const header='Rank '+policy.rank+' — '+policy.title+'\n'+(hasClient?'Requesting AI client: '+clientLabel.trim()+'\n':'')+policy.note+'\n\n';
+ const preview=header+prompt;
  if(preview.length>MAX_APPROVAL_PREVIEW)return Promise.resolve(blocked('approval_preview_too_large'));
  return new Promise(resolve=>{
   try{

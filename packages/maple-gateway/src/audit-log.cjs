@@ -98,34 +98,120 @@ function createAuditLogger({ dir = defaultAuditDir(), enabled = process.env.MAPL
     }
   }
 
-  function writeEvent(event) {
-    if (!enabled) return;
+  function writeEventStrict(event) {
+    if (!enabled) return { ok: false, reason: 'audit_log_disabled' };
+    let fd = null;
     try {
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      if (fs.existsSync(dir)) {
+        const dst = fs.lstatSync(dir);
+        if (!dst.isDirectory() || dst.isSymbolicLink()) {
+          return { ok: false, reason: 'audit_dir_invalid_or_symlink' };
+        }
+      } else {
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      }
+      if (fs.existsSync(filePath)) {
+        const fst = fs.lstatSync(filePath);
+        if (!fst.isFile() || fst.isSymbolicLink()) {
+          return { ok: false, reason: 'audit_file_invalid_or_symlink' };
+        }
+      }
       rotateIfNeeded();
-      fs.appendFileSync(filePath, JSON.stringify({ schema: SCHEMA, ...event }) + '\n', { mode: 0o600 });
-    } catch {
-      // Never crash or corrupt stdio JSON-RPC on audit I/O failure.
+      const buf = Buffer.from(JSON.stringify({ schema: SCHEMA, ...event }) + '\n', 'utf8');
+      fd = fs.openSync(filePath, 'a', 0o600);
+      const written = fs.writeSync(fd, buf, 0, buf.length);
+      if (written !== buf.length) {
+        return { ok: false, reason: 'audit_partial_write' };
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, reason: err?.code ? `audit_io_error:${err.code}` : 'audit_write_failed' };
+    } finally {
+      if (fd !== null) {
+        try { fs.closeSync(fd); } catch {}
+      }
     }
   }
 
-  function observeRequest(msg) {
+  function writeEvent(event) {
+    void writeEventStrict(event);
+  }
+
+  function sanitizeAuthzRecord(event) {
+    const clean = {
+      ts: new Date().toISOString(),
+      eventType: typeof event?.eventType === 'string' ? event.eventType : 'authz_decision',
+      clientId: typeof event?.clientId === 'string' ? event.clientId : null,
+      clientGeneration: Number.isInteger(event?.clientGeneration) ? event.clientGeneration : null,
+      transport: typeof event?.transport === 'string' ? event.transport : null,
+      sessionId: typeof event?.sessionId === 'string' ? event.sessionId : null,
+      tool: typeof event?.tool === 'string' ? event.tool : null,
+      capability: typeof event?.capability === 'string' ? event.capability : null,
+      riskRank: Number.isInteger(event?.riskRank) ? event.riskRank : null,
+      autonomyMode: typeof event?.autonomyMode === 'string' ? event.autonomyMode : null,
+      decision: typeof event?.decision === 'string' ? event.decision : null,
+      approvalMode: typeof event?.approvalMode === 'string' ? event.approvalMode : null,
+      reason: typeof event?.reason === 'string' ? event.reason.slice(0, 120) : null,
+      grantRef: typeof event?.grantRef === 'string' ? event.grantRef : null,
+      approvalDigest: typeof event?.approvalDigest === 'string' ? event.approvalDigest.slice(0, 64) : null,
+      targetSummary: event?.targetSummary && typeof event.targetSummary === 'object'
+        ? summarizeArgs(event.targetSummary, event.tool || '')
+        : null
+    };
+    return clean;
+  }
+
+  function recordAuthzDecision(event) {
+    return writeEventStrict(sanitizeAuthzRecord({ ...event, eventType: 'authz_decision' }));
+  }
+
+  function recordRevocationEvent(event) {
+    return writeEventStrict(sanitizeAuthzRecord({ ...event, eventType: 'revocation' }));
+  }
+
+  function recordOAuthEvent(event) {
+    const clean = {
+      ts: new Date().toISOString(),
+      eventType: typeof event?.eventType === 'string' ? event.eventType.slice(0, 64) : 'oauth_event',
+      oauthClientId: typeof event?.oauthClientId === 'string' ? event.oauthClientId.slice(0, 80) : null,
+      mapleClientId: typeof event?.mapleClientId === 'string' ? event.mapleClientId.slice(0, 80) : null,
+      mapleClientGeneration: Number.isInteger(event?.mapleClientGeneration) ? event.mapleClientGeneration : null,
+      familyId: typeof event?.familyId === 'string' ? event.familyId.slice(0, 64) : null,
+      sessionId: typeof event?.sessionId === 'string' ? event.sessionId.slice(0, 64) : null,
+      decision: typeof event?.decision === 'string' ? event.decision.slice(0, 40) : null,
+      reason: typeof event?.reason === 'string' ? event.reason.slice(0, 120) : null,
+      authMethod: typeof event?.authMethod === 'string' ? event.authMethod.slice(0, 40) : null,
+      resource: typeof event?.resource === 'string' ? event.resource.slice(0, 200) : null
+    };
+    return writeEventStrict(clean);
+  }
+
+  function inflightKey(id, ctx) {
+    const scope = ctx && typeof ctx.sessionId === 'string' && ctx.sessionId ? ctx.sessionId : (ctx?.clientId || 'stdio');
+    return `${scope}:${JSON.stringify(id)}`;
+  }
+
+  function observeRequest(msg, ctx = null) {
     if (!enabled || !msg || msg.method !== 'tools/call' || !Object.hasOwn(msg, 'id')) return;
     if (inflight.size > 512) inflight.clear();
     const tool = typeof msg.params?.name === 'string' ? msg.params.name : 'unknown';
-    inflight.set(msg.id, {
+    inflight.set(inflightKey(msg.id, ctx), {
       startedAt: Date.now(),
       tool,
       action: typeof msg.params?.arguments?.action === 'string' ? msg.params.arguments.action : null,
-      args: summarizeArgs(msg.params?.arguments, tool)
+      args: summarizeArgs(msg.params?.arguments, tool),
+      clientId: typeof ctx?.clientId === 'string' ? ctx.clientId : null,
+      transport: typeof ctx?.transport === 'string' ? ctx.transport : null,
+      sessionId: typeof ctx?.sessionId === 'string' ? ctx.sessionId : null
     });
   }
 
-  function observeReply(reply) {
+  function observeReply(reply, ctx = null) {
     if (!enabled || !reply || !Object.hasOwn(reply, 'id')) return;
-    const req = inflight.get(reply.id);
+    const key = inflightKey(reply.id, ctx);
+    const req = inflight.get(key);
     if (!req) return;
-    inflight.delete(reply.id);
+    inflight.delete(key);
     const outcome = extractOutcome(reply);
     writeEvent({
       ts: new Date().toISOString(),
@@ -135,11 +221,85 @@ function createAuditLogger({ dir = defaultAuditDir(), enabled = process.env.MAPL
       reason: outcome.reason ?? null,
       isError: outcome.isError,
       elapsedMs: Math.max(0, Date.now() - req.startedAt),
+      ...(req.clientId ? { clientId: req.clientId } : {}),
+      ...(req.transport ? { transport: req.transport } : {}),
+      ...(req.sessionId ? { sessionId: req.sessionId } : {}),
       args: req.args
     });
   }
 
-  return Object.freeze({ observeRequest, observeReply, filePath });
+  function readEvents({
+    limit = 50,
+    offset = 0,
+    clientId = null,
+    tool = null,
+    decision = null,
+    eventType = null,
+    maxReadBytes = 1024 * 1024
+  } = {}) {
+    const safeLimit = Number.isInteger(limit) ? Math.max(1, Math.min(200, limit)) : 50;
+    const safeOffset = Number.isInteger(offset) && offset >= 0 ? offset : 0;
+    if (!fs.existsSync(filePath)) {
+      return { ok: true, events: [], total: 0, offset: safeOffset, limit: safeLimit, nextOffset: 0, complete: true };
+    }
+    try {
+      const st = fs.lstatSync(filePath);
+      if (!st.isFile() || st.isSymbolicLink()) {
+        return { ok: false, reason: 'invalid_audit_file', events: [], total: 0 };
+      }
+      const readLen = Math.min(st.size, maxReadBytes);
+      const startPos = Math.max(0, st.size - readLen);
+      const fd = fs.openSync(filePath, 'r');
+      let raw;
+      try {
+        const buf = Buffer.alloc(readLen);
+        const bytesRead = fs.readSync(fd, buf, 0, readLen, startPos);
+        raw = buf.subarray(0, bytesRead).toString('utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+      const lines = raw.split(/\r?\n/);
+      // If we started mid-file, drop the potentially truncated first partial line.
+      if (startPos > 0 && lines.length > 0) lines.shift();
+      const parsed = [];
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const line = lines[i].trim();
+        if (!line) continue;
+        try {
+          const ev = JSON.parse(line);
+          if (!ev || typeof ev !== 'object' || Array.isArray(ev)) continue;
+          if (clientId && ev.clientId !== clientId && ev.mapleClientId !== clientId) continue;
+          if (tool && ev.tool !== tool) continue;
+          if (decision && ev.decision !== decision && ev.status !== decision) continue;
+          if (eventType && ev.eventType !== eventType) continue;
+          parsed.push(ev);
+        } catch {}
+      }
+      const slice = parsed.slice(safeOffset, safeOffset + safeLimit);
+      const nextOffset = Math.min(safeOffset + safeLimit, parsed.length);
+      return {
+        ok: true,
+        events: slice,
+        total: parsed.length,
+        offset: safeOffset,
+        limit: safeLimit,
+        nextOffset,
+        complete: nextOffset >= parsed.length
+      };
+    } catch {
+      return { ok: false, reason: 'audit_read_failed', events: [], total: 0 };
+    }
+  }
+
+  return Object.freeze({
+    observeRequest,
+    observeReply,
+    recordAuthzDecision,
+    recordRevocationEvent,
+    recordOAuthEvent,
+    readEvents,
+    filePath
+  });
 }
 
 module.exports = { createAuditLogger, summarizeArgs, minimizePath, extractOutcome, SCHEMA };
