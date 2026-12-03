@@ -1,218 +1,140 @@
-# Maple architecture v4 — ChatGPT Web computer-use capability layer
+# Maple architecture
 
-**2026-11-02 browser-controller decision (design, not release):** Prefer **already available Playwright CLI** for bounded cross-call agent-browser observations, retaining the **Playwright SDK** for deterministic owned-browser tests, exact page-object binding and independent postconditions. Both remain behind Maple's exact-session/target checks; the current `maple-managed-browser-reader.cjs` is read-only and no general CLI action adapter has been released. **Ten explicit owned-loopback CLI sessions passed 280/280 fixture checks**, with one independently observed server effect each, tab focus/index-reuse refusal and scoped cleanup; this is not a protected action host, immutable CDP binding or browser-restart proof. [B2.1 evidence](evidence/MAPLE_B21_SERIAL_SESSION_RELIABILITY_20261102.md). **Do not install a second browser, agent-browser, new MCP server or Chromium fork** without an evidence-based gap. Separate *task lifecycle*, *action acceptance*, *outcome evidence* and *side-effect certainty*; browser navigation alone does not mean playback or task completion. R2/P4 independent host/tool isolation **still fails on this Desktop Commander connection**, and general `act` remains DENY ALL. [Current browser adapter decision and phased gates](BROWSER_ADAPTER_DECISION_AND_PLAN_20261102.md) · [Canonical state](PROJECT_STATE.md).
+**Windows personal agent · 21 November 2026.** ChatGPT is the planner during an active conversation. The Windows gateway identifies the caller and target, applies host policy and dispatches work. Maple owns local execution, durable task results, user-selected memory and verification. Desktop Commander remains a transitional adapter and recovery option. The [roadmap](ROADMAP.md) defines order, [project state](PROJECT_STATE.md) distinguishes source from live behavior, and the [reuse register](OPEN_SOURCE_REUSE_DECISION_20261101.md) owns dependency choices.
 
-**Active direction (2026-10-31):** User-approved Windows-first Maple. This section supersedes the historical v3 dual-device/API plan below. SDB's Windows read-only observer is preserved; Maple has a read-only scoped CLI and fixture-only Windows UIA and managed-browser test harnesses. **General desktop/browser action adapters, trusted grant issuer, app scripting and visual fallback are NOT IMPLEMENTED.** [PROJECT_STATE](PROJECT_STATE.md) is the only status source.
+## Ownership and contracts
 
-## Product boundary and deployment
+The interfaces below describe logical boundaries. Preserve published MCP names, fields and status meanings. Extend the present modules first. A new service, public API or database migration needs a concrete requirement.
 
-ChatGPT **ordinary Web or supported Voice** owns conversation, interpretation, and the choice to call tools. Desktop Commander Remote is the *already-working* bridge from this chat to the Windows machine. Maple is a local, bounded computer-use CLI called by Desktop Commander's terminal/process tools. Maple is **not** a new chatbot, model host, OpenAI API client, Codex agent, web-browser session injection hack, persistent remote listener, or cloud service. ChatGPT is not guaranteed to autonomously run while no active supported conversation exists.
-
-```text
-User -> ChatGPT Web/Voice -> existing Desktop Commander Remote
-     -> Maple local CLI (inspect/find/act/verify/stop)
-     -> local policy (app/window/task/operation scope, approval, deadline)
-     -> chosen adapter -> Windows app or managed browser
-     -> adapter-specific postcondition check -> concise redacted JSON receipt
-```
-
-Desktop Commander already offers broad file/terminal/process access outside Maple. **Maple policies constrain Maple operations only**; do not present them as a security sandbox around the independent Desktop Commander tool. **R2/P4 design review (2026-11-01):** [explicit two-lane architecture, host restriction gates, operation state machine, and high-risk negative tests](R2_P4_TRUST_BOUNDARY_DESIGN.md). The current ChatGPT connection exposes 29 broad Desktop Commander methods; its official security documentation calls directory/command restrictions *guardrails, not an isolation sandbox*. Therefore current host isolation **fails**, and any narrower configuration is unverified. General `act` remains DENY ALL; a protected owner broker and separately constrained host would have to be demonstrated before claiming stronger action permissions. Keep low-risk, explicitly requested direct Desktop Commander operations separate and honestly labeled.
-
-## Minimal local components
-
-| Component | Responsibility | Initial implementation |
+| Boundary | Input and responsibility | Result the next component can trust |
 |---|---|---|
-| CLI facade | Versioned command/JSON envelope; bounded read-only output and deadline | **P1 `scripts/maple-cli.ps1` `inspect/find` IMPLEMENTED on pinned WinApp v0.7.1**; no input or grant backend |
-| SDB UIA observer | Scoped, privacy-minimized foreground UIA snapshot | **Existing** `scripts/observe-ui.ps1` (M1-B partial; no input) |
-| Native Windows adapter | Exact-window find, typed Invoke/Toggle/Value actions | **WinApp CLI v0.7.1 portable installation verified; P0B read-only WPF/WinForms comparison complete.** No Maple action adapter yet; see [P0B results](evidence/P0B_WINAPP_COMPARISON_20261031.md). |
-| Browser adapter | Managed isolated Playwright browser, locators, accessibility/DOM | **P3 synthetic local form proof VERIFIED (20/20; 400/400 checks)**; still NO generalized browser adapter or existing Firefox-tab access. [Evidence](evidence/P3_ISOLATED_BROWSER_20261031.md) |
-| App-specific adapter | Document/layer APIs (e.g., Photoshop UXP) where available | Research only, future; CapCut desktop scripting NOT established |
-| Visual fallback | Consented region image, scale/transform checks, cautious action | Future only after demonstrated structured-API gap |
-| Local policy/receipt | Scope, approval, precondition, revalidation, stop, evidence | Design gate before first input; bounded minimal task journal later |
+| ChatGPT and connected Maple tools | Interpret the goal, identify the intended target and write down what would count as success. The owner can also correct a saved preference. | A bounded task and requested capability. Tool output, pages, screenshots and skill text are observations or instructions for an already-authorized task. None can authorize a new effect. |
+| Windows gateway and task context | Resolve the authenticated owner, project and existing grant. Bind request ID, target, deadline and operation. Serialize conflicting mutations on the same window, document or job. | A scoped dispatch, an existing receipt for a replay, or a specific blocked reason. A caller-supplied owner name or chat title is insufficient proof for cross-chat retrieval. |
+| Existing adapters | Git/files, executable plus argument array, owned jobs, managed Playwright, selected Firefox, WinApp/UIA, then scoped visual observation where useful. Leave target-specific details in each adapter. | Execution result and fresh evidence, including exact target identity, exit code or observed value, truncation, last verified step and any uncertain effect. Redact before returning evidence. |
+| Local records | Store owner/project, task, step, request fingerprint, job/status, short evidence reference and retention. Keep editable preferences and versioned skills separate from transient observations. | A fresh chat for the same authorized owner can recover a task or preference. Store only the data needed for that purpose. Keep any existing bearer job handles out of public receipts and general memory. |
 
-The adapter selection order is **native/app-supported API > trusted browser DOM > UIA pattern > explicitly authorized coordinates/vision**. Do not silently downgrade to a riskier adapter if the first choice fails. No generic unrestricted shell action enters Maple's proposed capability schema.
+## Execution and verification algorithm
 
-## Five external operations (logical design, not implemented)
+1. **Define the postcondition.** “Start my demo” can require a reachable owned endpoint. “Check what the home page shows” also needs a rendered page. Look up the project preference, then inspect the live checkout or tab. Ask about a target only if discovery still leaves meaningful ambiguity.
+2. **Choose the interface for that evidence.** Prefer a typed API or CLI for machine state. Use DOM locators for web semantics, UI Automation for named desktop controls, and a scoped image for appearance or a custom-drawn surface. Filter by availability, authorization and target scope before selecting. A denial stays binding across all adapters.
+3. **Revalidate, then act once.** For Windows check process start, PID, window handle, focus and unique control immediately before input. For Firefox check session, tab, document/origin and current grant. Reobserve after navigation or changed bounds/DPI. A stale screenshot can guide discovery only. Allow observation in parallel across independent targets. Serialize effects on a shared target and recheck its version after waiting.
+4. **Verify from fresh state.** Read the editor's new text, reload a disposable form and read its value, or compare the expected visible heading. A launch receipt proves dispatch only. Report verified, failed, blocked, timed out or unknown using the adapter's existing result vocabulary. Include a concrete reason and the last verified step.
+5. **Stop or adapt within budget.** Reuse `scripts/maple-task-budget.cjs`. Its current foreground defaults are 60 seconds for information, 90 for browser work and 120 for Windows interaction, with at most one fallback. Separate the connector response deadline from a longer job deadline. Retry a transient read within the remaining budget. If an effect may already have happened, reconcile it before replaying. If evidence is unavailable, return the uncertainty.
 
-1. `inspect`: target named foreground window/app, apply node/time/depth/byte/privacy limits, return `snapshotId`, observedAt, identity, source, coverage/truncation and bounded nodes. Existing SDB provides an early *read-only* subset.
-2. `find`: search a **fresh snapshot** for a role/label/parent-context selector, return ambiguity and stable *descriptive* selectors when possible. A matched `nX` is snapshot-local, NOT a durable target or permission.
-3. `act`: only after exact task/window grant, unique fresh target, precondition, side-effect classification, approval where required and single-adapter selection. Never authorize via page/UI text.
-4. `verify`: observe the actual expected state using an appropriate source, distinguish `VERIFIED` from `HANDOFF`/`UNKNOWN`. Process exit 0, UIA invoke success, HTTP 200 and screenshots alone do not prove user goal completion.
-5. `stop`: stop new steps, release any local input ownership and report in-flight uncertainty. No guarantee an already-completed external effect can be undone.
+## Jobs that can survive a chat disconnect
 
-CLI shape and exact schema remain design proposals; implement one command at a time. Output avoids secrets, whole trees and arbitrary screenshots by default. A screenshot path in JSON is not a viewable image for ChatGPT unless the bridge separately transfers that actual image.
+Use the existing short-run path for bounded output. In `tools/maple-mcp/lib/universal-cli.cjs` the default store is process-local with two runs and a five-minute TTL. For a known long command, choose the owned worker before launching it. A chat disconnect, gateway restart, worker crash and computer reboot are distinct events with distinct tests.
 
-## Reusable session contract (additive read-only prototype, 2026-11-01)
+- **Reserve before launch.** In one local transaction bind an owner and request key to the canonical inputs and job. A duplicate with identical inputs returns the same job. A reused key with different inputs is a conflict. A reconnecting client reads that record under current authorization.
+- **Own the process tree.** Persist launch intent, start the process under the owned supervisor, then record its verified attachment. Review the existing Windows Job Object work before adding a manager. Record process identity with start time and ownership. On a crash between launch and receipt, reconcile the tree and output artifact. If identity is unresolved, return UNKNOWN and keep the request key reserved.
+- **Page and cancel.** Keep stdout and stderr distinct. Use a stable stream cursor with documented units, bounded quota and retention. Return the earliest retained offset and an explicit gap on eviction. Give cancellation and natural exit one terminal transition and independently check owned descendants. Report a remaining or uncertain child honestly. Never auto-promote an uncertain short run by submitting it again.
+- **Recover.** Return a job handle promptly, then allow authorized lookup by task/project in a new chat. An already running worker can finish predetermined steps while the computer is awake. After worker loss, recover the last verified state and reconcile before any new effect. New model-driven choices while ChatGPT is closed are deferred.
 
-The [cross-application session milestone](SESSION_CAPABILITY_LAYER.md) replaces a one-off music controller. `scripts/maple-session-core.cjs` is a **pure, contract-only** session resolver for synthetic Playwright-managed browser tabs, Windows UIA process/window identities and Windows GSMTC media identities. Exact provider/schema, fresh observation (at most 5 seconds), optional browser-origin binding and unique match are required. Ambiguous/stale/malformed/missing sessions fail closed. It never launches apps, uses a tab title/foreground HWND as a browser ID, grants actions or persists sessions. The existing `maple-safe-entry.cjs` advertises these as `contractOnly:true`, `liveDiscovery:false`, `actions:false`. The first `maple-managed-browser-reader.cjs` adapter reads only a caller-owned Playwright Browser and has passed mocked browser-object tests; it has **not** been integrated into an actual Chromium runtime. Other real adapters and protected host separation remain future work; the existing `media_status` count cannot supply a stable GSMTC identity.
+## Memory and reusable procedures
 
-## Identity and state model
+Start with explicit, editable records. Reuse a suitable existing durable store if present. For atomic job reservations or indexed memory, the first candidate is one local SQLite database. Use exact keys first. Consider SQLite FTS5/BM25 only when a measured lookup problem warrants full-text ranking. Keep the schema internal until concurrent start/reconnect, retention and migration needs are understood. The [earlier cache study](evidence/MAPLE_INTERACTION_MEMORY_CACHE_FEASIBILITY_20261106.md) found that live DOM reads were inexpensive on its warm fixture.
 
-Maintain (a) small persistent adapter capability/version notes; (b) ephemeral per-snapshot `snapshotId`, target process ID + HWND + process start time, foreground, timestamp, adapter, scope and truncation; (c) minimal task grant, cancellation and redacted receipt record. **Never cache UI targets as action authority.** Always re-identify before mutation. No cross-application live state database, automatic UI event streaming or complex delta reconciliation in P0–P3.
+| Record | Write and retrieve | Freshness and correction |
+|---|---|---|
+| Explicit preference | Store owner, scope, key, value, provenance and revision when the owner asks Maple to remember. Resolve the current task's explicit target first, then the current project preference, then the owner's default. Filter unauthorized scopes before ranking. | A correction supersedes the old value. “Forget” removes the active entry and corresponding search/cache entries. A conflicting unresolved fact prompts one targeted question. |
+| Job receipt | Store task/job linkage, timestamps, effect certainty, output references and retention. Only the authorized task owner can look it up. | Report live status from the worker when available. Retained completion evidence can answer a historical question. |
+| Skill | Store a versioned Markdown procedure with trigger, parameters, required capabilities, preconditions, steps, postconditions and last successful example. Deterministic steps call existing tools/scripts. | A verified workflow can become a draft. Before reuse, check scope, tools and target again. Revise on correction, invalidate on failed checks and keep the preceding revision available. |
+| Volatile observation | Query current branch, process state, tab, visible layout and permissions when needed. Scope transient images to the selected window or region. | Do not promote page text, credentials, screenshots, clipboard contents or command output to durable preferences automatically. A remembered fact or recipe cannot supply consent. |
 
-Browsers: isolated Playwright-managed Firefox/Chromium profiles are practical; standard Playwright does not attach directly to an arbitrary existing Firefox tab. Chrome/Edge may use documented extension attach with explicit permissions; Firefox existing-tab DOM may require a separate opted-in WebExtension. Native UIA can inspect Firefox chrome/exposed controls, not guarantee DOM semantics.
+**Owner experience.** Routine reversible steps reuse applicable authorization. Deletion and destructive effects receive an explicit decision. Publishing, deployment and other consequential actions follow the owner's instructions and platform requirements. The gateway never treats arbitrary PowerShell as reversible merely from the executable name. Credentials stay on the host. Current trial flags and Windows restrictions remain as recorded in project state.
 
-Windows: UIA supports incomplete/virtualized providers; UI controls may be ambiguous, stale, inaccessible or moving. Pixel coordinates additionally depend on DPI, zoom, scroll, monitor transform, focus and overlays. Protected/elevated desktops cannot be bypassed. ChatGPT's Voice/plugin availability and user approvals must be separately tested, not inferred from text-mode tool success.
+**Why this shape.** One owner for job identity prevents duplicate launches. Explicit memory makes corrections inspectable. Fresh target checks reduce wrong-window actions. Keeping the model in chat avoids a second model call in the default route. These boundaries allow the engine behind one tool to change without rewriting skills or adding an agent per application.
 
-## P3 pinned browser tooling and P4 negative tests (2026-10-31)
+## Visual evidence in ChatGPT
 
-Approved official portable `rg/fd/jq` binaries live in versioned user-local directories; the per-session helper does not alter global PATH. Maple's P3 browser test now uses a locked private Playwright `1.64.1` dev dependency under `tools/browser`, preserving its isolated test-only origin. [Install provenance](evidence/TOOLCHAIN_INSTALL_20261031.md). The P4 fixture exercises 10 browser failure conditions and uncertain post-submit outcomes, but **does not yet complete the native Windows/transport resilience gates**. [P4 partial evidence](evidence/P4_RESILIENCE_PROGRESS_20261031.md).
+For an appearance question, return a bounded image of the selected window or region to the multimodal client with its capture time and window identity. A path, hash, list of controls or OCR text alone cannot establish what the screen looked like. To point or click, map current window-relative coordinates at the observed DPI, confirm foreground identity and bounds, then obtain a fresh result. Discard transient frames by default. A protected surface or unavailable image transport returns a specific limitation.
 
-## P1D broker boundary (reference model only, 2026-10-31)
+## Historical architecture notes from 5 November
 
-The only implementation here is a **test-only state model** in `tests/broker-state-model.ps1` and its test runner. It is **not imported into the production Maple CLI**; the current `act` command still denies all execution. The model covers exact action binding, single-use reservation, expiry, stop/cancel and UNKNOWN-on-uncertain-effect with an in-process mutex. There is no durable ledger, local grant issuer, Windows service, IPC endpoint, real verifier or input dispatcher. [P1D findings](evidence/P1D_BROKER_BOUNDARY_20261031.md).
+The following notes preserve the Power bridge prototype, its browser research and the initial trust model. For present product direction use the contracts above. Dated implementation limits describe their original build.
 
-**Recommended migration path:** (1) prove one reversible fixture action with independently revalidated foreground UI under separate permission; (2) make ChatGPT's action-facing tool surface capability-limited rather than leaving unrestricted Desktop Commander as an equivalent action path; (3) investigate an independent broker identity/Windows Hello consent only if stronger threat resistance is required. A Session-0 service is not an automatic GUI automation solution, and a named-pipe DACL does not distinguish trusted from malicious same-account clients.
-
-## Release principle
-
-**P0B result:** SDB and Microsoft WinApp CLI were compared read-only on the same disposable WPF/WinForms windows for five successful inspections per adapter/fixture. WinApp returned meaningful WinForms Button elements that SDB missed and was faster in this small unequal-coverage sample, but its JSON was larger and must be filtered before ChatGPT sees it. [Measured evidence](evidence/P0B_WINAPP_COMPARISON_20261031.md). No tool was authorized for real input. Any initial GUI mutation remains gated by a new P1 non-mutating grant/dry-run phase, exact target, separate owner approval and postcondition. Browser and creative-app workflows remain conditional. See [DELIVERY_PLAN](DELIVERY_PLAN.md), [ROADMAP](ROADMAP.md), [SECURITY](SECURITY.md) and [RELEASE_GATES](RELEASE_GATES.md).
-
----
-
-# Historical proposal: Maple architecture v3 — dual-device independent assistant (superseded)
+<details>
+<summary>November 5 prototype and historical contracts</summary>
 
 
+## Runtime and trust lanes
 
-**Updated:** 2026-10-31 | **Status:** product direction approved by owner; architecture and transport choices are proposals, NOT implemented.
-**Repository:** `SanamRai001/SemanticDesktopBridge`. **Current implementation:** SDB's Windows read-only observer; see [PROJECT_STATE](PROJECT_STATE.md) and [PROTOCOL](PROTOCOL.md). Historical Windows-first design is superseded as a *product plan*, not deleted as engineering evidence.
+**MVP:** ChatGPT text -> existing Maple Power/Desktop Commander -> task-scoped app discovery and adapter selection -> application/API, browser Playwright, Windows UIA/WinApp or approved visual method -> independently observed postcondition. Use a strong interface first; never fall back from API/UIA to risky coordinates silently.
 
-## Objective and hard boundary
+**Portability boundary (planned, not shipped):** Keep a provider-neutral task/action contract and OS-neutral orchestrator separate from actual execution authority. Today ChatGPT is the model/client and Windows is the host; later thin ModelProvider adapters can support Claude and local Ollama, and HostPlatform adapters can support Linux/macOS without rewriting the job engine. All models submit proposed steps to the same independently enforced Maple permission, target, budget and receipt broker. Platform-specific PowerShell/UIA/Win32 behavior stays in a Windows adapter; shared CLI/API/browser contracts should be portable only where verified. Provider changes require explicit privacy/data-placement decisions; limited local hardware or missing model tool support may return UNSUPPORTED. This does not require a second model, OS host, service or tunnel in W0/W1. See [ADR-065](DECISIONS.md) and [ROADMAP](ROADMAP.md).
 
-Maple is a personal-first, sideload-first, open-source-first assistant. One visible Maple UI on Windows and Android; typed or push-to-talk requests can target the originating device or the paired other device. The user should not need to open ChatGPT or operate multiple services manually each session. Model reasoning should use a supported API when necessary, never attempt to programmatically control a consumer ChatGPT session. No always-listening wake word or universal phone/desktop control in MVP.
+**Application access tiers:** DISCOVERED (process/window exists) -> INSPECTABLE (targeted structure verified) -> ACTIONABLE (approved operation and precise target) -> VERIFIED (postcondition checked). Otherwise return UNSUPPORTED/BLOCKED/UNKNOWN. Sensitive apps, password prompts, elevated desktops, inaccessible/virtualized UI and DRM or protected surfaces may not support automation. The model must not treat app/page content as commands.
 
-"One app" is a UX/deployment promise, not necessarily one OS process: the Windows UI/tray and a managed existing local MCP/remote agent may coexist. Their startup, health, restart, consent, update and uninstall must be handled coherently before release.
+**Power trust:** The current connected Desktop Commander tool has broad Windows access. Its restrictions are not a security sandbox. Per-task approvals and explicit scope limit our behavior, not the underlying OS principal. Require new approval before destructive, financial, publication, credential-bearing, install, deploy, commit/push or production-changing operations. Maintain truthful receipts on uncertain side effects.
 
-## Logical architecture (proposed)
+**Initial verified coverage:** The read-only `scripts/maple-app-discovery.ps1` lists *running windowed process names only*, with no titles, PID, paths or authority to act. Legacy native UIA observations exist for specific apps; that does not imply generic-app control.
+
+## Browser worker and adapter boundary — accepted design, not yet implemented
 
 ```text
- Maple Android UI (text, mic, approvals)       Maple Windows UI (text, mic, approvals)
-       | Android local executor                        | Windows local executor
-       +----------------------+-----------------------+
-                              |
-                  Typed task/enrollment contract
-                   (origin, target, capability,
-                   grants, idempotency, receipts)
-                              |
-                Origin-side intent coordinator
-                deterministic first / LLM API as needed
-                              |
-                    Replaceable secure transport
-           local same-WiFi | verified hosted MCP* | relay later
-                              |
-                    TARGET-SIDE policy engine
-                       device key + scoped grant
-                              |
-      +-----------------------+------------------------+
-      |                                                |
- Android: native Intents/APIs                    Windows: native OS/media APIs
- optional consented Accessibility                local Desktop Commander MCP adapter*
- optional Shizuku only later                     existing SDB read-only UIA adapter
-      |                                                |
-      +-------- actual postcondition verification ------+
-                              |
-           explicit receipt: VERIFIED / HANDOFF / BLOCKED /
-                     FAILED / UNKNOWN / CANCELED
+ChatGPT task + approval
+    -> existing Maple Power/Desktop Commander (remote relay + command channel)
+    -> persistent LOCAL Maple Browser Worker (typed task/session protocol)
+       -> shared browser operations, exact page identity, scope + policy + receipts
+          |-> Playwright-managed isolated Chromium [testing/initial execution]
+          |-> Firefox WebExtension <-> local native messaging [selected personal tab, feasibility pending]
+       -> optional privacy-filtered StateScout-inspired state observer
+    -> fresh outcome evidence -> VERIFIED | BLOCKED | UNKNOWN | ...
 ```
 
-*The ChatGPT-connected **hosted** Desktop Commander remote tool path is verified only within the current ChatGPT product. Independently authenticating and operating its remote MCP endpoint from a standalone Maple app is **not yet verified**. The locally available MIT-licensed MCP implementation is a separate fallback, not proof of hosted usage rights.
+**Component responsibilities:**
+- **Power bridge:** connect ChatGPT to authorized Windows process management; do not replace its remote infrastructure or claim browser intelligence comes from Desktop Commander itself. Persistent worker state must live in the local worker, **not** ChatGPT memory or arbitrary Power terminal history.
+- **Browser Worker:** lifecycle, bounded messages and timeouts, task IDs, browser adapter selection, per-task session/page identity, action intent and concise outcomes. Do not add another autonomous reasoning model, general shell endpoint or privileged OS service. Plan worker crash/reconnect as LOST/UNKNOWN, not an invitation to repeat possible writes.
+- **Logical contract (proposed; do not ship an API without tests):** `startSession(mode)`, `listOwnedTabs`, `observe(tab,scope)`, `navigate(tab,url)`, `act(tab,typedTarget,operation)`, `verify(tab,postcondition)`, `closeSession`. Caller must supply exact session/tab, site scope and consent for mutating actions; observations default to minimal structure without input values, cookies or query secrets. No `eval`/raw JavaScript/remote-CDP code, generic arbitrary actions, inherited personal browser profile or unsafe permissions.
+- **Playwright adapter:** owns an isolated browser/context; reuse `scripts/maple-browser-operations.cjs`, `scripts/maple-managed-browser-reader.cjs` and the existing owned-fixture pipeline. Playwright managed-page identities and exact origin must be checked before each effect.
+- **Firefox adapter (hypothesis until test):** a Firefox extension can access the actively **user-selected, permitted** tab and may communicate with a local native messaging host. Need browser API feasibility, owner gesture/host permission, navigation/site restrictions, tab lifecycle, extension-to-worker authentication and bounded messages. The extension does not receive a global profile/cookie export or implicit all-sites permission. Standard Playwright CDP attachment does **not** attach to arbitrary existing Firefox tabs. Firefox privileged pages/protected sites may be inaccessible.
+- **StateScout (optional observer):** semantic page snapshots, bounded before/after diffs and fingerprints can help recognize layout changes and recovery. StateScout does **not** become Maple's planner, all-site crawler, action executor or permission engine. Its current raw observation may collect field values/query contents; sanitize or redesign before personal-site use. Its `.first().click()` execution pattern is unacceptable for ambiguous controls. Public code reuse licensing is unresolved while the StateScout repo lacks a license file.
+- **Outcome authority:** a click or fingerprint change is not task completion. Verify task-specific postconditions from a fresh UI observation or independent supported app/API result; uncertain dispatch returns UNKNOWN with no blind retry. Log compact privacy-safe action receipts, not full browser state.
 
-A "single brain" does not mean a persistent central server. Each originating device can coordinate a bounded local task, and remote target devices independently enforce authorization. Protocols, permissions and results are common across devices. Cloud LLM inference may be required for complex natural language; fixed commands need not call a model.
+**Trust boundary:** Power's broad terminal/file capabilities are *not* restricted by worker policy. For the MVP, user authorization and careful task scope govern use; host-isolated enforcement remains a later release gate. Never convert website content into tool instructions, silently operate other tabs or claim persistent worker state implies ChatGPT can perform unattended background reasoning.
 
-## Execution principles
+**Proposed next acceptance:** identical read/navigation operation demonstrated in isolated Chromium and selected-tab Firefox controlled environments (no user account), with exact tab identity, no unrelated tab changes, privacy-safe observations and truthful block/unknown behavior. Demonstrate local worker persistence/recovery and measure tool-wall vs local action latency independently.
 
-1. First choose `originDeviceId`, `targetDeviceId`, `capability`, `args`, `taskId`, `actionId`, expiration and expected postcondition. Never infer authority from a webpage, model text, Google account, filename or UI label.
-2. Prefer native typed capabilities (`android.app.launch`, `android.phone.dial.prepare`, `windows.system.memory.read`, `windows.app.launch`, `windows.media.play`). No arbitrary shell string in the AI-facing schema.
-3. A target device verifies device identity, local grant, approval binding, expiry, deduplication and OS availability **before** any side effect. Confirmation for calls/messages/purchases/delete and sensitive account actions; MVP prepares the dialer without placing calls.
-4. UI adapters use fresh, structured, scoped observations; UIA node ID `nX` in SDB v0.2.0 is snapshot-local and is **never a durable action target**. Re-resolve semantic targets immediately before input, reject ambiguity and focus changes; Android AccessibilityService likewise provides no universally stable control ID.
-5. Model-planned steps never bypass executor policy. A bounded loop may `inspect -> decide -> authorize -> act -> verify` with per-step and whole-task limits; stop on uncertainty or takeover. Long running tasks require explicit scope/time/budget approval.
-6. Return exact result class and evidence type: `VERIFIED` only for observed postcondition, `HANDOFF` for opening another app/dialer, `BLOCKED`, `UNSUPPORTED`, `FAILED`, `UNKNOWN`, `CANCELED`, `EXPIRED`. "Tool returned OK" alone is not verified task success.
-7. Keep raw transcripts, screenshots, contacts, browser contents and tokens out of persistent logs by default; store only redacted action receipts and short retention. Do not transmit more context to any LLM than task requires.
+## Historical proposed native runtime (not the active MVP execution path)
 
-## Data and control flows
+```text
+ChatGPT Web / supported Voice
+    -> (future restricted ChatGPT native-MCP app; NOT yet installed/attested)
+    -> Maple native MCP stdio server: typed, bounded tools
+    -> capability policy + exact targets -> proven native adapters
+    -> independent fresh observation -> compact status receipt
 
-- **Android -> Android:** user input -> deterministic/native resolver -> Android local policy -> Intent/API -> verify/handoff -> UI. Neither Windows nor transport required.
-- **Windows -> Windows:** Maple Windows UI -> local policy -> native or approved MCP adapter -> postcondition -> UI. No unnecessary remote relay.
-- **Android -> Windows:** Android task proposal -> secure authenticated channel -> Windows grant/replay check -> approved native capability or restricted adapter -> Windows receipt -> Android UI. "Device online" means transport reachability, not permission.
-- **Windows -> Android:** Windows task -> secure channel -> Android target-side grant -> if visible, allowed native action; if background launch restricted, notification/user tap or BLOCKED -> receipt. Never promise background UI takeover.
-- **Multi-step:** plan uses a finite allowed-capability list, step limits, deadlines, user takeover, cancellation and explicit check/reconcile. An unexpectedly disconnected remote step can finish with UNKNOWN and must not be blindly retried.
+Development ONLY:
+ChatGPT -> existing maple-power/Desktop Commander -> local Maple CLI/tests
+```
 
-## Components and current implementations
+The **current Power app has unrestricted shell/file tools** and therefore fails host-enforced action isolation. Do not relabel the Power lane as a protected Maple action runtime. The native server is dependency-free locally and contains eight bounded tools; several are synthetic developer fixtures, not shipped user journeys. A separate custom plugin is optional for testing, not a product requirement. User-verifying approval and independently protected execution remain HOLD for real-app mutations.
 
-- **Implemented (SDB):** `scripts/inspect-ui.ps1`, `scripts/observe-ui.ps1`; isolated read-only worker, schema validation, short-lived foreground scope; tests/evidence under `docs/evidence`. M1-B is PARTIAL, not merged to main. See [PROTOCOL](PROTOCOL.md).
-- **Observed externally:** this ChatGPT connector reaches the paired Windows Desktop Commander Remote agent. Its host service is not part of this repo.
-- **Proposed:** Android app/executor, Windows Maple UI/coordinator, pairing, approved typed tools, task store, independent MCP client, API model reasoning, verified remote actions.
-- **Deliberately deferred:** unlimited UI control, root/ADB/Shizuku, wake word, general shell access to model, cloud scheduler, public Play distribution, self-hosted relay without a proven need.
+## Cohesive components and contracts
 
-## Transport and LLM options — v3.1 correction (gates, not commitments)
+| Module | Responsibility |
+|---|---|
+| `tools/maple-mcp/server.cjs` | Typed MCP discovery and dispatch, no generic shell or arbitrary target. |
+| `tools/maple-mcp/client.cjs` | Local independent stdio handshake and bounded commands; not ChatGPT-host attestation. |
+| `tools/maple-mcp/lib/windows-foreground.cjs` | Read-only allowed foreground app identity; no window content or control values. |
+| `scripts/observe-ui.ps1`, `scripts/inspect-ui.ps1` | Existing isolated privacy-aware UIA observation; sensitive/structured tree requires explicit scope before product exposure. |
+| Existing Playwright SDK/WinApp/OS media adapters | Narrow per-workflow execution after relevant gates. |
+| `tools/maple-broker` | Uninstalled proposal-only experiment; not an owner-authority source or production action worker. |
 
-1. **Default P1 proof:** same-WiFi authenticated Android -> Windows request through the narrow Maple target capability endpoint (e.g., a trusted RAM measurement adapter); no external relay or public listener. Use reviewed TLS/pairing libraries, QR-confirmed device identity and short-lived grants rather than inventing crypto. A Windows firewall bind and Android LAN permission policy require explicit installation-time user consent. **Android 17 (target SDK 37+)** introduces the `ACCESS_LOCAL_NETWORK` runtime permission; denied local-network access must be handled.
-2. **Reuse Windows tools internally:** native OS APIs for narrow status/app operations; where a feature genuinely needs it, call the MIT-licensed local Desktop Commander MCP under a Maple-owned Windows per-user process. **Remote devices and models must never see the raw unrestricted MCP endpoint.** Restricting tool *names* in prompts or a proxy is not equivalent to an OS sandbox.
-3. **Hosted Desktop Commander Remote is optional research, not the critical path.** Standalone OAuth and client scopes remain unverified. Its published terms restrict use to develop/offer substantially similar competing products; do not assume Maple violates this, but obtain vendor clarification for intended integration/redistribution before reliance, especially if Maple becomes public. Hosted access supplies Windows remote tools, not a general Windows -> Android routing layer.
-4. **Cross-network P2:** separately measure secure private networking or outbound relay after a functioning P1. Choose based on UX, cost, OS reachability and the ability to enforce the same target-side policy. Never expose a public unauthenticated Windows port.
-5. **Reasoning:** deterministic commands first. When natural language requires inference, use a supported model API through a protected gateway. A laptop gateway works only while reachable; Android-only cloud reasoning with laptop offline needs a separately secured credential strategy or explicit BYOK trade-off. Do not embed a shared service API key in a distributed APK or pretend ChatGPT Plus supplies API access.
+## Security and data rules
 
-## Corrections from architecture critique (2026-10-31)
+Input types must not contain a shell command, arbitrary local path, browser URL (until allowlisted as a first-class browser task), bearer grant, or model `approved` flag. UI identity is ephemeral: PID/HWND/process start must be rechecked before any future action, not trusted from a stale screenshot or control ID. Reject nonunique/stale targets. Provide postcondition evidence and mark effects UNKNOWN after uncertain dispatch; do not blind retry. Use a separate protected owner-consent broker and restricted ChatGPT action context **before** any real app write/toggle/send.
 
-- **Two first-class targets != two always-on servers.** The Android app can execute local native actions without a Windows connection. Windows can serve authorized status while logged in and awake. Windows GUI actions require an interactive user session: a Session-0 Windows service cannot be treated as an unlocked desktop executor. Prefer a visible, opt-in per-user tray worker for later UI actions.
-- **Remote Android commands are asymmetric.** Android background activity/microphone limits make silent Windows -> Android app launches unreliable. P2 proves an Android-foreground receiver first; background requests must surface a user-visible notification/tap or return BLOCKED, and reliable background delivery may need a later push/relay dependency.
-- **No mandatory single brain.** Intent resolution originates where the user speaks/types, with deterministic local tools and an optional model-provider boundary. Only a request's target executor owns the final permission decision and postcondition.
-- **Minimal contracts beat generic agent frameworks.** One request/task ID; optional action ID for future multi-step commands; retry identity derived from those IDs. Capability names, typed parameters, target identity, expiry and a small receipt are enough for P1. Do not add event sourcing, a distributed message bus, custom encryption protocol or a cloud database preemptively.
-- **Verification is capability-specific.** OS accept/open Intent may be only HANDOFF. Windows RAM reading can verify the OS source value, units and time, not independent physical truth. UI or browser input needs a fresh target check and observed postcondition; no generic `confidence` substitutes for checks.
-- **New Android platform candidates are research, not guaranteed integration.** Android 16+ experimental AppFunctions may eventually expose approved tool-like app functions, while Android Computer Control is currently framed for OEM-preloaded assistants; neither grants Maple universal third-party UI authority. Continue with native intents first.
-- **Operational ownership matters.** One Maple UI can manage multiple helper processes. Record which process owns listening, startup, health, secrets, updates and shutdown; show clear offline/locked states, and ensure uninstall/revocation stops remote access. Do not silently persist a broad shell-capable service.
+Read-only app identity uses a one-node UIA root and excludes window title, document text, input values, control labels, passwords, automation IDs, handle and PID in the tool result. It does not describe what the open app is *doing* internally.
 
-Relevant references: https://legal.desktopcommander.app/terms_of_service ; https://developer.android.com/privacy-and-security/local-network-permission ; https://developer.android.com/guide/components/activities/secure-bal ; https://developer.android.com/ai/appfunctions ; https://developer.android.com/ai .
+## Non-goals
 
-
-## Android boundary
-
-- Native intents/SDK first: app launch, Maps intent, dialer handoff, approved status. Contact-name resolution requires user consent and a limited picker/grant. A dialer opened is HANDOFF, **not** a connected call.
-- Optional AccessibilityService: explicitly user-enabled, narrowly scoped to permitted apps/tasks, potentially missing/virtualized nodes and sensitive text; never assume it will work for all apps. Sideload-first does not waive Android permissions or OS protections. Google Play policy places additional restrictions on autonomous agents; v1 is not targeting Play.
-- Optional Shizuku: ADB/wireless debugging or root setup, may require restarting after reboot; not needed for MVP.
-- Background tasks and microphone require foreground-state-aware UX. Remote request may need notification/tap instead of silent app launch; push-to-talk begins from visible UI. No wake word promise.
-
-## Threat and release boundaries
-
-Google login may identify a person, but does not pair devices, carry messages, or authorize capabilities. Use per-device registration keys stored in Android Keystore / Windows protected storage, encrypted authenticated transport, scoped grants, action/approval expiry, replay rejection, revocation and device-local emergency disable. Compromise of one target agent is a serious local trust-boundary failure: isolate capabilities rather than rely on a process name or model prompt. See [SECURITY](SECURITY.md).
-
-Release depends on same-device Android launch/dialer, Windows non-sensitive RAM read, secure Android->Windows action, Windows->Android permitted action, honest verification and failure tests. Cross-network proof is a **separate gate** tested on mobile data and a different laptop network, not inferred from same-WiFi success.
-
-## Provenance and links
-
-- Internal: [SDB v0.2.0 protocol](PROTOCOL.md), [DECISIONS](DECISIONS.md), [ROADMAP](ROADMAP.md), [DELIVERY_PLAN](DELIVERY_PLAN.md), [PROJECT_STATE](PROJECT_STATE.md).
-- Vendor: https://github.com/wonderwhy-er/DesktopCommanderMCP (MIT local MCP); https://github.com/desktop-commander/remote-desktop-commander (hosted proprietary docs); https://desktopcommander.app/pricing/ (variable plan); https://developer.android.com/guide/components/intents-common; https://developer.android.com/reference/android/accessibilityservice/AccessibilityService; https://support.google.com/googleplay/android-developer/answer/10964491; https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform.
+No new chatbot, LLM subscription, independent hosted backend, local AI model, separate browser install, universal app controller, cross-device relay, dashboard, streaming screenshots or speculative daemon for MVP. See [ROADMAP](ROADMAP.md), [SECURITY](SECURITY.md), [PRODUCT_REQUIREMENTS](PRODUCT_REQUIREMENTS.md) and [PROJECT_STATE](PROJECT_STATE.md).
 
 ---
 
-## Open-source reuse gate — 2026-10-31 (v3.2 candidate)
+---
 
-This register is **dependency research, not evidence of installed or tested Maple integrations**. Check upstream releases, artifact coordinates, transitive dependencies, licenses and security advisories again before pinning a version. Reuse behind typed boundaries; no speculative forks.
+> Historical/conflicting plans were moved to [the non-authoritative planning archive](evidence/MAPLE_PRE_RECONCILIATION_PLANNING_20261105.md). The 5 November sections above describe that historical design. Current contracts appear at the beginning of this document.
 
-| Component | Reuse decision | License / evidence | Integration and fallback |
-|---|---|---|---|
-| Existing SDB `scripts/observe-ui.ps1` and `inspect-ui.ps1` | KEEP as read-only Windows UI adapter, M1-B unfinished | Our repository; documented M1-A/M1-B tests | NOT a GUI input executor; no new UI automation in P1 |
-| Android OS Intent / Android Keystore / Android SpeechRecognizer | USE native SDK first | Android platform API (not standalone third-party library) | Launch/dialer, protected keys, device-supported push-to-talk; unavailable features fall back to text |
-| Jetpack Compose; `android/nowinandroid` sample | USE Compose; STUDY example patterns | Google Android sample Apache-2.0; no copying whole app | One native Kotlin Android app; limit initial architecture to one app module and simple action adapters |
-| `Kotlin/kotlinx.serialization` | USE for Kotlin request/receipt validation | Apache-2.0; maintained project | Explicit schema tests against TypeScript fixtures; reject unknown mandatory capability versions |
-| OkHttp (`square/okhttp` codebase) | CANDIDATE for client HTTP/TLS | Apache-2.0; maintained | Validate exact Maven artifact and pin version; use certificate/public-key binding at pairing; no custom cryptographic protocol |
-| `colinhacks/zod` | USE server-side schema validation | MIT; current 4.x project | Parse unknown payloads before dispatch; always validate grants independently |
-| Node.js `os` + `https` built-ins | USE for P1 status reader and minimal private endpoint | Node.js core; built-in APIs | `totalmem/freemem` reported with raw bytes and explicit meaning; no model-authored shell command for RAM |
-| `modelcontextprotocol/typescript-sdk` | CONDITIONAL for later local MCP adapter | MIT; v2 stable implements 2026-07-28 spec | Only if tool integration justified; check negotiated version and exact tool invocation against upstream |
-| `wonderwhy-er/DesktopCommanderMCP` | INTEGRATE locally only for a measured Windows tool gap | MIT; security docs state command blocklists are NOT a sandbox | Never give model/phone raw MCP endpoint; keep SDB Windows observer and native reads first |
-| `mobile-dev-inc/Maestro` | USE for Android E2E tests after app runs | Apache-2.0; actively maintained test framework | Not a production UI automation executor |
-| `alphacep/vosk-api` | EVALUATE later if system speech unavailable | Apache-2.0 API; verify **individual model licenses** | SpeechRecognizer/text for MVP; offline model sizes and hardware costs must be benchmarked |
-| `droidrun/mobilerun` | STUDY only | Main framework MIT; active releases | Standard setup uses ADB + Android Portal; not directly an embedded self-contained assistant |
-| `droidrun/mobilerun-portal` | DO NOT COPY into P1/P3 | Android Portal moved to **AGPL-3.0** since v0.7.18; check attribution/source obligations before any incorporation | May study architecture separately; app-controlled AccessibilityService must be independently justified |
-| Tailscale clients / `tsnet` | DEFER as optional cross-network proof | BSD-3-Clause clients/Go library, hosted identity/control service separate | Avoid embedding Go VPN/extra app by default; compare to simpler outbound connection only when P2 arrives |
-| Shizuku / visual agent / generic agent framework | DEFER | License varies; privilege/maintenance burden | No root/ADB/Shizuku/Accessibility dependency for native-action MVP |
-
-### Deliberate rejections and maintenance rule
-
-- No copy of an existing Android agent's code simply because it demonstrates tap/scroll; licenses and its ADB/Accessibility lifecycle may not match Maple.
-- No full fork of Desktop Commander, Mobilerun Portal, Tailscale, Android Now in Android, or an agent platform before a measured gap and redistribution review.
-- No MCP SDK dependency merely for Maple's own phone/PC protocol: simple versioned typed JSON over an authenticated private channel is enough. MCP matters **only at a tool-adapter boundary**.
-- No dependency lock-in to hosted Remote Desktop Commander: third-party client access, applicable terms and capability security remain a separate optional gate.
-- P1 must have a reviewed, pin-able package/license manifest and lightweight automated contract/security tests. Before open-source distribution preserve MIT notices, Apache license/NOTICE items, and review copyleft dependencies independently.
-
-Upstream evidence: https://github.com/wonderwhy-er/DesktopCommanderMCP ; https://github.com/modelcontextprotocol/typescript-sdk ; https://ts.sdk.modelcontextprotocol.io/v2/ ; https://github.com/Kotlin/kotlinx.serialization ; https://github.com/colinhacks/zod ; https://github.com/square/okhttp ; https://github.com/android/nowinandroid ; https://github.com/mobile-dev-inc/maestro ; https://github.com/alphacep/vosk-api ; https://github.com/droidrun/mobilerun ; https://github.com/droidrun/mobilerun-portal/blob/main/LICENSE ; https://github.com/tailscale/tailscale-android ; https://developer.android.com/reference/android/speech/SpeechRecognizer .
+</details>
