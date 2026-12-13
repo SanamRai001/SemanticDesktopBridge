@@ -1,0 +1,15 @@
+{
+  "name": "maple",
+  "version": "0.3.1",
+  "private": true,
+  "description": "Maple local-first AI agent",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node packages/maple-gateway/scripts/start-maple.cjs",
+    "test:gateway": "npm --prefix packages/maple-gateway run test:serial",
+    "build:ui": "npm --prefix packages/maple-control-center run build",
+    "verify": "npm run test:gateway && npm run build:ui"
+  }
+}

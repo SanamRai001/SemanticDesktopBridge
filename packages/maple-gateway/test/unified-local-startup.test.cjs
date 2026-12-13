@@ -26,6 +26,18 @@ function makeSafeDir(prefix) {
   return fs.mkdtempSync(path.join(path.resolve(__dirname, '..'), `tmp-${prefix}-`));
 }
 
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+}
+
 test('Phase U1: Hub startup, graceful IPC shutdown, native-child cleanup (no orphans), and proxy-to-Hub MCP connection', async () => {
   const dir = makeSafeDir('u1-hub-proxy');
   const storePath = path.join(dir, 'hub-clients.json');
@@ -49,6 +61,7 @@ test('Phase U1: Hub startup, graceful IPC shutdown, native-child cleanup (no orp
       repoRoot: REPO_ROOT,
       storePath,
       hubPort: 0,
+      oauthPort: 0,
       controlPort: 0,
       enableUi: false,
       enableTunnel: false,
@@ -100,7 +113,14 @@ test('Phase U1: Hub startup, graceful IPC shutdown, native-child cleanup (no orp
     assert.ok(initReply.result?.protocolVersion);
 
     const listReply = await sendRpc({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
-    assert.equal(listReply.result.tools.length, 50);
+    assert.equal(listReply.result.tools.length, 21, 'stdio-to-HTTP proxy must expose the canonical default HTTP-safe catalog plus maple_agent_task when Control API agent bridge is active');
+    const proxyToolNames = new Set(listReply.result.tools.map(tool => tool.name));
+    assert.ok(proxyToolNames.has('maple_agent_task'), 'HTTP proxy must expose maple_agent_task when Control API agent bridge is active');
+    for (const name of ['maple_repo_status', 'maple_windows_diagnostic', 'maple_media_status', 'maple_playwright_preflight']) {
+      assert.ok(proxyToolNames.has(name), `HTTP proxy missing newly supported safe tool: ${name}`);
+    }
+    assert.ok(!proxyToolNames.has('maple_host_command'));
+    assert.ok(!proxyToolNames.has('maple_foreground_app_status'));
 
     const statusReply = await sendRpc({
       jsonrpc: '2.0',
@@ -140,6 +160,79 @@ test('Phase U1: Hub startup, graceful IPC shutdown, native-child cleanup (no orp
   }
 });
 
+test('Phase U1: Remote OAuth Gateway starts during normal supervisor startup on the configured loopback port', async () => {
+  const dir = makeSafeDir('u1-oauth');
+  const storePath = path.join(dir, 'hub-clients.json');
+  const oauthPort = await freePort();
+  const publicUrl = 'https://maple-oauth-test.example.com';
+  const logs = [];
+  let supervisor;
+
+  try {
+    supervisor = createUnifiedSupervisor({
+      repoRoot: REPO_ROOT,
+      storePath,
+      hubPort: 0,
+      oauthPort,
+      oauthPublicUrl: publicUrl,
+      controlPort: 0,
+      enableUi: false,
+      enableTunnel: false,
+      openBrowser: false,
+      onLog: line => logs.push(line)
+    });
+
+    const started = await supervisor.start();
+    assert.ok(started.hubUrl.startsWith('http://127.0.0.1:'));
+    assert.ok(Number.isSafeInteger(started.childPid) && started.childPid > 0);
+    assert.equal(isPidAlive(started.childPid), true);
+
+    // The Hub emits its OAuth listener line just after the ready IPC message.
+    const marker = `remoteOAuth=http://127.0.0.1:${oauthPort}`;
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && !logs.some(line => line.includes(marker))) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.equal(
+      logs.some(line => line.includes(marker)),
+      true,
+      `Hub must log the OAuth listener on the configured port: ${logs.join('')}`
+    );
+    assert.equal(logs.some(line => line.includes(`-> ${publicUrl}`)), true);
+
+    // Discovery is served on the configured loopback port for the public host.
+    const discovery = await rawHttpRequest(oauthPort, {
+      urlPath: '/.well-known/oauth-protected-resource',
+      headers: { Host: 'maple-oauth-test.example.com' }
+    });
+    assert.equal(discovery.statusCode, 200);
+    assert.equal(JSON.parse(discovery.body).resource, `${publicUrl}/mcp`);
+
+    // Security: a foreign Host is rejected and internal paths stay private.
+    const badHost = await rawHttpRequest(oauthPort, {
+      urlPath: '/.well-known/oauth-protected-resource',
+      headers: { Host: 'attacker.example.net' }
+    });
+    assert.equal(badHost.statusCode, 421);
+    const health = await rawHttpRequest(oauthPort, {
+      urlPath: '/health',
+      headers: { Host: 'maple-oauth-test.example.com' }
+    });
+    assert.equal(health.statusCode, 404);
+
+    const stopped = await supervisor.shutdown();
+    assert.equal(stopped.hubGraceful, true);
+    assert.equal(stopped.childOrphaned, false);
+    assert.equal(isPidAlive(started.childPid), false);
+    assert.equal(fs.existsSync(started.controlBootstrapFile), false);
+  } finally {
+    if (supervisor) {
+      try { await supervisor.shutdown(); } catch {}
+    }
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
+  }
+});
+
 test('Phase U1: Launcher safety guards (old tunnel, occupied port, missing token file) and partial-startup failure cleanup', async () => {
   const dir = makeSafeDir('u1-guards');
   const storePath = path.join(dir, 'hub-clients.json');
@@ -152,6 +245,7 @@ test('Phase U1: Launcher safety guards (old tunnel, occupied port, missing token
       repoRoot: REPO_ROOT,
       storePath,
       hubPort: 0,
+      oauthPort: 0,
       controlPort: 0,
       enableUi: false,
       enableTunnel: true,
@@ -168,6 +262,7 @@ test('Phase U1: Launcher safety guards (old tunnel, occupied port, missing token
       repoRoot: REPO_ROOT,
       storePath,
       hubPort: busyPort,
+      oauthPort: 0,
       controlPort: 0,
       enableUi: false,
       enableTunnel: false,
@@ -192,6 +287,7 @@ test('Phase U1: Launcher safety guards (old tunnel, occupied port, missing token
       repoRoot: REPO_ROOT,
       storePath: storePath2,
       hubPort: 0,
+      oauthPort: 0,
       controlPort: 0,
       enableUi: false,
       enableTunnel: true,
@@ -271,6 +367,7 @@ test('Phase U1 Hardening #1: Startup cancellation before Hub, during Hub, during
       repoRoot: REPO_ROOT,
       storePath,
       hubPort: 0,
+      oauthPort: 0,
       controlPort: 0,
       enableUi: false,
       enableTunnel: false,
@@ -302,6 +399,7 @@ test('Phase U1 Hardening #1: Startup cancellation before Hub, during Hub, during
       repoRoot: REPO_ROOT,
       storePath,
       hubPort: 0,
+      oauthPort: 0,
       controlPort: 0,
       uiPort: freeUiPortB,
       enableUi: true,
@@ -344,6 +442,7 @@ test('Phase U1 Hardening #1: Startup cancellation before Hub, during Hub, during
       repoRoot: REPO_ROOT,
       storePath,
       hubPort: 0,
+      oauthPort: 0,
       controlPort: 0,
       uiPort: freeUiPort,
       enableUi: true,
@@ -384,6 +483,7 @@ test('Phase U1 Hardening #1: Startup cancellation before Hub, during Hub, during
       repoRoot: REPO_ROOT,
       storePath,
       hubPort: 0,
+      oauthPort: 0,
       controlPort: 0,
       enableUi: false,
       enableTunnel: true,
@@ -418,6 +518,10 @@ test('Phase U1 Hardening #2: Hub startup failure cleans up runtime, native child
   const occupiedControl = net.createServer();
   await new Promise(resolve => occupiedControl.listen({ host: '127.0.0.1', port: 0 }, resolve));
   const occupiedPort = occupiedControl.address().port;
+
+  const occupiedOAuth = net.createServer();
+  await new Promise(resolve => occupiedOAuth.listen({ host: '127.0.0.1', port: 0 }, resolve));
+  const occupiedOAuthPort = occupiedOAuth.address().port;
 
   const runFailingHub = (args) => new Promise((resolve, reject) => {
     const child = fork(HUB_SCRIPT, args, {
@@ -477,8 +581,32 @@ test('Phase U1 Hardening #2: Hub startup failure cleans up runtime, native child
     assert.ok(Number.isSafeInteger(resBootstrapFail.failedMsg.childPid) && resBootstrapFail.failedMsg.childPid > 0);
     assert.equal(resBootstrapFail.failedMsg.childExited, true);
     assert.equal(isPidAlive(resBootstrapFail.failedMsg.childPid), false, 'native child must NOT be orphaned after bootstrap token failure');
+
+    // C. Remote OAuth listen failure (after Hub listen and native child startup)
+    const dir3 = path.join(dir, 'oauth-fail');
+    fs.mkdirSync(dir3, { recursive: true });
+    const storePath3 = path.join(dir3, 'hub-clients.json');
+    const bootstrapPath3 = path.join(dir3, 'maple-control-bootstrap.token');
+
+    const resOauthFail = await runFailingHub([
+      '--store', storePath3,
+      '--port', '0',
+      '--enable-remote-oauth',
+      '--oauth-port', String(occupiedOAuthPort),
+      '--public-url', 'https://maple-oauth-fail.example.com',
+      '--enable-control-api',
+      '--control-port', '0'
+    ]);
+    assert.notEqual(resOauthFail.exitCode, 0, 'hub-server.cjs must exit non-zero when the OAuth port is occupied');
+    assert.equal(fs.existsSync(bootstrapPath3), false, 'no bootstrap token may be left after an OAuth listen failure');
+    assert.ok(resOauthFail.failedMsg, 'hub-server.cjs must report maple.hub.failed after OAuth listen failure');
+    assert.ok(Number.isSafeInteger(resOauthFail.failedMsg.childPid) && resOauthFail.failedMsg.childPid > 0);
+    assert.equal(resOauthFail.failedMsg.childExited, true, 'native child exit must be verified before exit');
+    assert.equal(isPidAlive(resOauthFail.failedMsg.childPid), false, 'native child must NOT be orphaned after OAuth listen failure');
+    assert.match(resOauthFail.stderr, /EADDRINUSE|startup failed/i);
   } finally {
     await new Promise(resolve => occupiedControl.close(resolve));
+    await new Promise(resolve => occupiedOAuth.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
   }
 });
@@ -492,6 +620,7 @@ test('Phase U1 Hardening #3: Truthful shutdown reports hubGraceful=false when IP
       repoRoot: REPO_ROOT,
       storePath,
       hubPort: 0,
+      oauthPort: 0,
       controlPort: 0,
       enableUi: false,
       enableTunnel: false,
@@ -534,6 +663,7 @@ test('Phase U1 Hardening #4 & Compatibility: CONTROL_PLANE_API_KEY isolation, se
       repoRoot: REPO_ROOT,
       storePath,
       hubPort: 0,
+      oauthPort: 0,
       controlPort: 0,
       enableUi: false,
       enableTunnel: false,
@@ -551,6 +681,7 @@ test('Phase U1 Hardening #4 & Compatibility: CONTROL_PLANE_API_KEY isolation, se
       repoRoot: REPO_ROOT,
       storePath,
       hubPort: 0,
+      oauthPort: 0,
       controlPort: 0,
       uiPort: 0,
       enableUi: true,
@@ -600,6 +731,7 @@ test('Phase U1 Hardening #4 & Compatibility: CONTROL_PLANE_API_KEY isolation, se
       repoRoot: REPO_ROOT,
       storePath,
       hubPort: 0,
+      oauthPort: 0,
       controlPort: 0,
       enableUi: false,
       enableTunnel: true,
@@ -648,6 +780,7 @@ test('Phase U1 Hardening #5: Fail-closed tunnel detection and owner-only token A
       repoRoot: REPO_ROOT,
       storePath,
       hubPort: 0,
+      oauthPort: 0,
       controlPort: 0,
       enableUi: false,
       enableTunnel: true,
@@ -661,6 +794,7 @@ test('Phase U1 Hardening #5: Fail-closed tunnel detection and owner-only token A
       repoRoot: REPO_ROOT,
       storePath,
       hubPort: 0,
+      oauthPort: 0,
       controlPort: 0,
       enableUi: false,
       enableTunnel: true,
@@ -1006,6 +1140,7 @@ test('Vite-proxied owner auth: CLI origin validation, default empty allowlist, s
       repoRoot: REPO_ROOT,
       storePath,
       hubPort: 0,
+      oauthPort: 0,
       controlPort: 0,
       uiPort: freeUiPort,
       enableUi: true,
@@ -1042,6 +1177,7 @@ test('Vite-proxied owner auth: CLI origin validation, default empty allowlist, s
       repoRoot: REPO_ROOT,
       storePath,
       hubPort: 0,
+      oauthPort: 0,
       controlPort: 0,
       uiPort: 5173,
       enableUi: false,
@@ -1166,6 +1302,18 @@ test('Developer Access UX: Control API Rank 2 grant creation, balanced tests.run
       authzEngine,
       auditLogger,
       listDiscoveredRepos: () => ({ status: 'OK', repos: [{ id: 'sample-repo', path: repoDir, status: 'AVAILABLE' }] }),
+      findDiscoveredRepos: query => ({
+        status: 'OK',
+        query,
+        matches: [{ id: 'sample-repo', name: 'sample-repo', path: repoDir }],
+        truncated: false,
+        cancelled: false,
+        visitedDirectories: 1,
+        elapsedMs: 1
+      }),
+      selectDiscoveredRepo: async requestedPath => requestedPath === repoDir
+        ? { status: 'OK', project: { id: 'sample-repo', name: 'sample-repo', path: repoDir, branch: 'feat/dev-access-test', head: 'a'.repeat(40), registered: true } }
+        : { status: 'BLOCKED', reason: 'not_exact_git_checkout' },
       httpDevWritesEnabled: true,
       gitRead: mockGitRead,
       driveProbe: mockDriveProbe,
@@ -1198,6 +1346,45 @@ test('Developer Access UX: Control API Rank 2 grant creation, balanced tests.run
     assert.equal(repoInfo.repo.branch, 'feat/dev-access-test');
     assert.equal(repoInfo.repo.protectedBranch, false);
     assert.deepEqual(repoInfo.repo.availableScripts, ['test']);
+
+    // Targeted search can find repositories outside the initial inventory without granting access.
+    const searchRes = await rawHttpRequest(addr.port, {
+      method: 'GET',
+      urlPath: '/api/v1/security/repos?search=sample',
+      headers: authed
+    });
+    assert.equal(searchRes.statusCode, 200);
+    const searchInfo = JSON.parse(searchRes.body);
+    assert.equal(searchInfo.matches[0].id, 'sample-repo');
+    assert.equal(searchInfo.executionAuthorized, false);
+
+    // Selecting a result requires owner CSRF and remains identity-only.
+    const noCsrfRepoSelect = await rawHttpRequest(addr.port, {
+      method: 'POST',
+      urlPath: '/api/v1/security/repos',
+      headers: { Host: `127.0.0.1:${addr.port}`, Cookie: `maple_ctl_sid=${sid}` },
+      body: { path: repoDir }
+    });
+    assert.equal(noCsrfRepoSelect.statusCode, 403);
+
+    const selectedRepoRes = await rawHttpRequest(addr.port, {
+      method: 'POST',
+      urlPath: '/api/v1/security/repos',
+      headers: authed,
+      body: { path: repoDir }
+    });
+    assert.equal(selectedRepoRes.statusCode, 200);
+    const selectedRepoInfo = JSON.parse(selectedRepoRes.body);
+    assert.equal(selectedRepoInfo.repo.id, 'sample-repo');
+    assert.equal(selectedRepoInfo.executionAuthorized, false);
+
+    const invalidRepoSelect = await rawHttpRequest(addr.port, {
+      method: 'POST',
+      urlPath: '/api/v1/security/repos',
+      headers: authed,
+      body: { path: 'C:\\\\Windows' }
+    });
+    assert.equal(invalidRepoSelect.statusCode, 400);
 
     // 2. Reject missing CSRF, Rank 3 / unsupported capabilities, unknown client, unknown repo, arbitrary path field
     const noCsrf = await rawHttpRequest(addr.port, {
@@ -1254,34 +1441,35 @@ test('Developer Access UX: Control API Rank 2 grant creation, balanced tests.run
     assert.equal(JSON.parse(onProtected.body).error, 'protected_or_detached_branch');
     currentBranch = 'feat/dev-access-test';
 
-    // 4. Create valid Rank 2 source.edit and pinned tests.run (npm_script) grants
+    // 4. Create valid Rank 2 source.edit and one automatically discovered repository-wide tests.run grant
     const editGrantRes = await rawHttpRequest(addr.port, {
       method: 'POST',
       urlPath: '/api/v1/security/grants',
       headers: authed,
-      body: { clientId: 'chatgpt-tunnel', repoId: 'sample-repo', capability: 'source.edit', ttlMs: 3600000 }
+      body: { clientId: 'chatgpt-tunnel', repoId: 'sample-repo', profile: 'development', ttlMs: 3600000 }
     });
     assert.equal(editGrantRes.statusCode, 201);
-    const editGrantId = JSON.parse(editGrantRes.body).grant.grantId;
+    const devGrantBody = JSON.parse(editGrantRes.body);
+    assert.equal(devGrantBody.grants.length, 3, 'one Development approval should create all three repository capabilities (source.edit, tests.run, git.stage) atomically');
+    const editGrantId = devGrantBody.grants.find(g => g.capability === 'source.edit')?.grantId;
+    const testGrantBody = { grant: devGrantBody.grants.find(g => g.capability === 'tests.run') };
+    assert.ok(editGrantId);
+    assert.ok(testGrantBody.grant);
 
-    const testGrantRes = await rawHttpRequest(addr.port, {
-      method: 'POST',
-      urlPath: '/api/v1/security/grants',
-      headers: authed,
-      body: {
-        clientId: 'chatgpt-tunnel',
-        repoId: 'sample-repo',
-        capability: 'tests.run',
-        ttlMs: 3600000,
-        testOp: 'npm_script',
-        script: 'test',
-        cwd: '.'
-      }
-    });
-    assert.equal(testGrantRes.statusCode, 201);
-    const testGrantBody = JSON.parse(testGrantRes.body);
     assert.equal(testGrantBody.grant.constraints.recipePinned, true);
+    assert.equal(testGrantBody.grant.constraints.recipeManifestVersion, 1);
+    assert.equal(testGrantBody.grant.constraints.recipeCount, 2, 'one approval should pin both the discovered package test script and test file');
+    assert.deepEqual(testGrantBody.grant.constraints.allowedTestOps, ['node_test', 'npm_script']);
     assert.deepEqual(testGrantBody.grant.constraints.allowedNpmScripts, ['test']);
+
+    const grantListRes = await rawHttpRequest(addr.port, {
+      method: 'GET',
+      urlPath: '/api/v1/security/grants?clientId=chatgpt-tunnel',
+      headers: authed
+    });
+    assert.equal(grantListRes.statusCode, 200);
+    const listedEditGrant = JSON.parse(grantListRes.body).grants.find(g => g.grantId === editGrantId);
+    assert.equal(listedEditGrant.status, 'ACTIVE', 'grant history should expose server-verified current status');
 
     // 5. Verify balanced autonomy mode reuses BOTH owner-created grants without modal dialog!
     const httpCtx = { transport: 'http', clientId: 'chatgpt-tunnel', clientName: 'ChatGPT Tunnel', clientGeneration: provisioned.generation, sessionId: 'sess-1', authenticated: true };
@@ -1378,6 +1566,150 @@ test('Developer Access UX: Control API Rank 2 grant creation, balanced tests.run
   } finally {
     if (runtime) await runtime.shutdown({ killChild: true });
     if (controlApi) await controlApi.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Runtime registry path alignment between supervisor and Hub
+// ---------------------------------------------------------------------------
+// The supervisor is the authority for runtime state and records the live
+// supervisor PID. The Hub previously derived its registry directory from its
+// token store, so it read a different directory and reported "supervisor: not
+// reported". These tests pin both paths: explicit forwarding, and the
+// backward-compatible standalone default.
+test('Runtime registry path: supervisor forwards its state dir so the Hub reports the supervisor', async () => {
+  const dir = makeSafeDir('u1-runtime-registry');
+  // Deliberately distinct: token store lives here, runtime state lives in stateDir.
+  const storePath = path.join(dir, 'hub-clients.json');
+  const hubStateDir = path.join(dir, 'hub-state');
+  const supervisorStateDir = path.join(dir, 'supervisor-state');
+  fs.mkdirSync(supervisorStateDir, { recursive: true });
+
+  let proc = null;
+  try {
+    // The supervisor really starts here; this asserts the arguments it builds.
+    let forwardedArgs = null;
+    const probeSupervisor = createUnifiedSupervisor({
+      repoRoot: REPO_ROOT,
+      storePath,
+      stateDir: supervisorStateDir,
+      hubPort: 0,
+      oauthPort: 0,
+      controlPort: 0,
+      enableUi: false,
+      enableTunnel: false,
+      openBrowser: false,
+      onLog: () => {},
+      spawnHubProcess: ({ hubArgs }) => {
+        forwardedArgs = hubArgs;
+        return createFakeProcess({
+          autoEmitReady: { type: 'maple.hub.ready', hubPort: 47991, controlPort: 47993, childPid: null }
+        });
+      }
+    });
+    await probeSupervisor.start();
+    assert.ok(Array.isArray(forwardedArgs), 'supervisor must build hub args');
+    const stateDirIdx = forwardedArgs.indexOf('--runtime-state-dir');
+    assert.ok(stateDirIdx >= 0, 'supervisor must forward --runtime-state-dir');
+    assert.equal(forwardedArgs[stateDirIdx + 1], supervisorStateDir);
+    await probeSupervisor.shutdown();
+
+    // A record in the *supervisor's* directory, referencing a live supervisor PID.
+    const hubStartedAtMs = Date.now();
+    const record = {
+      runId: 'a1b2c3d4e5f60718293a4b5c',
+      startedAtMs: hubStartedAtMs,
+      supervisorPid: process.pid,
+      components: [
+        { role: 'supervisor', pid: process.pid, ppid: 0, spawnedAtMs: hubStartedAtMs, port: null, version: null, entry: 'unified-local-supervisor.cjs', lifecycle: 'RUNNING' },
+        { role: 'hub', pid: 1, ppid: process.pid, spawnedAtMs: hubStartedAtMs, port: 47821, version: '0.3.1', entry: 'hub-server.cjs', lifecycle: 'RUNNING' }
+      ]
+    };
+    fs.writeFileSync(
+      path.join(supervisorStateDir, 'runtime-current.json'),
+      JSON.stringify({ ...record, schema: 'maple.runtime/1', updatedAtMs: Date.now(), generation: 1 }, null, 2) + '\n',
+      { encoding: 'utf8', mode: 0o600 }
+    );
+
+    // Hub launched with the forwarded directory reads that registry.
+    const started = await startHubFork([
+      '--store', storePath,
+      '--runtime-state-dir', supervisorStateDir,
+      '--port', '0',
+      '--enable-control-api',
+      '--control-port', '0'
+    ]);
+    proc = started.proc;
+    const ctlPort = started.ready.controlPort;
+    const bootstrapToken = fs.readFileSync(started.ready.controlBootstrapFile, 'utf8').trim();
+
+    const login = await rawHttpRequest(ctlPort, {
+      method: 'POST',
+      urlPath: '/api/v1/auth/session',
+      headers: { Host: `127.0.0.1:${ctlPort}` },
+      body: { bootstrapToken }
+    });
+    assert.equal(login.statusCode, 200);
+    const sid = extractCookie(login.headers['set-cookie'], 'maple_ctl_sid');
+    assert.ok(sid);
+
+    const statusRes = await rawHttpRequest(ctlPort, {
+      method: 'GET',
+      urlPath: '/api/v1/runtime',
+      headers: { Host: `127.0.0.1:${ctlPort}`, Cookie: `maple_ctl_sid=${sid}` }
+    });
+    assert.equal(statusRes.statusCode, 200);
+    const status = JSON.parse(statusRes.body);
+
+    // Supervisor is reported, with component records, because both sides share a directory.
+    assert.notEqual(status.registry.status, 'missing', 'Hub must read the supervisor registry');
+    assert.equal(status.registry.runId, record.runId);
+    assert.equal(status.supervisor.pid, process.pid);
+    assert.equal(status.supervisor.alive, true);
+    assert.ok(status.components.length >= 2, 'supervisor and hub component records must be present');
+    assert.ok(status.components.some(c => c.role === 'supervisor'), 'supervisor component record must exist');
+    assert.ok(status.components.some(c => c.role === 'hub'), 'hub component record must exist');
+
+    await stopHubFork(proc);
+    proc = null;
+
+    // Backward compatibility: without the argument the Hub keeps the coordination-dir default.
+    const startedDefault = await startHubFork([
+      '--store', path.join(hubStateDir, 'hub-clients.json'),
+      '--port', '0',
+      '--enable-control-api',
+      '--control-port', '0'
+    ]);
+    proc = startedDefault.proc;
+    const defaultPort = startedDefault.ready.controlPort;
+    const defaultToken = fs.readFileSync(startedDefault.ready.controlBootstrapFile, 'utf8').trim();
+
+    const defaultLogin = await rawHttpRequest(defaultPort, {
+      method: 'POST',
+      urlPath: '/api/v1/auth/session',
+      headers: { Host: `127.0.0.1:${defaultPort}` },
+      body: { bootstrapToken: defaultToken }
+    });
+    assert.equal(defaultLogin.statusCode, 200);
+    const defaultSid = extractCookie(defaultLogin.headers['set-cookie'], 'maple_ctl_sid');
+
+    const defaultStatusRes = await rawHttpRequest(defaultPort, {
+      method: 'GET',
+      urlPath: '/api/v1/runtime',
+      headers: { Host: `127.0.0.1:${defaultPort}`, Cookie: `maple_ctl_sid=${defaultSid}` }
+    });
+    assert.equal(defaultStatusRes.statusCode, 200);
+    const defaultStatus = JSON.parse(defaultStatusRes.body);
+
+    // Standalone default still works and does NOT pick up the supervisor's directory.
+    assert.equal(defaultStatus.registry.status, 'missing');
+    assert.equal(defaultStatus.supervisor.pid, null);
+    assert.equal(defaultStatus.hub.matchesRegistry, false);
+    // The coordination dir is the token store's directory, as before.
+    assert.equal(fs.existsSync(path.join(hubStateDir, 'runtime-current.json')), false);
+  } finally {
+    if (proc) await stopHubFork(proc);
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
   }
 });

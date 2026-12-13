@@ -1,0 +1,28 @@
+name: Maple Verify
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Gateway tests and Control Center build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install Control Center dependencies
+        run: npm ci --prefix packages/maple-control-center
+
+      - name: Verify Maple
+        run: npm run verify
