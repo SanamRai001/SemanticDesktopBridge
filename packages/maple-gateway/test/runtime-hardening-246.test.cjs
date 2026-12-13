@@ -17,6 +17,7 @@ const {
   createOAuthSessionManager
 } = require('../src/oauth-session-manager.cjs');
 const { createRemoteOAuthGateway } = require('../src/remote-oauth-gateway.cjs');
+const { createTestCredentialResolver } = require('./remote-oauth-credential-fixture.cjs');
 const { createOAuthStore } = require('../src/oauth-store.cjs');
 const { createHubTokenStore } = require('../src/hub-tokens.cjs');
 const { createGrantStore } = require('../src/grant-store.cjs');
@@ -425,6 +426,7 @@ test('P1: remote-oauth-gateway returns protocol 404 with reinitializeRequired fo
     const grantStore = createGrantStore({ storePath: path.join(coordDir, 'grants.json'), coordinationDir: coordDir });
     const oauthStore = createOAuthStore({ storePath: path.join(coordDir, 'oauth-store.json') });
     const client = tokenStore.provisionClient({ clientId: 'gemini-web', name: 'Gemini Web' });
+    const resolveMapleCredential = createTestCredentialResolver({ tokenStore, clientId: 'gemini-web', token: client.token });
 
     runtime = createGatewayRuntime({ onStderr: () => {}, tokenStore, grantStore, httpDevWritesEnabled: false });
     hub = createHubHttpServer({ runtime, tokenStore, host: '127.0.0.1', port: 0, maxSessions: 8 });
@@ -436,11 +438,12 @@ test('P1: remote-oauth-gateway returns protocol 404 with reinitializeRequired fo
       publicUrl,
       hubUrl: hubAddr.url,
       mapleClientId: 'gemini-web',
-      mapleInternalToken: client.token,
+      resolveMapleCredential,
       oauthStore,
       tokenStore,
       host: '127.0.0.1',
       port: 0,
+      allowLoopbackHost: true,
       maxSessions: 1,
       idleSessionTtlMs: 60_000,
       sweepIntervalMs: 5000,
@@ -458,6 +461,7 @@ test('P1: remote-oauth-gateway returns protocol 404 with reinitializeRequired fo
     }, 'gemini-web');
     const verifier = crypto.randomBytes(32).toString('base64url');
     const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+    assert.equal(oauthStore.bindClient({ oauthClientId: dcr.client_id, mapleClientId: 'gemini-web', mapleClientGeneration: 1 }).ok, true);
     const code = oauthStore.issueAuthorizationCode({
       oauthClientId: dcr.client_id,
       mapleClientId: 'gemini-web',
@@ -522,7 +526,7 @@ test('P1: remote-oauth-gateway returns protocol 404 with reinitializeRequired fo
     assert.equal(staleSse.statusCode, 404);
     assert.equal(JSON.parse(staleSse.body).reason, 'session_evicted');
 
-    // Active sid2 still works cleanly and returns full catalog matching runtime
+    // Active sid2 returns only HTTP-supported tool definitions, not the stdio catalog.
     const listRes = await httpReq(gwAddr.port, {
       method: 'POST',
       urlPath: '/mcp',
@@ -531,7 +535,14 @@ test('P1: remote-oauth-gateway returns protocol 404 with reinitializeRequired fo
     });
     assert.equal(listRes.statusCode, 200);
     const tools = JSON.parse(listRes.body).result?.tools || [];
-    assert.ok(tools.length >= 48, `expected full tool catalog, got ${tools.length}`);
+    const names = new Set(tools.map(tool => tool.name));
+    for (const supported of ['maple_status', 'maple_dev_repos', 'maple_dev_git', 'maple_dev_check', 'maple_repo_status', 'maple_windows_diagnostic', 'maple_media_status', 'maple_playwright_preflight']) {
+      assert.ok(names.has(supported), `missing HTTP-supported tool ${supported}`);
+    }
+    for (const deferred of ['maple_dev_git_commit', 'maple_terminal', 'maple_foreground_app_status']) {
+      assert.ok(!names.has(deferred), `deferred tool unexpectedly advertised: ${deferred}`);
+    }
+    assert.deepEqual(tools.find(tool => tool.name === 'maple_dev_check').inputSchema.properties.operation.enum, ['git_diff_check', 'node_syntax']);
   } finally {
     if (gateway) await gateway.close();
     if (hub) await hub.close();

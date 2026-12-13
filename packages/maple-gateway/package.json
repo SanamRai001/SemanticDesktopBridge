@@ -5,7 +5,8 @@
   "description": "Self-contained, provider-independent Windows MCP gateway for Maple",
   "main": "./src/server.cjs",
   "bin": {
-    "maple-gateway": "./src/server.cjs"
+    "maple-gateway": "./src/server.cjs",
+    "maple-auth": "./scripts/auth-cli.cjs"
   },
   "engines": {
     "node": ">=22"

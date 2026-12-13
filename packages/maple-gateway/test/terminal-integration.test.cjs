@@ -42,7 +42,7 @@ test('opt-in MAPLE_TERMINAL_ENABLED=1 exposes 51st tool maple_terminal and fails
     { jsonrpc: '2.0', id: 1, method: 'tools/list' },
     { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'maple_terminal', arguments: { action: 'status' } } },
     { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'maple_command_permissions', arguments: { action: 'status' } } },
-    { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'maple_command_permissions', arguments: { action: 'revoke_all' } } }
+    { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'maple_terminal', arguments: { action: 'open', requestKey: 'a'.repeat(32), cols: 100, rows: 30 } } }
   ], { MAPLE_TERMINAL_ENABLED: '1' });
 
   assert.equal(res.status, 0, `gateway failed: ${res.stderr}`);
@@ -55,6 +55,12 @@ test('opt-in MAPLE_TERMINAL_ENABLED=1 exposes 51st tool maple_terminal and fails
 
   const termStatus = JSON.parse(byId.get(2).result.content[0].text);
   assert.equal(termStatus.status, 'BLOCKED');
+
+  // A valid terminal open must pass canonical resource-consent admission, then
+  // fail closed at the disabled terminal boundary without a generic approval UI.
+  const termOpen = JSON.parse(byId.get(5).result.content[0].text);
+  assert.equal(termOpen.status, 'BLOCKED');
+  assert.equal(termOpen.reason, 'terminal_disabled');
 
   const permStatus = JSON.parse(byId.get(3).result.content[0].text);
   assert.ok(permStatus.terminalScope, 'expected terminalScope in maple_command_permissions status');

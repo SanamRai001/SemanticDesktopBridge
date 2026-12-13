@@ -11,6 +11,7 @@ const { createGrantStore } = require('./grant-store.cjs');
 const { createHubHttpServer } = require('./hub-http.cjs');
 const { createOAuthStore } = require('./oauth-store.cjs');
 const { createRemoteOAuthGateway } = require('./remote-oauth-gateway.cjs');
+const { createOAuthMapleCredentialResolver } = require('./oauth-maple-credentials.cjs');
 const { createControlApiServer } = require('./control-api.cjs');
 const { createProviderCredentialStore } = require('./provider-credential-store.cjs');
 const { createLiveProviderAdapterRegistry } = require('./ai-provider-adapters.cjs');
@@ -18,7 +19,8 @@ const { createProviderRouter } = require('./provider-router.cjs');
 const { createTaskStore } = require('./task-store.cjs');
 const { createTaskEngine } = require('./task-engine.cjs');
 const { createAgentLoop } = require('./agent-loop.cjs');
-const { loadToken } = require('./stdio-http-proxy.cjs');
+const { createAgentMcpBridge } = require('./agent-mcp-bridge.cjs');
+const { createRuntimeRegistry } = require('./runtime-registry.cjs');
 const {
   createHubTokenStore,
   validateTokenOutputPath,
@@ -70,6 +72,11 @@ async function main() {
   const storePath = parseArg('--store') || process.env.MAPLE_HUB_TOKEN_STORE || undefined;
   const tokenStore = createHubTokenStore(storePath ? { storePath } : {});
   const coordinationDir = path.dirname(tokenStore.storePath);
+  // The supervisor owns the authoritative runtime state directory. A standalone Hub keeps the
+  // historical coordination-directory default so existing launches are unchanged.
+  const runtimeStateDirArg = parseArg('--runtime-state-dir');
+  const runtimeStateDir = runtimeStateDirArg ? path.resolve(runtimeStateDirArg) : coordinationDir;
+  const runtimeRegistry = createRuntimeRegistry({ stateDir: runtimeStateDir });
   const grantsStorePath = parseArg('--grants-store') || process.env.MAPLE_HUB_GRANTS_STORE || path.join(coordinationDir, 'grants.json');
   const grantStore = createGrantStore({ storePath: grantsStorePath, coordinationDir });
   const auditLogger = createAuditLogger();
@@ -172,7 +179,7 @@ async function main() {
       : null;
     const oauthStorePath = parseArg('--oauth-store') || path.join(coordinationDir, 'oauth-store.json');
     if (tokRes.status === 'REVOKED' && fs.existsSync(oauthStorePath)) {
-      try { createOAuthStore({ storePath: oauthStorePath }).revokeByMapleClient(revokeId); } catch {}
+      try { createOAuthStore({ storePath: oauthStorePath }).revokeByMapleClient(revokeId, { releaseBinding: true }); } catch {}
     }
     const partialGrantFailure = tokRes.status === 'REVOKED' && grantRes?.status !== 'REVOKED';
     const overallStatus = partialGrantFailure ? 'PARTIAL_FAILURE' : tokRes.status;
@@ -283,6 +290,7 @@ async function main() {
   }
 
   let bindAgentDispatcher = null;
+  let bindAgentTaskBridge = null;
   let hub = null;
   let oauthStore = null;
   let oauthGateway = null;
@@ -302,6 +310,7 @@ async function main() {
     grantStore,
     httpDevWritesEnabled,
     onInternalDispatcher: fn => { bindAgentDispatcher = fn; },
+    onAgentTaskBridge: fn => { bindAgentTaskBridge = fn; },
     onChildExit: (code, cleanup) => {
       if (stopping) return;
       process.exit(cleanup?.cleanupVerified ? (code === null ? 1 : code) : 2);
@@ -417,17 +426,16 @@ async function main() {
         process.stderr.write('[Maple Hub] invalid --oauth-port\n');
         process.exit(2);
       }
-      const oauthClientId = parseArg('--oauth-client-id') || 'gemini-web';
-      const oauthTokenFile = parseArg('--oauth-token-file') || process.env.MAPLE_OAUTH_TOKEN_FILE || null;
+      const oauthTokenDir = parseArg('--oauth-token-dir') || process.env.MAPLE_OAUTH_TOKEN_DIR || path.join(coordinationDir, 'oauth-client-tokens');
       const oauthStorePath = parseArg('--oauth-store') || path.join(coordinationDir, 'oauth-store.json');
-      const mapleInternalToken = loadToken({ tokenFile: oauthTokenFile, envToken: process.env.MAPLE_OAUTH_INTERNAL_TOKEN || null });
-      delete process.env.MAPLE_OAUTH_INTERNAL_TOKEN;
+      const mapleCredentialResolver = createOAuthMapleCredentialResolver({ tokenStore, tokenDirectory: oauthTokenDir });
+      const resolveMapleCredential = (clientId, generation) => mapleCredentialResolver.resolve(clientId, generation);
+      resolveMapleCredential.listAvailable = mapleCredentialResolver.listAvailable;
       oauthStore = createOAuthStore({ storePath: oauthStorePath });
       oauthGateway = createRemoteOAuthGateway({
         publicUrl,
         hubUrl: addr.url,
-        mapleClientId: oauthClientId,
-        mapleInternalToken,
+        resolveMapleCredential,
         oauthStore,
         tokenStore,
         auditLogger: runtime.auditLogger,
@@ -478,6 +486,11 @@ async function main() {
           findDurableJobByRequestHash: runtime.findDurableJobByRequestHash,
           auditLogger: runtime.auditLogger
         });
+      } else {
+        process.stderr.write('[Maple Hub] WARNING: agent task dispatcher unavailable; task creation will return 503.\n');
+      }
+      if (agentLoop && typeof bindAgentTaskBridge === 'function') {
+        bindAgentTaskBridge(createAgentMcpBridge({ taskEngine, agentLoop, providerStore }));
       }
       controlApi = createControlApiServer({
         policyStore: runtime.policyStore,
@@ -490,7 +503,13 @@ async function main() {
         providerRegistry: adapterRegistry,
         taskEngine,
         agentLoop,
+        runtimeRegistry,
+        workspaceGrantDispatcher: runtime.rankDispatcher,
         listDiscoveredRepos: runtime.listDiscoveredRepos,
+        findDiscoveredRepos: runtime.findDiscoveredRepos,
+        browseDiscoveredRepoFolders: runtime.browseDiscoveredRepoFolders,
+        pickRepositoryFolder: runtime.pickRepositoryFolder,
+        selectDiscoveredRepo: runtime.selectDiscoveredRepo,
         httpDevWritesEnabled: runtime.httpDevWritesEnabled,
         staticDir: controlUiDir,
         host: '127.0.0.1',

@@ -9,12 +9,20 @@ const fs = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
 const { loadAutonomyConfig } = require('./autonomy-config.cjs');
-const { normalizeToolCall, ALLOWED_BOUNDED_NPM_SCRIPTS } = require('./authz-catalog.cjs');
+const { normalizeToolCall, getHttpToolExposure } = require('./authz-catalog.cjs');
 const { createAuthzEngine } = require('./authz-engine.cjs');
 const { createGrantStore } = require('./grant-store.cjs');
 const { createHubTokenStore } = require('./hub-tokens.cjs');
 const { createPolicyStore } = require('./policy-store.cjs');
 const { runAuthorized } = require('./rank-execution-context.cjs');
+const { createNativeFolderPicker } = require('./native-folder-picker.cjs');
+const { AsyncLocalStorage } = require('node:async_hooks');
+const { derivePrincipal, SOURCE } = require('./requester-principal.cjs');
+
+// Request-scoped verified requester principal. Set once per dispatched message by
+// handleMessage() from authenticated server-side transport state; consumed by the
+// rank dispatcher's resolveRequester(). Nothing client-supplied ever enters here.
+const requestIdentityStore = new AsyncLocalStorage();
 
 const CHILD_MAX_LINE_BYTES = 65536;
 const DEFAULT_CHILD_TIMEOUT_MS = 15000;
@@ -30,20 +38,6 @@ const HTTP_ALLOWED_JSONRPC_METHODS = Object.freeze([
   'tools/call'
 ]);
 const HTTP_ALLOWED_JSONRPC_METHOD_SET = new Set(HTTP_ALLOWED_JSONRPC_METHODS);
-const BOUNDED_NPM_SET = new Set(ALLOWED_BOUNDED_NPM_SCRIPTS);
-
-const HTTP_READONLY_DEV_TOOLS = new Set([
-  'maple_dev_git',
-  'maple_dev_search',
-  'maple_dev_read_file'
-]);
-
-const HTTP_TIER_B_DEV_TOOLS = new Set([
-  'maple_dev_replace_text',
-  'maple_dev_create_file',
-  'maple_dev_git_stage'
-]);
-
 const HTTP_REPO_EXEC_TOOLS = new Set([
   'maple_dev_git',
   'maple_dev_search',
@@ -54,51 +48,26 @@ const HTTP_REPO_EXEC_TOOLS = new Set([
   'maple_dev_check'
 ]);
 
-// Phase 1/2.3 HTTP capability tier classification.
-// Tier A: Client-isolated read-only + safe self-management (always enabled via authz-engine).
-// Tier B: Scoped dev writes & bounded tests (OFF by default; requires MAPLE_PHASE2_HTTP_DEV_WRITES==='1').
-// Deferred: Git commit/push and all shared-handle subsystems (ALWAYS blocked over HTTP in M2.3).
+// Compatibility wrapper: the canonical action catalog owns HTTP availability.
+// This function remains exported for existing callers/tests, but contains no tool allowlist.
 function classifyHttpTier(canonical, rawName, args, httpDevWritesEnabled = false) {
-  const action = args && typeof args === 'object' && !Array.isArray(args) ? args.action : undefined;
-  const op = args && typeof args === 'object' && !Array.isArray(args) ? args.operation : undefined;
-
-  if (rawName === 'maple_status') return { allowed: true, tier: 'A' };
-  if (canonical === 'maple_dev_repos') {
-    if (action === undefined || action === 'find' || action === 'lookup' || action === 'select') {
-      return { allowed: true, tier: 'A' };
-    }
-    return { allowed: false, tier: 'DEFERRED', reason: 'unclassified_operation' };
+  const classification = normalizeToolCall(rawName, args);
+  if (!classification.ok) {
+    return { allowed: false, tier: 'DEFERRED', reason: classification.reason || 'unclassified_operation' };
   }
-  if (HTTP_READONLY_DEV_TOOLS.has(canonical)) return { allowed: true, tier: 'A' };
-  if (canonical === 'maple_dev_check') {
-    if (op === 'git_diff_check' || op === 'node_syntax') return { allowed: true, tier: 'A' };
-    if (op === 'node_test' || (op === 'npm_script' && typeof args?.script === 'string' && BOUNDED_NPM_SET.has(args.script))) {
-      return httpDevWritesEnabled
-        ? { allowed: true, tier: 'B' }
-        : { allowed: false, tier: 'B', reason: 'http_privileged_action_requires_phase2_client_scoping' };
-    }
-    return { allowed: false, tier: 'DEFERRED', reason: 'http_privileged_action_requires_phase2_client_scoping' };
-  }
-  if (HTTP_TIER_B_DEV_TOOLS.has(canonical)) {
-    return httpDevWritesEnabled
-      ? { allowed: true, tier: 'B' }
-      : { allowed: false, tier: 'B', reason: 'http_privileged_action_requires_phase2_client_scoping' };
-  }
-  if (canonical === 'maple_rank_session' && (action === 'status' || action === 'revoke_all')) {
+  // Rank preflight is strictly observational: it validates repository identity and
+  // reports whether a reusable grant is ready, but never creates or renews authority.
+  if (canonical === 'maple_rank_session' && args?.action === 'preflight') {
     return { allowed: true, tier: 'A' };
   }
-  if (canonical === 'maple_rank_session' && action === 'preflight') {
-    return { allowed: false, tier: 'DEFERRED', reason: 'http_rank_preflight_not_supported' };
+  const policy = classification.transportPolicy?.http;
+  if (!policy || policy.availability === 'unavailable') {
+    return { allowed: false, tier: 'DEFERRED', outcome: 'TRANSPORT_UNAVAILABLE', reason: policy?.unavailableReason || 'http_privileged_action_requires_phase2_client_scoping' };
   }
-  if (rawName === 'maple_command_permissions' && (action === 'status' || action === 'revoke_all')) {
-    return { allowed: true, tier: 'A' };
+  if (policy.availability === 'feature_gated' && httpDevWritesEnabled !== true) {
+    return { allowed: false, tier: 'B', outcome: 'BLOCKED', reason: 'http_privileged_action_requires_phase2_client_scoping' };
   }
-  if (canonical === 'maple_host_job' && action === 'list') return { allowed: true, tier: 'A' };
-  if (canonical === 'maple_managed_process' && (action === 'list' || action === 'list_reviewed')) return { allowed: true, tier: 'A' };
-  if (canonical === 'maple_desktop' && action === 'list') return { allowed: true, tier: 'A' };
-  if (canonical === 'maple_browser' && (action === 'status' || action === 'existing_status')) return { allowed: true, tier: 'A' };
-  if (canonical === 'maple_feedback' && action === 'status') return { allowed: true, tier: 'A' };
-  return { allowed: false, tier: 'DEFERRED', reason: 'http_privileged_action_requires_phase2_client_scoping' };
+  return { allowed: true, tier: policy.availability === 'feature_gated' ? 'B' : 'A' };
 }
 
 // Preserved for backward-compatible unit tests of the Phase 1 read-only matrix.
@@ -132,7 +101,10 @@ function createGatewayRuntime({
   httpDevWritesEnabled = undefined,
   driveProbe = null,
   durableJobsRoot = null,
-  onInternalDispatcher = null
+  onInternalDispatcher = null,
+  onAgentTaskBridge = null,
+  mediaReviewRoot = process.env.MAPLE_MEDIA_REVIEW_ROOT,
+  approveLocalDisclosure = null
 } = {}) {
   const effectiveChildTimeoutMs = Number.isInteger(childTimeoutMs) && childTimeoutMs > 0 ? childTimeoutMs : DEFAULT_CHILD_TIMEOUT_MS;
   const effectiveHttpDevWrites = httpDevWritesEnabled !== undefined
@@ -152,7 +124,10 @@ function createGatewayRuntime({
     invoke,
     repoConfig,
     workspaceMode: false,
-    ...(gatewayRankMode ? { resolveRequester: () => gatewayRankIdentity } : {})
+    // Always derive the requester from the verified request context (ALS). When no
+    // identity is present, resolveRequester() returns null and the broker fails
+    // closed (rank_approval_required / trusted_requester_binding_required).
+    resolveRequester: () => requestIdentityStore.getStore()
   });
   const { createBoundedEditTest } = require('./bounded-edit-test.cjs');
   const taskRunner = createBoundedEditTest({ invoke, repoConfig });
@@ -227,9 +202,10 @@ function createGatewayRuntime({
     onScopeEnd: desktopRank.revokeAll
   });
   const projectSelectionModule = require('./project-selection.cjs');
+  const repositoryDiscovery = require('./discovery.cjs');
   const projectSelection = projectSelectionModule.createProjectSelection({
     repoConfig,
-    discovery: require('./discovery.cjs'),
+    discovery: repositoryDiscovery,
     refresh: () => { if (invoke('maple_dev_repos', {}).status !== 'OK') throw Error('registry_refresh_failed'); }
   });
   const overlayManager = projectSelectionModule.createClientOverlayManager({
@@ -444,9 +420,10 @@ function createGatewayRuntime({
     }));
   };
 
-  const mediaBridge = makeMediaBridge({ reviewRoot: process.env.MAPLE_MEDIA_REVIEW_ROOT, approveShare: requestLocalApproval });
+  const localDisclosureApproval = typeof approveLocalDisclosure === 'function' ? approveLocalDisclosure : requestLocalApproval;
+  const mediaBridge = makeMediaBridge({ reviewRoot: mediaReviewRoot, approveShare: localDisclosureApproval });
   const { makeAudioContextBridge } = require('./media/mcp-audio-context.cjs');
-  const audioBridge = makeAudioContextBridge({ outputRoot: process.env.MAPLE_MEDIA_REVIEW_ROOT, approveShare: requestLocalApproval });
+  const audioBridge = makeAudioContextBridge({ outputRoot: mediaReviewRoot, approveShare: localDisclosureApproval });
   const { createMapleDcBridge } = require('./dc-native-bridge.cjs');
   const dcBridge = createMapleDcBridge();
 
@@ -831,6 +808,46 @@ function createGatewayRuntime({
     return reply;
   }
 
+  function filterHttpToolCatalog(tools) {
+    if (!Array.isArray(tools)) return [];
+    const filtered = [];
+    for (const tool of tools) {
+      if (!tool || typeof tool.name !== 'string') continue;
+      const exposure = getHttpToolExposure(tool.name, { httpDevWritesEnabled: effectiveHttpDevWrites });
+      if (!exposure.available) continue;
+
+      const exposedActions = new Set(exposure.operations.map(item => item.action).filter(Boolean));
+      const exposedOperations = new Set(exposure.operations.map(item => item.operation).filter(Boolean));
+      const copy = { ...tool };
+      if (tool.inputSchema && typeof tool.inputSchema === 'object') {
+        const schema = JSON.parse(JSON.stringify(tool.inputSchema));
+        const properties = schema.properties && typeof schema.properties === 'object' ? schema.properties : {};
+        if (Array.isArray(properties.action?.enum)) {
+          properties.action.enum = properties.action.enum.filter(value => exposedActions.has(value));
+        }
+        if (Array.isArray(properties.operation?.enum)) {
+          properties.operation.enum = properties.operation.enum.filter(value => exposedOperations.has(value));
+        }
+        if (exposedOperations.has('npm_script') && properties.script && typeof properties.script === 'object') {
+          const allowedScripts = [...new Set(exposure.operations.flatMap(item => item.allowedScripts || []))];
+          properties.script.enum = allowedScripts;
+        }
+        copy.inputSchema = schema;
+      }
+
+      const labels = new Set();
+      for (const item of exposure.operations) {
+        if (item.action) labels.add(`action=${item.action}`);
+        else if (item.operation) labels.add(`operation=${item.operation}`);
+        else labels.add('default/list');
+      }
+      const summary = [...labels].join(', ');
+      copy.description = `${typeof tool.description === 'string' ? tool.description : ''} HTTP transport supports: ${summary}.`.trim();
+      filtered.push(copy);
+    }
+    return filtered;
+  }
+
   function finalizeReply(reply, ctx) {
     try { feedbackTool.observeReply(reply); } catch {}
     try { auditLogger.observeReply(reply, ctx); } catch {}
@@ -885,6 +902,12 @@ function createGatewayRuntime({
         if (entry.isToolsList && Array.isArray(reply.result?.tools)) {
           const existing = new Set(reply.result.tools.map(t => t.name));
           reply.result.tools.push(...[...extra, ...projectTools].filter(t => !existing.has(t.name)));
+          if (entry.ctx.transport === 'http') {
+            reply.result.tools = filterHttpToolCatalog(reply.result.tools);
+            if (agentMcpBridge?.descriptor && !reply.result.tools.some(t => t?.name === agentMcpBridge.descriptor.name)) {
+              reply.result.tools.push(agentMcpBridge.descriptor);
+            }
+          }
         }
         entry.resolve(finalizeReply(reply, entry.ctx));
       }
@@ -1019,6 +1042,18 @@ function createGatewayRuntime({
       }
     }
 
+    if (rawName === 'maple_agent_task') {
+      if (!agentMcpBridge || ctx?.authenticated !== true || ctx?.transport !== 'http') {
+        return respondJson({ status: 'BLOCKED', reason: 'agent_task_bridge_unavailable' }, true);
+      }
+      const active = effectiveTokenStore.getActiveClient(ctx.clientId);
+      if (!active.ok || active.generation !== ctx.clientGeneration) {
+        return respondJson({ status: 'BLOCKED', reason: 'agent_requester_generation_stale' }, true);
+      }
+      const result = agentMcpBridge.execute(rawArgs, ctx);
+      return respondJson(result, !['CREATED', 'EXISTS', 'OK'].includes(result?.status));
+    }
+
     // 1. Exhaustive catalog classification (fail closed on unknown/malformed).
     const classified = normalizeToolCall(rawName, rawArgs);
     if (!classified.ok) {
@@ -1037,6 +1072,7 @@ function createGatewayRuntime({
       const recovery = buildHttpBlockRecovery(tier.reason, { tool: rawName });
       return respondJson({
         status: 'BLOCKED',
+        decisionOutcome: tier.outcome || 'BLOCKED',
         reason: tier.reason,
         transport: 'http',
         clientId: ctx.clientId,
@@ -1048,11 +1084,24 @@ function createGatewayRuntime({
 
     // 3. Client-scoped self-revocation (revokes ONLY ctx.clientId grants & overlay; NEVER revokes auth token or other clients).
     if ((canonical === 'maple_rank_session' || rawName === 'maple_command_permissions') && rawArgs?.action === 'revoke_all') {
-      const authz = await authzEngine.authorize({ tool: rawName, args: rawArgs, ctx });
-      if (!authz.allowed) {
-        return respondJson({ status: authz.status, reason: authz.reason, clientId: ctx.clientId }, true);
+      const decision = await authzEngine.authorizeCanonical({ tool: rawName, args: rawArgs, ctx });
+      if (decision.outcome !== 'ALLOW') {
+        return respondJson({
+          status: decision.outcome === 'DENY' ? 'DENIED' : 'BLOCKED',
+          decisionOutcome: decision.outcome,
+          reason: decision.reason,
+          clientId: ctx.clientId
+        }, true);
       }
-      const rev = effectiveGrantStore.revokeClientGrants(ctx.clientId, 'client_self_revoke');
+      const revAdmission = authzEngine.admitCanonicalAndExecute({
+        decision,
+        ctx,
+        executeSync: () => effectiveGrantStore.revokeClientGrants(ctx.clientId, 'client_self_revoke')
+      });
+      if (!revAdmission.admitted) {
+        return respondJson({ status: 'BLOCKED', reason: revAdmission.reason, clientId: ctx.clientId }, true);
+      }
+      const rev = revAdmission.value;
       if (rev.status !== 'REVOKED') {
         return respondJson({ status: 'BLOCKED', reason: rev.reason || 'client_revocation_failed', clientId: ctx.clientId }, true);
       }
@@ -1060,7 +1109,7 @@ function createGatewayRuntime({
       try { overlayManager.clearClient(ctx.clientId); } catch { overlayCleanup = 'DEGRADED'; }
       const auditRes = auditLogger.recordRevocationEvent({
         clientId: ctx.clientId,
-        clientGeneration: authz.clientGeneration,
+        clientGeneration: decision.principal.generation,
         transport: 'http',
         sessionId: ctx.sessionId,
         tool: rawName,
@@ -1080,14 +1129,19 @@ function createGatewayRuntime({
 
     // 4. Client-isolated maple_dev_repos (select/lookup/find/list via overlayManager + admission gating).
     if (canonical === 'maple_dev_repos') {
-      const authz = await authzEngine.authorize({ tool: rawName, args: rawArgs, ctx });
-      if (!authz.allowed) {
-        return respondJson({ status: authz.status, reason: authz.reason, clientId: ctx.clientId }, true);
+      const decision = await authzEngine.authorizeCanonical({ tool: rawName, args: rawArgs, ctx });
+      if (decision.outcome !== 'ALLOW') {
+        return respondJson({
+          status: decision.outcome === 'DENY' ? 'DENIED' : 'BLOCKED',
+          decisionOutcome: decision.outcome,
+          reason: decision.reason,
+          clientId: ctx.clientId
+        }, true);
       }
       if (Object.hasOwn(rawArgs, 'action')) {
-        // MEDIUM-2: Gate overlay actions (select/lookup/find) through admission and commit-time revalidation.
-        const preAdmit = authzEngine.admitAndExecute({
-          authzReceipt: authz,
+        // MEDIUM-2: Gate overlay actions (select/lookup/find) through canonical admission and commit-time revalidation.
+        const preAdmit = authzEngine.admitCanonicalAndExecute({
+          decision,
           ctx,
           executeSync: () => true
         });
@@ -1095,16 +1149,16 @@ function createGatewayRuntime({
           return respondJson({ status: 'BLOCKED', reason: preAdmit.reason, clientId: ctx.clientId }, true);
         }
         const res = await overlayManager.handleForClient(ctx.clientId, rawArgs, {
-          admitCommit: commit => authzEngine.admitAndExecute({
-            authzReceipt: authz,
+          admitCommit: commit => authzEngine.admitCanonicalAndExecute({
+            decision,
             ctx,
             executeSync: commit
           })
         });
         return respondJson(res, res.status !== 'OK');
       }
-      const admitted = authzEngine.admitAndExecute({
-        authzReceipt: authz,
+      const admitted = authzEngine.admitCanonicalAndExecute({
+        decision,
         ctx,
         executeSync: () => invoke('maple_dev_repos', rawArgs)
       });
@@ -1126,18 +1180,19 @@ function createGatewayRuntime({
         return respondJson(resolved, true);
       }
       const resolvedCtx = resolved.context;
-      const authz = await authzEngine.authorize({
+      const decision = await authzEngine.authorizeCanonical({
         tool: rawName,
         args: rawArgs,
         ctx,
         target: resolvedCtx.target,
         recipeInput: resolvedCtx.recipeInput
       });
-      if (!authz.allowed) {
-        const recovery = buildHttpBlockRecovery(authz.reason, { tool: rawName, target: resolvedCtx.target });
+      if (decision.outcome !== 'ALLOW') {
+        const recovery = buildHttpBlockRecovery(decision.reason, { tool: rawName, target: resolvedCtx.target });
         return respondJson({
-          status: authz.status,
-          reason: authz.reason,
+          status: decision.outcome === 'DENY' ? 'DENIED' : 'BLOCKED',
+          decisionOutcome: decision.outcome,
+          reason: decision.reason,
           clientId: ctx.clientId,
           tool: rawName,
           riskRank: classified.riskRank,
@@ -1153,8 +1208,8 @@ function createGatewayRuntime({
 
       let admitted;
       try {
-        admitted = authzEngine.admitAndExecute({
-          authzReceipt: authz,
+        admitted = authzEngine.admitCanonicalAndExecute({
+          decision,
           ctx,
           resolvedContext: resolvedCtx,
           executeSync: () => (authKind
@@ -1175,30 +1230,54 @@ function createGatewayRuntime({
       return respondJson(receipt, receipt.status !== 'OK');
     }
 
-    // 6. Remaining Tier A read-only status/list tools (revalidated via authzEngine + admitAndExecute).
-    const authz = await authzEngine.authorize({ tool: rawName, args: rawArgs, ctx });
-    if (!authz.allowed) {
-      return respondJson({ status: authz.status, reason: authz.reason, clientId: ctx.clientId }, true);
+    // 6. Remaining Tier A read-only status/list tools use the canonical decision and admission contract.
+    const decision = await authzEngine.authorizeCanonical({ tool: rawName, args: rawArgs, ctx });
+    if (decision.outcome !== 'ALLOW') {
+      return respondJson({
+        status: decision.outcome === 'DENY' ? 'DENIED' : 'BLOCKED',
+        decisionOutcome: decision.outcome,
+        reason: decision.reason,
+        clientId: ctx.clientId
+      }, true);
     }
-    const admitCheck = authzEngine.admitAndExecute({ authzReceipt: authz, ctx, executeSync: () => true });
+    const admitCheck = authzEngine.admitCanonicalAndExecute({ decision, ctx, executeSync: () => true });
     if (!admitCheck.admitted) {
       return respondJson({ status: 'BLOCKED', reason: admitCheck.reason, clientId: ctx.clientId }, true);
     }
 
     if (canonical === 'maple_rank_session') {
-      if (rawArgs?.action !== 'status') {
-        return respondJson({ status: 'BLOCKED', reason: 'http_rank_preflight_not_supported', clientId: ctx.clientId }, true);
+      // Attestation comes only from the ALS-bound verified requester principal
+      // (derived from server-side auth; never from caller metadata). Missing or
+      // invalid identity fails closed: requesterIdentityAttested=false and
+      // grantBinding=DISABLED unless gatewayRankMode authorizes the transport.
+      const principal = requestIdentityStore.getStore();
+      const attestation = {
+        grantBinding: principal ? 'VERIFIED_REQUESTER' : (gatewayRankMode ? 'GATEWAY_TRANSPORT_NOT_USER_ATTESTED' : 'DISABLED'),
+        requesterIdentityAttested: Boolean(principal),
+        criticalActionsIncluded: false
+      };
+      if (rawArgs?.action === 'status') {
+        return respondJson({ ...rankDispatcher.status(), ...attestation }, false);
       }
-      const grantsRes = effectiveGrantStore.listGrants({ clientId: ctx.clientId });
-      const activeGrants = grantsRes.ok ? grantsRes.grants.filter(g => g.revokedAt === null && (g.expiresAt === null || Date.now() < Date.parse(g.expiresAt))) : [];
-      return respondJson({
-        status: 'OBSERVED',
-        clientId: ctx.clientId,
-        active: activeGrants.length > 0,
-        activeGrantCount: activeGrants.length,
-        globalEpoch: grantsRes.globalEpoch ?? null,
-        autonomyMode: autonomyConfig.autonomyMode
-      }, false);
+      if (rawArgs?.action === 'preflight') {
+        const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
+        if (!Object.keys(args).every(key => ['action', 'repo'].includes(key))) {
+          return respondJson({ status: 'BLOCKED', reason: 'invalid_rank_session_request', ...attestation, clientId: ctx.clientId }, true);
+        }
+        try {
+          const routed = await projectRouter.route('maple_dev_check', Object.hasOwn(args, 'repo') ? { repo: args.repo } : {});
+          const result = routed.status === 'OK' ? await rankDispatcher.workflow(routed.args, false) : routed;
+          return respondJson({
+            ...result,
+            renewalAvailable: gatewayRankMode || Boolean(principal),
+            ...attestation,
+            ...(!gatewayRankMode && !principal && result.status === 'NEEDS_RENEWAL' ? { guidance: 'Reusable Rank 2 is disabled in this gateway; scoped actions require their existing individual local approval.' } : {})
+          }, ['BLOCKED', 'DENIED'].includes(result.status));
+        } catch {
+          return respondJson({ status: 'BLOCKED', reason: 'rank_workflow_unverified', ...attestation, clientId: ctx.clientId }, true);
+        }
+      }
+      return respondJson({ status: 'BLOCKED', reason: 'unsupported_rank_session_action', ...attestation, clientId: ctx.clientId }, true);
     }
     if (rawName === 'maple_command_permissions') {
       return forwardToChild(msg, ctx, { action: 'status', result: null });
@@ -1226,10 +1305,52 @@ function createGatewayRuntime({
       const r = await jobDiscovery.handle(rawArgs);
       return respondJson(r, r.status !== 'OK');
     }
+    // Canonical catalog is the authority for remote exposure. Forward only explicitly
+    // HTTP-enabled LOW-risk operations after the shared policy + admission checks above.
+    // Controlled/critical actions must use their dedicated resource/approval handlers.
+    if (classified.risk === 'low' && classified.transportPolicy?.http?.availability === 'always') {
+      return forwardToChild(msg, ctx);
+    }
     return respondJson({ status: 'BLOCKED', reason: 'unclassified_operation', clientId: ctx.clientId }, true);
   }
 
+  function resolvePrincipalForCtx(ctx) {
+    try {
+      if (ctx?.transport === 'stdio') return derivePrincipal({ source: SOURCE.LOCAL_STDIO });
+      if (ctx?.transport === 'http' || ctx?.transport === 'control-center-agent') {
+        if (typeof ctx.clientId !== 'string' || !ctx.clientId) return null;
+        let generation = ctx.clientGeneration;
+        if (!Number.isSafeInteger(generation) || generation < 1) {
+          const active = effectiveTokenStore.getActiveClient(ctx.clientId);
+          if (!active.ok) return null;
+          generation = active.generation;
+        }
+        if (ctx.oauthAttestation) {
+          const oa = ctx.oauthAttestation;
+          if (typeof oa.oauthClientId !== 'string' || typeof oa.familyId !== 'string') return null;
+          return derivePrincipal({
+            source: SOURCE.OAUTH_GATEWAY,
+            clientId: ctx.clientId,
+            generation,
+            oauthClientId: oa.oauthClientId,
+            familyId: oa.familyId
+          });
+        }
+        return derivePrincipal({ source: SOURCE.HUB_DIRECT, clientId: ctx.clientId, generation });
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   async function handleMessage(msg, transportCtx = null) {
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return null;
+    const ctx = transportCtx || { transport: 'stdio', clientId: 'local-stdio', sessionId: null, authenticated: true };
+    return requestIdentityStore.run(resolvePrincipalForCtx(ctx), () => handleMessageImpl(msg, ctx));
+  }
+
+  async function handleMessageImpl(msg, transportCtx = null) {
     if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return null;
     const ctx = transportCtx || { transport: 'stdio', clientId: 'local-stdio', sessionId: null, authenticated: true };
 
@@ -1291,22 +1412,22 @@ function createGatewayRuntime({
 
       // 2. Client-isolated maple_dev_repos (uses overlayManager, never global projectSelection).
       if (canonical === 'maple_dev_repos') {
-        const authz = await authzEngine.authorize({ tool: rawName, args: rawArgs, ctx });
-        if (!authz.allowed) {
-          return respondJson({ status: authz.status, reason: authz.reason, clientId: ctx.clientId, tool: rawName }, true);
+        const authz = await authzEngine.authorizeCanonical({ tool: rawName, args: rawArgs, ctx });
+        if (authz.outcome !== 'ALLOW') {
+          return respondJson({ status: authz.outcome === 'DENY' ? 'DENIED' : 'BLOCKED', decisionOutcome: authz.outcome, reason: authz.reason, clientId: ctx.clientId, tool: rawName }, true);
         }
         if (Object.hasOwn(rawArgs, 'action')) {
-          const preAdmit = authzEngine.admitAndExecute({ authzReceipt: authz, ctx, executeSync: () => true });
+          const preAdmit = authzEngine.admitCanonicalAndExecute({ decision: authz, ctx, executeSync: () => true });
           if (!preAdmit.admitted) {
             return respondJson({ status: 'BLOCKED', reason: preAdmit.reason, clientId: ctx.clientId, tool: rawName }, true);
           }
           const res = await overlayManager.handleForClient(ctx.clientId, rawArgs, {
-            admitCommit: commit => authzEngine.admitAndExecute({ authzReceipt: authz, ctx, executeSync: commit })
+            admitCommit: commit => authzEngine.admitCanonicalAndExecute({ decision: authz, ctx, executeSync: commit })
           });
           return respondJson(res, res.status !== 'OK');
         }
-        const admitted = authzEngine.admitAndExecute({
-          authzReceipt: authz,
+        const admitted = authzEngine.admitCanonicalAndExecute({
+          decision: authz,
           ctx,
           executeSync: () => invoke('maple_dev_repos', rawArgs)
         });
@@ -1326,16 +1447,17 @@ function createGatewayRuntime({
           return respondJson(resolved, true);
         }
         const resolvedCtx = resolved.context;
-        const authz = await authzEngine.authorize({
+        const authz = await authzEngine.authorizeCanonical({
           tool: rawName,
           args: rawArgs,
           ctx,
           target: resolvedCtx.target,
           recipeInput: resolvedCtx.recipeInput
         });
-        if (!authz.allowed) {
+        if (authz.outcome !== 'ALLOW') {
           return respondJson({
-            status: authz.status,
+            status: authz.outcome === 'DENY' ? 'DENIED' : 'BLOCKED',
+            decisionOutcome: authz.outcome,
             reason: authz.reason,
             clientId: ctx.clientId,
             tool: rawName,
@@ -1349,8 +1471,8 @@ function createGatewayRuntime({
             : (classified.capability === 'tests.run' ? 'test' : null));
         let admitted;
         try {
-          admitted = authzEngine.admitAndExecute({
-            authzReceipt: authz,
+          admitted = authzEngine.admitCanonicalAndExecute({
+            decision: authz,
             ctx,
             resolvedContext: resolvedCtx,
             executeSync: () => (authKind
@@ -1371,51 +1493,44 @@ function createGatewayRuntime({
         return respondJson(receipt, receipt.status !== 'OK');
       }
 
-      // 4. Tools whose own runtime handlers enforce mandatory exact local consent (Rank 2/3 mutating actions):
-      //    Enforce central policy + capability check + audit WITHOUT triggering a duplicate approval dialog.
-      //    Rank 1 read/status actions on these tools and all other tools still run full authzEngine.authorize + admitAndExecute.
+      // 4. Runtime handlers that own exact/resource consent use the same canonical
+      //    identity, policy, audit and admission path, while retaining their local
+      //    approval UI and action-specific revalidation.
       const SELF_CONSENTING_RUNTIME_TOOLS = new Set(['maple_host_job', 'maple_managed_process', 'maple_browser', 'maple_desktop']);
       if (SELF_CONSENTING_RUNTIME_TOOLS.has(canonical) && classified.riskRank >= 2) {
-        const centralPolicy = authzEngine.evaluateCentralPolicy({ tool: rawName, args: rawArgs });
-        if (centralPolicy.decision === 'DENY') {
-          try {
-            auditLogger.recordAuthzDecision({
-              clientId: ctx.clientId,
-              clientGeneration: 1,
-              transport: 'control-center-agent',
-              sessionId: ctx.sessionId,
-              tool: rawName,
-              capability: classified.capability,
-              riskRank: classified.riskRank,
-              autonomyMode: autonomyConfig.autonomyMode,
-              decision: 'DENIED',
-              approvalMode: 'CENTRAL_POLICY',
-              reason: centralPolicy.reason
-            });
-          } catch {}
-          return respondJson({
-            status: 'DENIED',
-            reason: centralPolicy.reason,
-            clientId: ctx.clientId,
-            tool: rawName,
-            riskRank: classified.riskRank
-          }, true);
+        if (classified.consentPolicy?.owner !== 'resource') {
+          return respondJson({ status: 'BLOCKED', reason: 'resource_consent_owner_mismatch', clientId: ctx.clientId, tool: rawName }, true);
         }
-        // Fall through to the tool's own mandatory exact local consent & execution handler (single prompt).
-      } else {
-        // 5. All other registered tools (out of the 50 tools): enforce full authzEngine.authorize + admitAndExecute
-        //    before falling through to the existing runtime tool dispatch below.
-        const authz = await authzEngine.authorize({ tool: rawName, args: rawArgs, ctx });
-        if (!authz.allowed) {
+        const authz = await authzEngine.authorizeCanonical({ tool: rawName, args: rawArgs, ctx });
+        if (!['ALLOW', 'NEEDS_APPROVAL'].includes(authz.outcome)) {
           return respondJson({
-            status: authz.status,
+            status: authz.outcome === 'DENY' ? 'DENIED' : 'BLOCKED',
+            decisionOutcome: authz.outcome,
             reason: authz.reason,
             clientId: ctx.clientId,
             tool: rawName,
             riskRank: classified.riskRank
           }, true);
         }
-        const admitCheck = authzEngine.admitAndExecute({ authzReceipt: authz, ctx, executeSync: () => true });
+        const admitCheck = authzEngine.admitCanonicalAndExecute({ decision: authz, ctx, executeSync: () => true });
+        if (!admitCheck.admitted) {
+          return respondJson({ status: 'BLOCKED', reason: admitCheck.reason, clientId: ctx.clientId, tool: rawName }, true);
+        }
+      } else {
+        // 5. All other registered tools (out of the 50 tools): enforce full authzEngine.authorize + admitAndExecute
+        //    before falling through to the existing runtime tool dispatch below.
+        const authz = await authzEngine.authorizeCanonical({ tool: rawName, args: rawArgs, ctx });
+        if (!['ALLOW', 'NEEDS_APPROVAL'].includes(authz.outcome)) {
+          return respondJson({
+            status: authz.outcome === 'DENY' ? 'DENIED' : 'BLOCKED',
+            decisionOutcome: authz.outcome,
+            reason: authz.reason,
+            clientId: ctx.clientId,
+            tool: rawName,
+            riskRank: classified.riskRank
+          }, true);
+        }
+        const admitCheck = authzEngine.admitCanonicalAndExecute({ decision: authz, ctx, executeSync: () => true });
         if (!admitCheck.admitted) {
           return respondJson({ status: 'BLOCKED', reason: admitCheck.reason, clientId: ctx.clientId, tool: rawName }, true);
         }
@@ -1506,17 +1621,86 @@ function createGatewayRuntime({
     if (msg.method === 'tools/call' && msg.params?.name === 'maple_command_permissions' && Object.hasOwn(msg, 'id')) {
       const a = msg.params.arguments;
       if (a && typeof a === 'object' && !Array.isArray(a) && Object.keys(a).length === 1 && ['status', 'revoke_all'].includes(a.action)) {
-        let revResult = null;
-        if (a.action === 'revoke_all') {
-          revResult = revokeAllGlobal({ ownerAuthorized: ctx.transport === 'stdio' }).repeatLaunchApprovals || null;
+        const decision = await authzEngine.authorizeCanonical({ tool: 'maple_command_permissions', args: a, ctx });
+        const respondBlocked = payload => finalizeReply({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: { content: [{ type: 'text', text: JSON.stringify(payload) }], isError: true }
+        }, ctx);
+        if (decision.outcome !== 'ALLOW') {
+          return respondBlocked({
+            status: decision.outcome === 'DENY' ? 'DENIED' : 'BLOCKED',
+            decisionOutcome: decision.outcome,
+            reason: decision.reason
+          });
         }
-        return forwardToChild(msg, ctx, { action: a.action, result: revResult });
+        const admission = authzEngine.admitCanonicalAndExecute({
+          decision,
+          ctx,
+          executeSync: () => a.action === 'revoke_all'
+            ? revokeAllGlobal({ ownerAuthorized: ctx.transport === 'stdio' })
+            : null
+        });
+        if (!admission.admitted) {
+          return respondBlocked({ status: 'BLOCKED', reason: admission.reason });
+        }
+        const globalRevocation = admission.value;
+        if (a.action === 'revoke_all' && globalRevocation?.status !== 'REVOKED') {
+          return respondBlocked({ status: 'BLOCKED', reason: globalRevocation?.reason || 'global_revocation_failed' });
+        }
+        return forwardToChild(msg, ctx, {
+          action: a.action,
+          result: globalRevocation?.repeatLaunchApprovals || null
+        });
       }
     }
 
     if (msg.method === 'tools/call' && names.has(msg.params?.name)) {
       if (!Object.hasOwn(msg, 'id')) return null;
       const respond = result => finalizeReply({ jsonrpc: '2.0', id: msg.id, result }, ctx);
+
+      // Specialized stdio handlers retain their resource-specific approval UX, but
+      // must first pass the same canonical identity, catalog, policy and audit path
+      // used by the internal Agent. NEEDS_APPROVAL is admissible only when the
+      // canonical decision explicitly delegates consent to that resource handler.
+      const canonicalSpecializedTool =
+        mediaBridge.tools.some(descriptor => descriptor.name === msg.params.name) ||
+        audioBridge.tools.some(descriptor => descriptor.name === msg.params.name) ||
+        dcBridge.tools.some(descriptor => descriptor.name === msg.params.name) ||
+        ['maple_browser', 'maple_desktop', 'maple_terminal', 'maple_feedback', 'maple_dev_repos', 'maple_rank_session'].includes(msg.params.name) ||
+        (longJob && msg.params.name === 'maple_host_job') ||
+        (managedProcesses && msg.params.name === 'maple_managed_process');
+      if (canonicalSpecializedTool) {
+        const specializedArgs = msg.params.arguments ?? {};
+        const classification = normalizeToolCall(msg.params.name, specializedArgs);
+        if (!classification.ok) {
+          return respond({ content: [{ type: 'text', text: JSON.stringify({
+            status: 'BLOCKED', reason: classification.reason || 'unclassified_specialized_action'
+          }) }], isError: true });
+        }
+        const decision = await authzEngine.authorizeCanonical({
+          tool: msg.params.name, args: specializedArgs, ctx
+        });
+        const resourceConsentAdmitted =
+          decision.outcome === 'NEEDS_APPROVAL' &&
+          decision.authorization?.mode === 'RESOURCE_CONSENT_REQUIRED';
+        if (decision.outcome !== 'ALLOW' && !resourceConsentAdmitted) {
+          return respond({ content: [{ type: 'text', text: JSON.stringify({
+            status: decision.outcome === 'DENY' ? 'DENIED' : 'BLOCKED',
+            decisionOutcome: decision.outcome,
+            reason: decision.reason,
+            tool: msg.params.name
+          }) }], isError: true });
+        }
+        const admission = authzEngine.admitCanonicalAndExecute({
+          decision, ctx, executeSync: () => true
+        });
+        if (!admission.admitted) {
+          return respond({ content: [{ type: 'text', text: JSON.stringify({
+            status: 'BLOCKED', reason: admission.reason, tool: msg.params.name
+          }) }], isError: true });
+        }
+      }
 
       if (mediaBridge.tools.some(descriptor => descriptor.name === msg.params.name)) {
         try {
@@ -1586,18 +1770,24 @@ function createGatewayRuntime({
         const a = msg.params.arguments ?? {};
         const plain = a && typeof a === 'object' && !Array.isArray(a);
         const finish = state => {
-          const r = { ...state, grantBinding: gatewayRankMode ? 'GATEWAY_TRANSPORT_NOT_USER_ATTESTED' : 'DISABLED', requesterIdentityAttested: false, criticalActionsIncluded: false };
+          const principal = requestIdentityStore.getStore();
+          const r = {
+            ...state,
+            grantBinding: principal ? 'VERIFIED_REQUESTER' : (gatewayRankMode ? 'GATEWAY_TRANSPORT_NOT_USER_ATTESTED' : 'DISABLED'),
+            requesterIdentityAttested: Boolean(principal),
+            criticalActionsIncluded: false
+          };
           return respond({ content: [{ type: 'text', text: JSON.stringify(r) }], isError: ['BLOCKED', 'DENIED', 'DENY'].includes(r.status) });
         };
         if (plain && ['preflight', 'renew'].includes(a.action) && Object.keys(a).every(k => ['action', 'repo'].includes(k))) {
-          if (a.action === 'renew' && !gatewayRankMode) return finish({ status: 'BLOCKED', reason: 'reusable_rank_disabled' });
+          if (a.action === 'renew' && !gatewayRankMode && !requestIdentityStore.getStore()) return finish({ status: 'BLOCKED', reason: 'reusable_rank_disabled' });
           try {
             const routed = await projectRouter.route('maple_dev_check', Object.hasOwn(a, 'repo') ? { repo: a.repo } : {});
             const r = routed.status === 'OK' ? await rankDispatcher.workflow(routed.args, a.action === 'renew') : routed;
             return finish({
               ...r,
-              renewalAvailable: gatewayRankMode,
-              ...(!gatewayRankMode && r.status === 'NEEDS_RENEWAL' ? { guidance: 'Reusable Rank 2 is disabled in this gateway; scoped actions require their existing individual local approval.' } : {})
+              renewalAvailable: gatewayRankMode || Boolean(requestIdentityStore.getStore()),
+              ...(!gatewayRankMode && !requestIdentityStore.getStore() && r.status === 'NEEDS_RENEWAL' ? { guidance: 'Reusable Rank 2 is disabled in this gateway; scoped actions require their existing individual local approval.' } : {})
             });
           } catch {
             return finish({ status: 'BLOCKED', reason: 'rank_workflow_unverified' });
@@ -1704,7 +1894,7 @@ function createGatewayRuntime({
     if (!taskEngine || typeof taskEngine.getTask !== 'function') {
       throw new TypeError('task_engine_required_for_agent_dispatcher');
     }
-    return function dispatchBoundAgentTool({ taskId, ownerClientId, method = 'tools/call', params = {} } = {}) {
+    return function dispatchBoundAgentTool({ taskId, ownerClientId, requesterClientId = null, requesterGeneration = null, method = 'tools/call', params = {} } = {}) {
       if (typeof taskId !== 'string' || !AGENT_TASK_ID_RE.test(taskId)) {
         throw new Error('invalid_agent_task_id');
       }
@@ -1716,9 +1906,29 @@ function createGatewayRuntime({
       }
       // Authoritative persisted-task existence & ownership check before minting internal capability context.
       const persistedTask = taskEngine.getTask(taskId, { ownerClientId: ownerClientId.trim() });
+      const hasRequesterBinding = typeof persistedTask.requesterClientId === 'string' && Number.isSafeInteger(persistedTask.requesterGeneration);
+      let executionClientId = persistedTask.ownerClientId;
+      let executionGeneration = undefined;
+      if (persistedTask.source === 'mcp_delegation' && !hasRequesterBinding) {
+        throw new Error('agent_requester_binding_missing');
+      }
+      if (hasRequesterBinding) {
+        if (requesterClientId !== persistedTask.requesterClientId || requesterGeneration !== persistedTask.requesterGeneration) {
+          throw new Error('agent_requester_binding_mismatch');
+        }
+        const active = effectiveTokenStore.getActiveClient(persistedTask.requesterClientId);
+        if (!active.ok || active.generation !== persistedTask.requesterGeneration) {
+          throw new Error('agent_requester_generation_stale');
+        }
+        executionClientId = persistedTask.requesterClientId;
+        executionGeneration = persistedTask.requesterGeneration;
+      } else if (requesterClientId !== null || requesterGeneration !== null) {
+        throw new Error('unexpected_agent_requester_binding');
+      }
       const internalCtx = Object.freeze({
         transport: 'control-center-agent',
-        clientId: persistedTask.ownerClientId,
+        clientId: executionClientId,
+        ...(executionGeneration ? { clientGeneration: executionGeneration } : {}),
         sessionId: persistedTask.taskId,
         authenticated: true,
         [INTERNAL_AGENT_CAPABILITY]: true
@@ -1729,6 +1939,10 @@ function createGatewayRuntime({
   }
   if (typeof onInternalDispatcher === 'function') {
     onInternalDispatcher(createBoundAgentDispatcher);
+  }
+  let agentMcpBridge = null;
+  if (typeof onAgentTaskBridge === 'function') {
+    onAgentTaskBridge(bridge => { agentMcpBridge = bridge; });
   }
 
   const effectiveDurableJobsRoot = (typeof durableJobsRoot === 'string' && path.isAbsolute(durableJobsRoot))
@@ -1821,6 +2035,7 @@ function createGatewayRuntime({
     inspectDurableJob,
     findDurableJobByRequestHash,
     revokeAllGlobal,
+    rankDispatcher,
     shutdownSync,
     shutdown,
     closeBrowser,
@@ -1832,6 +2047,10 @@ function createGatewayRuntime({
     autonomyConfig,
     httpDevWritesEnabled: effectiveHttpDevWrites,
     listDiscoveredRepos: () => invoke('maple_dev_repos', {}),
+    findDiscoveredRepos: query => projectSelection.handle({ action: 'find', query }),
+    browseDiscoveredRepoFolders: requestedPath => repositoryDiscovery.browseDirectories(requestedPath, repoConfig.discovery, driveProbe ? { driveProbe } : {}),
+    pickRepositoryFolder: createNativeFolderPicker(),
+    selectDiscoveredRepo: repoPath => projectSelection.handle({ action: 'select', path: repoPath }),
     overlayManager,
     grantStore: effectiveGrantStore,
     tokenStore: effectiveTokenStore,

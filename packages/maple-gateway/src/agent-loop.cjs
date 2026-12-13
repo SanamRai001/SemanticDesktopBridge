@@ -190,7 +190,7 @@ function createAgentLoop({
     return Math.max(0, (task.budgets?.maxTotalDurationMs || 1_800_000) - used);
   }
 
-  async function callProviderWithCancel(taskId, phase, messages, { maxTokens = 1024, timeoutMs, maxDurationMs, runAbortController }) {
+  async function callProviderWithCancel(taskId, phase, messages, { maxTokens = 1024, timeoutMs, maxDurationMs, runAbortController, providerId = null, allowFallback = true }) {
     const turnController = new AbortController();
     const onRunAbort = () => turnController.abort();
     if (runAbortController.signal.aborted) {
@@ -211,6 +211,8 @@ function createAgentLoop({
 
     try {
       completionPromise = providerRouter.executeCompletion({
+        ...(providerId ? { providerId } : {}),
+        allowFallback,
         messages,
         maxTokens,
         timeoutMs: Math.max(500, Math.min(timeoutMs, maxDurationMs)),
@@ -265,7 +267,9 @@ function createAgentLoop({
         maxTokens: 1024,
         timeoutMs: stepTimeout,
         maxDurationMs: remMs,
-        runAbortController
+        runAbortController,
+        providerId: task.providerId || null,
+        allowFallback: task.allowFallback !== false
       });
       lastTrace = traceEntry;
 
@@ -305,22 +309,31 @@ function createAgentLoop({
   }
 
   async function fetchLiveToolCatalog(taskId, ownerCtx) {
+    const task = taskEngine.getTask(taskId, ownerCtx);
     try {
       const reply = await effectiveDispatch({
         taskId,
         ownerClientId: ownerCtx.ownerClientId,
+        requesterClientId: ownerCtx.requesterClientId || null,
+        requesterGeneration: ownerCtx.requesterGeneration || null,
         method: 'tools/list',
         params: {}
       });
       const tools = Array.isArray(reply?.result?.tools) ? reply.result.tools : [];
       const summary = summarizeToolCatalog(tools);
-      const allowed = new Set(summary.map(t => t.name));
+      const scopedSummary = Array.isArray(task.allowedTools)
+        ? summary.filter(t => task.allowedTools.includes(t.name))
+        : summary;
+      const allowed = new Set(scopedSummary.map(t => t.name));
       return {
-        toolSummary: summary,
-        allowedTools: allowed.size > 0 ? allowed : defaultToolSet
+        toolSummary: scopedSummary,
+        allowedTools: Array.isArray(task.allowedTools) ? allowed : (allowed.size > 0 ? allowed : defaultToolSet)
       };
     } catch {
-      return { toolSummary: [], allowedTools: defaultToolSet };
+      return {
+        toolSummary: [],
+        allowedTools: Array.isArray(task.allowedTools) ? new Set(task.allowedTools) : defaultToolSet
+      };
     }
   }
 
@@ -365,6 +378,8 @@ function createAgentLoop({
           await effectiveDispatch({
             taskId,
             ownerClientId: ownerCtx.ownerClientId,
+            requesterClientId: ownerCtx.requesterClientId || null,
+            requesterGeneration: ownerCtx.requesterGeneration || null,
             method: 'tools/call',
             params: { name: 'maple_host_job', arguments: { action: 'cancel', jobId: activeJobId } }
           });
@@ -421,6 +436,8 @@ function createAgentLoop({
       toolPromise = effectiveDispatch({
         taskId,
         ownerClientId: ownerCtx.ownerClientId,
+        requesterClientId: ownerCtx.requesterClientId || null,
+        requesterGeneration: ownerCtx.requesterGeneration || null,
         method: 'tools/call',
         params: { name: step.tool, arguments: effectiveArgs }
       });
@@ -489,6 +506,8 @@ function createAgentLoop({
             const pollReply = await effectiveDispatch({
               taskId,
               ownerClientId: ownerCtx.ownerClientId,
+              requesterClientId: ownerCtx.requesterClientId || null,
+              requesterGeneration: ownerCtx.requesterGeneration || null,
               method: 'tools/call',
               params: { name: 'maple_host_job', arguments: { action: 'status', jobId } }
             });
@@ -926,7 +945,7 @@ function createAgentLoop({
 
   function enqueue(taskId, trustedOwnerContext) {
     if (shuttingDown) {
-      return Promise.reject(new Error('agent_loop_shutting_down'));
+      throw new Error('agent_loop_shutting_down');
     }
     if (activeRuns.has(taskId)) {
       return activeRuns.get(taskId).promise;
@@ -978,6 +997,7 @@ function createAgentLoop({
   return Object.freeze({
     enqueue,
     isRunning: taskId => activeRuns.has(taskId),
+    isAccepting: () => !shuttingDown,
     getActiveRunCount: () => activeRuns.size,
     shutdown
   });

@@ -90,14 +90,13 @@ function stableJson(value) {
   return '{' + keys.map(k => JSON.stringify(k) + ':' + stableJson(value[k])).join(',') + '}';
 }
 
-function computeSpecHash({ goal, source, budgets, plan }) {
-  return crypto.createHash('sha256').update(stableJson({
-    schema: TASK_SCHEMA,
-    goal,
-    source,
-    budgets,
-    plan: plan || []
-  }), 'utf8').digest('hex');
+function computeSpecHash({ goal, source, budgets, plan, providerId = null, allowFallback = true, allowedTools = null }) {
+  const spec = { schema: TASK_SCHEMA, goal, source, budgets, plan: plan || [] };
+  // Preserve pre-bridge idempotency hashes for existing default tasks.
+  if (providerId) spec.providerId = providerId;
+  if (allowFallback === false) spec.allowFallback = false;
+  if (Array.isArray(allowedTools)) spec.allowedTools = allowedTools;
+  return crypto.createHash('sha256').update(stableJson(spec), 'utf8').digest('hex');
 }
 
 function validateTransition(fromState, toState) {
@@ -173,7 +172,23 @@ function requireAuthContext(context) {
   }
   const ownerClientId = context.ownerClientId.trim();
   const source = context.source && VALID_SOURCES.has(context.source) ? context.source : 'control_center_chat';
-  return { ownerClientId, source };
+  const requesterClientId = typeof context.requesterClientId === 'string' && context.requesterClientId.trim()
+    ? context.requesterClientId.trim() : null;
+  const requesterGeneration = Number.isSafeInteger(context.requesterGeneration) && context.requesterGeneration > 0
+    ? context.requesterGeneration : null;
+  if (source === 'mcp_delegation' && (!requesterClientId || !requesterGeneration)) {
+    throw new Error('authenticated_mcp_requester_required');
+  }
+  if (source === 'mcp_delegation' && ownerClientId !== `mcp:${requesterClientId}:${requesterGeneration}`) {
+    throw new Error('mcp_task_owner_binding_mismatch');
+  }
+  const providerId = typeof context.providerId === 'string' && context.providerId.trim()
+    ? context.providerId.trim() : null;
+  const allowFallback = context.allowFallback === false ? false : true;
+  const allowedTools = Array.isArray(context.allowedTools)
+    ? [...new Set(context.allowedTools.filter(x => typeof x === 'string').map(x => x.trim()).filter(Boolean))].slice(0, 50)
+    : null;
+  return { ownerClientId, source, requesterClientId, requesterGeneration, providerId, allowFallback, allowedTools };
 }
 
 function createTaskEngine({
@@ -237,7 +252,7 @@ function createTaskEngine({
 
   function createTask({ goal, requestKey = null, budgets = null, plan = [], linkedJobRefs = [] } = {}, context) {
     assertOpen();
-    const { ownerClientId, source } = requireAuthContext(context);
+    const { ownerClientId, source, requesterClientId, requesterGeneration, providerId, allowFallback, allowedTools } = requireAuthContext(context);
     if (typeof goal !== 'string' || !goal.trim() || goal.trim().length > 2000) {
       throw new Error('invalid_task_goal');
     }
@@ -254,7 +269,7 @@ function createTaskEngine({
 
     const normalizedBudgets = normalizeBudgets(budgets || {});
     const cleanPlan = sanitizeValue(plan);
-    const specHash = computeSpecHash({ goal: cleanGoal, source, budgets: normalizedBudgets, plan: cleanPlan });
+    const specHash = computeSpecHash({ goal: cleanGoal, source, budgets: normalizedBudgets, plan: cleanPlan, providerId, allowFallback, allowedTools });
     const ts = now();
     const taskId = `tsk_${crypto.randomBytes(10).toString('hex')}`;
 
@@ -265,6 +280,11 @@ function createTaskEngine({
       specHash,
       ownerClientId,
       source,
+      requesterClientId,
+      requesterGeneration,
+      providerId,
+      allowFallback,
+      allowedTools: allowedTools ? sanitizeValue(allowedTools) : null,
       goal: cleanGoal,
       status: TASK_STATES.CREATED,
       activeStepId: null,

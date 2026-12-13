@@ -16,6 +16,7 @@ const { createAuthzEngine } = require('../src/authz-engine.cjs');
 const { createAuditLogger } = require('../src/audit-log.cjs');
 const { createControlApiServer, SESSION_COOKIE_NAME } = require('../src/control-api.cjs');
 const { createRemoteOAuthGateway } = require('../src/remote-oauth-gateway.cjs');
+const { createTestCredentialResolver } = require('./remote-oauth-credential-fixture.cjs');
 const volumePolicy = require('../src/volume-policy.cjs');
 
 function makeSafeDir(prefix) {
@@ -58,7 +59,7 @@ test('Phase 4.2A: task creation, owner isolation, idempotency, ACLs, atomic reco
     const engine = createTaskEngine({ taskStore: store, now: () => clock });
 
     const ownerA = { ownerClientId: 'owner-control-center', source: 'control_center_chat' };
-    const ownerB = { ownerClientId: 'chatgpt', source: 'mcp_delegation' };
+    const ownerB = { ownerClientId: 'mcp:chatgpt:1', source: 'mcp_delegation', requesterClientId: 'chatgpt', requesterGeneration: 1 };
 
     // Validation
     assert.throws(() => engine.createTask({ goal: '   ' }, ownerA), /invalid_task_goal/);
@@ -254,10 +255,12 @@ test('Phase 4.2A Control API & SSE: auth/CSRF, concurrent idempotency, cross-own
     const authzEngine = createAuthzEngine({ grantStore, tokenStore, policyStore, auditLogger, driveProbe: mockDrives });
     const taskStore = createTaskStore({ coordinationDir: coordDir });
     taskEngine = createTaskEngine({ taskStore, auditLogger });
+    const agentLoopStub = { enqueue: null };
     const gemini = tokenStore.provisionClient({ clientId: 'gemini-web', name: 'Gemini Web' });
+    const resolveMapleCredential = createTestCredentialResolver({ tokenStore, clientId: 'gemini-web', token: gemini.token });
 
     controlApi = createControlApiServer({
-      policyStore, grantStore, tokenStore, authzEngine, auditLogger, oauthStore, taskEngine,
+      policyStore, grantStore, tokenStore, authzEngine, auditLogger, oauthStore, taskEngine, agentLoop: agentLoopStub,
       maxSseClients: 2,
       host: '127.0.0.1', port: 0
     });
@@ -280,6 +283,16 @@ test('Phase 4.2A Control API & SSE: auth/CSRF, concurrent idempotency, cross-own
       body: { goal: 'no csrf' }
     })).statusCode, 403);
 
+    // Missing dispatcher must fail honestly without persisting a task.
+    const unavailable = await httpReq(addr.port, {
+      method: 'POST', urlPath: '/api/v1/tasks', headers: authHeaders,
+      body: { goal: 'This must not be accepted without a dispatcher' }
+    });
+    assert.equal(unavailable.statusCode, 503);
+    assert.equal(JSON.parse(unavailable.body).error, 'dispatcher_unavailable');
+    assert.equal(taskEngine.listTasks({ ownerClientId: 'owner-control-center', source: 'control_center_chat' }).total, 0);
+    let enqueueCalls = 0;
+    agentLoopStub.enqueue = () => { enqueueCalls += 1; return Promise.resolve(); };
     // Concurrent duplicate idempotent submissions -> strictly one task created!
     const [c1, c2] = await Promise.all([
       httpReq(addr.port, { method: 'POST', urlPath: '/api/v1/tasks', headers: authHeaders, body: { goal: 'Concurrent goal', requestKey: 'idem-concurrent-1' } }),
@@ -289,10 +302,11 @@ test('Phase 4.2A Control API & SSE: auth/CSRF, concurrent idempotency, cross-own
     const j2 = JSON.parse(c2.body);
     assert.equal(j1.task.taskId, j2.task.taskId);
     assert.equal([c1.statusCode, c2.statusCode].sort().join(','), '200,201');
+    assert.equal(enqueueCalls, 1, 'only the newly created idempotent task is enqueued');
     const taskId = j1.task.taskId;
 
     // Cross-owner task created by chatgpt -> owner-control-center cannot read/cancel/events
-    const chatgptTask = taskEngine.createTask({ goal: 'ChatGPT private task' }, { ownerClientId: 'chatgpt', source: 'mcp_delegation' }).task;
+    const chatgptTask = taskEngine.createTask({ goal: 'ChatGPT private task' }, { ownerClientId: 'mcp:chatgpt:1', source: 'mcp_delegation', requesterClientId: 'chatgpt', requesterGeneration: 1 }).task;
     assert.equal((await httpReq(addr.port, { method: 'GET', urlPath: `/api/v1/tasks/${chatgptTask.taskId}`, headers: authHeaders })).statusCode, 403);
     assert.equal((await httpReq(addr.port, { method: 'GET', urlPath: `/api/v1/tasks/${chatgptTask.taskId}/events`, headers: authHeaders })).statusCode, 403);
     assert.equal((await httpReq(addr.port, { method: 'POST', urlPath: `/api/v1/tasks/${chatgptTask.taskId}/cancel`, headers: authHeaders, body: {} })).statusCode, 403);
@@ -347,9 +361,10 @@ test('Phase 4.2A Control API & SSE: auth/CSRF, concurrent idempotency, cross-own
       publicUrl: 'https://maple-p42a-test.example.com',
       hubUrl: 'http://127.0.0.1:47821/mcp',
       mapleClientId: 'gemini-web',
-      mapleInternalToken: gemini.token,
+      resolveMapleCredential,
       oauthStore, tokenStore, auditLogger,
       host: '127.0.0.1', port: 0,
+      allowLoopbackHost: true,
       approveConsent: async () => ({ status: 'DENIED' })
     });
     const gwAddr = await remoteGw.listen();
@@ -507,7 +522,7 @@ test('Phase 4.2A Cancellation Hardening: authoritative termination verification,
     // Operation finishes while cancellation is still awaiting stop receipt
     const completedFirst = engine.transitionTask(tRace.taskId, { toStatus: TASK_STATES.COMPLETED, reason: 'finished_before_kill' }, owner);
     assert.equal(completedFirst.status, TASK_STATES.COMPLETED);
-    // Now cancel hook resolves — Phase 3 MUST preserve COMPLETED and never overwrite with CANCELLED
+    // Now cancel hook resolves  EPhase 3 MUST preserve COMPLETED and never overwrite with CANCELLED
     raceGate.resolve({ stopped: true });
     const raceCancelResult = await pRaceCancel;
     assert.equal(raceCancelResult.status, TASK_STATES.COMPLETED);

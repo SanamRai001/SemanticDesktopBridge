@@ -6,7 +6,10 @@
 const crypto = require('node:crypto');
 const http = require('node:http');
 
+
+
 const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([
+  '2026-07-28',
   '2025-11-25',
   '2025-06-18',
   '2025-03-26',
@@ -100,6 +103,97 @@ function readBoundedBody(req, maxBytes) {
   });
 }
 
+function decodeMcpNameHeader(value) {
+  if (typeof value !== 'string' || !value) return { ok: false };
+  const prefix = '=?base64?';
+  const suffix = '?=';
+  const hasPrefix = value.startsWith(prefix);
+  const hasSuffix = value.endsWith(suffix);
+  if (hasPrefix || hasSuffix) {
+    if (!hasPrefix || !hasSuffix) return { ok: false };
+    const encoded = value.slice(prefix.length, -suffix.length);
+    if (!encoded || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) {
+      return { ok: false };
+    }
+    try {
+      const bytes = Buffer.from(encoded, 'base64');
+      if (bytes.toString('base64') !== encoded) return { ok: false };
+      return { ok: true, value: new TextDecoder('utf-8', { fatal: true }).decode(bytes) };
+    } catch {
+      return { ok: false };
+    }
+  }
+  if (!/^[\x20-\x7E\t]+$/.test(value) || value.trim() !== value) return { ok: false };
+  return { ok: true, value };
+}
+
+function validateModernMcpRequest(req, msg) {
+  const protocolHeader = typeof req.headers['mcp-protocol-version'] === 'string' ? req.headers['mcp-protocol-version'].trim() : '';
+  if (protocolHeader !== '2026-07-28') return { ok: false, reason: 'protocol_version_header_missing_or_mismatched' };
+  const accept = String(req.headers.accept || '').split(',').map(part => {
+    const [mediaType, ...params] = part.trim().split(';');
+    const qParam = params.map(p => p.trim()).find(p => /^q=/i.test(p));
+    const quality = qParam ? Number(qParam.slice(2)) : 1;
+    return mediaType && Number.isFinite(quality) && quality > 0 && quality <= 1
+      ? mediaType.trim().toLowerCase()
+      : null;
+  }).filter(Boolean);
+  if (!accept.includes('application/json') || !accept.includes('text/event-stream')) {
+    return { ok: false, reason: 'accept_header_must_support_json_and_sse' };
+  }
+
+  const meta = msg?.params && typeof msg.params === 'object' && !Array.isArray(msg.params)
+    ? msg.params._meta
+    : null;
+  if (!meta || meta['io.modelcontextprotocol/protocolVersion'] !== '2026-07-28') {
+    return { ok: false, reason: 'protocol_version_metadata_mismatch' };
+  }
+
+  const clientCapabilities = meta['io.modelcontextprotocol/clientCapabilities'];
+  if (!clientCapabilities || typeof clientCapabilities !== 'object' || Array.isArray(clientCapabilities)) {
+    return { ok: false, reason: 'client_capabilities_missing_or_invalid' };
+  }
+  const clientInfo = meta['io.modelcontextprotocol/clientInfo'];
+  if (clientInfo !== undefined && (!clientInfo || typeof clientInfo !== 'object' || Array.isArray(clientInfo))) {
+    return { ok: false, reason: 'client_info_invalid' };
+  }
+
+  const methodHeader = req.headers['mcp-method'];
+  if (typeof methodHeader !== 'string' || methodHeader !== msg.method || !/^[\x21-\x7E]+$/.test(methodHeader)) {
+    return { ok: false, reason: 'method_header_mismatch' };
+  }
+
+  if (['tools/call', 'resources/read', 'prompts/get'].includes(msg.method)) {
+    const bodyName = msg.method === 'resources/read' ? msg.params?.uri : msg.params?.name;
+    const headerName = decodeMcpNameHeader(req.headers['mcp-name']);
+    if (typeof bodyName !== 'string' || !headerName.ok || headerName.value !== bodyName) {
+      return { ok: false, reason: 'name_header_mismatch' };
+    }
+  }
+
+  return {
+    ok: true,
+    metadata: {
+      clientInfo: meta['io.modelcontextprotocol/clientInfo'] ?? null,
+      clientCapabilities: meta['io.modelcontextprotocol/clientCapabilities'] ?? null
+    }
+  };
+}
+
+function decorateModernMcpReply(reply, method) {
+  if (!reply || !reply.result || typeof reply.result !== 'object' || Array.isArray(reply.result)) return reply;
+  const result = {
+    ...reply.result,
+    resultType: reply.result.resultType || 'complete',
+    ...(reply.result._meta && typeof reply.result._meta === 'object' && !Array.isArray(reply.result._meta) ? { _meta: reply.result._meta } : {})
+  };
+  if (['server/discover', 'tools/list', 'resources/list', 'resources/templates/list', 'prompts/list', 'resources/read'].includes(method)) {
+    result.ttlMs = 0;
+    result.cacheScope = 'private';
+  }
+  return { ...reply, result };
+}
+
 function createHubHttpServer({
   runtime,
   tokenStore,
@@ -150,13 +244,34 @@ function createHubHttpServer({
     return evicted;
   }
 
+  function evictIdleSessionForCapacity() {
+    let candidate = null;
+    for (const session of sessions.values()) {
+      if ((session.activeRequests || 0) !== 0 || session.sseStreams.size !== 0) continue;
+      if (!candidate || session.lastSeenAt < candidate.lastSeenAt) candidate = session;
+    }
+    if (!candidate) return false;
+    destroySession(candidate.sessionId, candidate);
+    return true;
+  }
+
   function pruneExpiredSessions(now = Date.now()) {
     for (const [id, session] of sessions) {
-      if (now - session.lastSeenAt > sessionTtlMs) {
+      if ((session.activeRequests || 0) === 0 && session.sseStreams.size === 0 && now - session.lastSeenAt > sessionTtlMs) {
         destroySession(id, session);
       }
     }
     evictRevokedSessions();
+  }
+
+  async function handleSessionMessage(session, msg, ctx) {
+    session.activeRequests += 1;
+    try {
+      return await runtime.handleMessage(msg, ctx);
+    } finally {
+      session.lastSeenAt = Date.now();
+      session.activeRequests = Math.max(0, session.activeRequests - 1);
+    }
   }
 
   const sweepIntervalMs = Math.max(50, Math.min(60000, Number.isInteger(revocationCheckMs) ? revocationCheckMs : 5000, sessionTtlMs));
@@ -215,11 +330,28 @@ function createHubHttpServer({
       });
       return;
     }
+    // Credential generation binds the requester principal; it is server-side state
+    // and never client-supplied.
+    const activeClient = tokenStore.getActiveClient(auth.clientId);
+    const clientGeneration = activeClient.ok ? activeClient.generation : undefined;
 
     // Validate optional MCP-Protocol-Version header when supplied.
     const headerProtocol = req.headers['mcp-protocol-version'];
     if (headerProtocol !== undefined && !SUPPORTED_PROTOCOL_VERSIONS.includes(String(headerProtocol))) {
-      sendJson(res, 400, { error: 'unsupported_protocol_version', supported: SUPPORTED_PROTOCOL_VERSIONS });
+      sendJson(res, 400, {
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32022, message: 'Unsupported protocol version', data: { supported: SUPPORTED_PROTOCOL_VERSIONS, requested: String(headerProtocol) } }
+      });
+      return;
+    }
+
+    const isModernProtocol = String(headerProtocol || '').trim() === '2026-07-28';
+    const hasModernHeaders = headerProtocol === undefined &&
+      (typeof req.headers['mcp-method'] === 'string' || typeof req.headers['mcp-name'] === 'string' ||
+        Object.keys(req.headers).some(name => name.toLowerCase().startsWith('mcp-param-')));
+    if ((isModernProtocol || hasModernHeaders) && req.method !== 'POST') {
+      sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
       return;
     }
 
@@ -279,7 +411,7 @@ function createHubHttpServer({
       });
       res.write(': maple-hub-connected\n\n');
       session.sseStreams.add(res);
-      req.on('close', () => {
+      res.once('close', () => {
         session.sseStreams.delete(res);
       });
       return;
@@ -333,6 +465,81 @@ function createHubHttpServer({
       return;
     }
 
+    const isModernRequest = isModernProtocol || hasModernHeaders ||
+      msg.params?._meta?.['io.modelcontextprotocol/protocolVersion'] === '2026-07-28';
+    if (isModernRequest) {
+      const validation = validateModernMcpRequest(req, msg);
+      if (!validation.ok) {
+        if (validation.reason === 'accept_header_must_support_json_and_sse') {
+          sendJson(res, 406, { error: 'not_acceptable', required: 'application/json, text/event-stream' });
+          return;
+        }
+        sendJson(res, 400, {
+          jsonrpc: '2.0',
+          id: Object.hasOwn(msg, 'id') ? msg.id : null,
+          error: { code: -32020, message: 'Header mismatch: ' + validation.reason }
+        });
+        return;
+      }
+      if (!Object.hasOwn(msg, 'id')) {
+        sendJson(res, 400, {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32600, message: 'Client notifications are not supported by this Streamable HTTP revision' }
+        });
+        return;
+      }
+      if (msg.method === 'initialize' || msg.method === 'notifications/initialized' || msg.method === 'ping') {
+        sendJson(res, 404, {
+          jsonrpc: '2.0',
+          id: msg.id,
+          error: { code: -32601, message: 'method_not_found' }
+        });
+        return;
+      }
+      const ctx = Object.freeze({
+        transport: 'http',
+        clientId: auth.clientId,
+        clientName: auth.name,
+        sessionId: null,
+        authenticated: true,
+        clientGeneration,
+        protocolVersion: '2026-07-28',
+        clientInfo: validation.metadata.clientInfo,
+        clientCapabilities: validation.metadata.clientCapabilities
+      });
+      let reply;
+      try {
+        if (msg.method === 'server/discover') {
+          const params = msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params) ? msg.params : {};
+          if (Object.keys(params).some(key => key !== '_meta')) {
+            sendJson(res, 400, { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Invalid params' } });
+            return;
+          }
+          reply = {
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              supportedVersions: SUPPORTED_PROTOCOL_VERSIONS,
+              capabilities: { tools: {} },
+              instructions: 'Maple provides local automation tools. Every request is authenticated and every operation remains subject to Maple authorization.'
+            }
+          };
+        } else {
+          reply = await runtime.handleMessage(msg, ctx);
+        }
+      } catch {
+        sendJson(res, 500, { jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'request_failed' } });
+        return;
+      }
+      const modernReply = decorateModernMcpReply(reply, msg.method);
+      const statusCode = modernReply?.error?.code === -32601 ? 404 : 200;
+      sendJson(res, statusCode, modernReply || { jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'empty_gateway_reply' } }, {
+        'MCP-Protocol-Version': '2026-07-28'
+      });
+      return;
+    }
+
     pruneExpiredSessions();
 
     // Initialize creates a new client-bound MCP session ONLY after runtime initialization succeeds (M4).
@@ -341,7 +548,7 @@ function createHubHttpServer({
         sendJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'initialize requires id' } });
         return;
       }
-      if (sessions.size + pendingInitializes >= maxSessions) {
+      if (sessions.size + pendingInitializes >= maxSessions && !evictIdleSessionForCapacity()) {
         sendJson(res, 503, { error: 'max_sessions_reached' });
         return;
       }
@@ -352,7 +559,8 @@ function createHubHttpServer({
         clientId: auth.clientId,
         clientName: auth.name,
         sessionId,
-        authenticated: true
+        authenticated: true,
+        clientGeneration
       });
       pendingInitializes += 1;
       let reply;
@@ -375,6 +583,7 @@ function createHubHttpServer({
         protocolVersion: negotiatedVersion,
         createdAt: Date.now(),
         lastSeenAt: Date.now(),
+        activeRequests: 0,
         sseStreams: new Set()
       };
       sessions.set(sessionId, session);
@@ -413,7 +622,7 @@ function createHubHttpServer({
 
     // Notifications (no id) return 202 Accepted.
     if (!Object.hasOwn(msg, 'id')) {
-      await runtime.handleMessage(msg, ctx);
+      await handleSessionMessage(session, msg, ctx);
       res.writeHead(202, {
         'Cache-Control': 'no-store',
         'Mcp-Session-Id': sessionId,
@@ -423,7 +632,7 @@ function createHubHttpServer({
       return;
     }
 
-    const reply = await runtime.handleMessage(msg, ctx);
+    const reply = await handleSessionMessage(session, msg, ctx);
     sendJson(res, 200, reply || { jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'empty_gateway_reply' } }, {
       'Mcp-Session-Id': sessionId,
       'MCP-Protocol-Version': session.protocolVersion

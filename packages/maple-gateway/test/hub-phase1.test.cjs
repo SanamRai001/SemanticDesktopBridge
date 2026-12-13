@@ -314,8 +314,18 @@ test('isolated Single Maple Hub serves two concurrent clients, enforces Phase 1 
       mcpPost(clientA.token, { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'maple_status', arguments: {} } }, sessionA, '2025-11-25'),
       mcpPost(clientB.token, { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'maple_status', arguments: {} } }, sessionB, '2025-03-26')
     ]);
-    assert.equal(JSON.parse(listA.body).result.tools.length, 50, 'Client A must see all 50 tools');
-    assert.equal(JSON.parse(listB.body).result.tools.length, 50, 'Client B must see all 50 tools');
+    const toolsA = JSON.parse(listA.body).result.tools;
+    const toolsB = JSON.parse(listB.body).result.tools;
+    const namesA = new Set(toolsA.map(tool => tool.name));
+    const namesB = new Set(toolsB.map(tool => tool.name));
+    assert.deepEqual([...namesA].sort(), [...namesB].sort(), 'HTTP discovery must be consistent across authenticated clients');
+    for (const required of ['maple_status', 'maple_dev_repos', 'maple_dev_git', 'maple_dev_search', 'maple_dev_read_file', 'maple_dev_check', 'maple_rank_session', 'maple_repo_status', 'maple_windows_diagnostic', 'maple_media_status', 'maple_playwright_preflight']) {
+      assert.ok(namesA.has(required), `HTTP catalog missing supported tool: ${required}`);
+    }
+    for (const deferred of ['maple_dev_git_commit', 'maple_dev_git_push_review', 'maple_terminal', 'maple_foreground_app_status']) {
+      assert.ok(!namesA.has(deferred), `HTTP catalog must omit deferred tool: ${deferred}`);
+    }
+    assert.deepEqual(toolsA.find(tool => tool.name === 'maple_dev_check').inputSchema.properties.operation.enum, ['git_diff_check', 'node_syntax']);
 
     const statusPayloadA = JSON.parse(JSON.parse(statusA.body).result.content[0].text);
     const statusPayloadB = JSON.parse(JSON.parse(statusB.body).result.content[0].text);
@@ -386,7 +396,9 @@ test('isolated Single Maple Hub serves two concurrent clients, enforces Phase 1 
     assert.equal(proxyRes.status, 0, `proxy failed: stderr=${proxyRes.stderr}`);
     const proxyMsgs = proxyRes.stdout.trim().split(/\r?\n/).filter(Boolean).map(l => JSON.parse(l));
     const proxyById = new Map(proxyMsgs.map(m => [m.id, m]));
-    assert.equal(proxyById.get(2)?.result?.tools?.length, 50, 'stdio proxy must expose all 50 tools');
+    const proxyTools = proxyById.get(2)?.result?.tools || [];
+    const proxyNames = new Set(proxyTools.map(tool => tool.name));
+    assert.deepEqual([...proxyNames].sort(), [...namesA].sort(), 'stdio HTTP proxy must expose the same transport-filtered catalog as direct HTTP');
     assert.equal(JSON.parse(proxyById.get(3).result.content[0].text).authenticatedClient.clientId, 'claude-desktop');
     // Proxy must have cleanly terminated its own session on stdin close (leaving only sessionA and sessionB)
     assert.equal(hub.getSessionCount(), 2, 'proxy must DELETE its session on stdin close');
@@ -452,8 +464,7 @@ test('Phase 1.1 mixed-action HTTP policy matrix, M1 select block, and maple_proj
     ['maple_managed_process', 'maple_managed_process', { action: 'list_reviewed' }],
     ['maple_desktop', 'maple_desktop', { action: 'list' }],
     ['maple_browser', 'maple_browser', { action: 'status' }],
-    ['maple_browser', 'maple_browser', { action: 'existing_status' }],
-    ['maple_feedback', 'maple_feedback', { action: 'status' }]
+    ['maple_browser', 'maple_browser', { action: 'existing_status' }]
   ];
   for (const [canonical, raw, args] of allowedCases) {
     assert.equal(checkHttpPhase1Policy(canonical, raw, args).allowed, true, `expected allowed: ${raw} ${JSON.stringify(args)}`);
@@ -500,8 +511,11 @@ test('Phase 1.1 mixed-action HTTP policy matrix, M1 select block, and maple_proj
     ['maple_desktop', 'maple_desktop', { action: 'invoke' }],
     ['maple_desktop', 'maple_desktop', { action: 'set_text' }],
     ['maple_desktop', 'maple_desktop', { action: 'release' }],
-    ['maple_feedback', 'maple_feedback', { action: 'submit' }],
-    ['maple_feedback', 'maple_feedback', { action: 'read' }]
+    ['maple_feedback', 'maple_feedback', {
+      action: 'report',
+      report: { requestKey: 'a'.repeat(32), kind: 'bug', severity: 'low', tool: 'maple_status', title: 'status test', observed: 'status unavailable' }
+    }],
+    ['maple_feedback', 'maple_feedback', { action: 'list' }]
   ];
   for (const [canonical, raw, args] of blockedCases) {
     assert.equal(checkHttpPhase1Policy(canonical, raw, args).allowed, false, `expected blocked: ${raw} ${JSON.stringify(args)}`);
@@ -773,6 +787,100 @@ test('Phase 1.1 autonomyMode persistent config validation, preservation, and non
   }
 });
 
+test('HTTP adapter keeps controlled write actions behind the default-off Tier B gate before authorization', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maple-http-audit-boundary-'));
+  const previousAuditDir = process.env.MAPLE_AUDIT_DIR;
+  const auditDir = path.join(dir, 'audit-path-blocker');
+  let hub = null;
+
+  try {
+    // Make audit storage unavailable. The HTTP Tier B gate must reject this
+    // controlled write before it reaches canonical authorization or execution.
+    fs.writeFileSync(auditDir, 'not-a-directory', 'utf8');
+    process.env.MAPLE_AUDIT_DIR = auditDir;
+
+    const tokenStore = createHubTokenStore({
+      storePath: path.join(dir, 'coord', 'hub-clients.json')
+    });
+    const client = tokenStore.provisionClient({
+      clientId: 'http-audit-boundary',
+      name: 'HTTP Audit Boundary'
+    });
+    const runtime = createGatewayRuntime({
+      onStderr: () => {},
+      tokenStore,
+      httpDevWritesEnabled: false
+    });
+    hub = createHubHttpServer({
+      runtime,
+      tokenStore,
+      host: '127.0.0.1',
+      port: 0,
+      maxBodyBytes: 8192
+    });
+    const addr = await hub.listen();
+
+    const mcpPost = (message, sessionId = null, protocol = '2025-11-25') => rawHttpRequest({
+      port: addr.port,
+      method: 'POST',
+      urlPath: '/mcp',
+      headers: {
+        Host: `127.0.0.1:${addr.port}`,
+        Authorization: `Bearer ${client.token}`,
+        'Content-Type': 'application/json',
+        ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
+        ...(protocol ? { 'MCP-Protocol-Version': protocol } : {})
+      },
+      body: JSON.stringify(message)
+    });
+
+    const initialized = await mcpPost({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'audit-boundary-test', version: '1' } }
+    }, null, null);
+    assert.equal(initialized.statusCode, 200);
+    const sessionId = initialized.headers['mcp-session-id'];
+    assert.ok(sessionId);
+
+    const listed = await mcpPost({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/list',
+      params: {}
+    }, sessionId);
+    assert.equal(listed.statusCode, 200);
+    const listedTools = JSON.parse(listed.body).result.tools;
+    assert.equal(
+      listedTools.some(tool => tool.name === 'maple_dev_replace_text'),
+      false,
+      'controlled source writes must not be advertised over default HTTP Tier A'
+    );
+
+    const attemptedWrite = await mcpPost({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'maple_dev_replace_text',
+        arguments: { repo: 'demo', path: 'src/example.cjs', oldText: 'before', newText: 'after' }
+      }
+    }, sessionId);
+    assert.equal(attemptedWrite.statusCode, 200);
+    const body = JSON.parse(JSON.parse(attemptedWrite.body).result.content[0].text);
+    assert.equal(body.status, 'BLOCKED');
+    assert.equal(body.reason, 'http_privileged_action_requires_phase2_client_scoping');
+    assert.equal(body.httpPolicy, 'PHASE2_TIER_A_READ_ONLY_DEFAULT');
+    assert.equal(fs.readFileSync(auditDir, 'utf8'), 'not-a-directory', 'the rejected action must not reach the authorization audit writer or execution handler');
+  } finally {
+    if (hub) await hub.close({ shutdownRuntime: true });
+    if (previousAuditDir === undefined) delete process.env.MAPLE_AUDIT_DIR;
+    else process.env.MAPLE_AUDIT_DIR = previousAuditDir;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Phase 1.1 hub-server.cjs CLI provisioning/revocation/listing and clean shutdown without orphan child', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maple-hub-cli-'));
   const storePath = path.join(dir, 'hub-clients.json');
@@ -837,6 +945,144 @@ test('Phase 1.1 hub-server.cjs CLI provisioning/revocation/listing and clean shu
       /ECONNREFUSED|ECONNRESET/
     );
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test('Hub capacity evicts only idle sessions and tracks live SSE response lifetime', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maple-hub-capacity-'));
+  const tokenStore = createHubTokenStore({ storePath: path.join(dir, 'hub-clients.json') });
+  const clients = ['capacity-a', 'capacity-b', 'capacity-c', 'capacity-d'].map(clientId =>
+    tokenStore.provisionClient({ clientId, name: clientId })
+  );
+
+  let releaseHeldRequest;
+  let markHeldRequestStarted;
+  const heldRequestStarted = new Promise(resolve => { markHeldRequestStarted = resolve; });
+  const heldRequestGate = new Promise(resolve => { releaseHeldRequest = resolve; });
+  const mockRuntime = {
+    gatewayVersion: '0.3.1',
+    autonomyMode: 'balanced',
+    handleMessage: async msg => {
+      if (msg.method === 'initialize') {
+        return {
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: { protocolVersion: '2025-11-25', capabilities: {}, serverInfo: { name: 'capacity-test', version: '1' } }
+        };
+      }
+      if (msg.method === 'hold') {
+        markHeldRequestStarted();
+        await heldRequestGate;
+      }
+      return { jsonrpc: '2.0', id: msg.id, result: { ok: true } };
+    },
+    shutdown: async () => ({ cleanupVerified: true })
+  };
+
+  const hub = createHubHttpServer({
+    runtime: mockRuntime,
+    tokenStore,
+    host: '127.0.0.1',
+    port: 0,
+    maxSessions: 2,
+    sessionTtlMs: 10000,
+    revocationCheckMs: 100
+  });
+  const addr = await hub.listen();
+  const request = (client, body, sessionId) => rawHttpRequest({
+    port: addr.port,
+    method: 'POST',
+    urlPath: '/mcp',
+    headers: {
+      Host: `127.0.0.1:${addr.port}`,
+      Authorization: `Bearer ${client.token}`,
+      'Content-Type': 'application/json',
+      ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {})
+    },
+    body: JSON.stringify(body)
+  });
+  const initialize = async client => {
+    const response = await request(client, {
+      jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' }
+    });
+    return response;
+  };
+  const openSse = (client, sessionId) => new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port: addr.port,
+      path: '/mcp',
+      method: 'GET',
+      headers: {
+        Host: `127.0.0.1:${addr.port}`,
+        Authorization: `Bearer ${client.token}`,
+        Accept: 'text/event-stream',
+        'Mcp-Session-Id': sessionId
+      }
+    }, res => {
+      res.once('data', () => {
+        const closedPromise = new Promise(done => res.once('close', done));
+        resolve({ req, res, closedPromise });
+      });
+    });
+    req.once('error', err => {
+      if (err.code !== 'ECONNRESET') reject(err);
+    });
+    req.end();
+  });
+
+  let sseA;
+  let sseC;
+  try {
+    // A is busy while B is idle: capacity pressure must evict B, never A.
+    const initA = await initialize(clients[0]);
+    const initB = await initialize(clients[1]);
+    assert.equal(initA.statusCode, 200);
+    assert.equal(initB.statusCode, 200);
+    const sidA = initA.headers['mcp-session-id'];
+    const sidB = initB.headers['mcp-session-id'];
+
+    const heldRequest = request(clients[0], { jsonrpc: '2.0', id: 2, method: 'hold' }, sidA);
+    await heldRequestStarted;
+
+    const initC = await initialize(clients[2]);
+    assert.equal(initC.statusCode, 200, 'an idle session should be evicted to admit a new client');
+    assert.equal(hub.getSessionCount(), 2);
+    const evictedB = await request(clients[1], { jsonrpc: '2.0', id: 3, method: 'ping' }, sidB);
+    assert.equal(evictedB.statusCode, 404, 'the idle session should have been evicted');
+    const activeAStillExists = await request(clients[0], { jsonrpc: '2.0', id: 4, method: 'ping' }, sidA);
+    assert.equal(activeAStillExists.statusCode, 200, 'the in-flight session must remain valid');
+    releaseHeldRequest();
+    assert.equal((await heldRequest).statusCode, 200);
+
+    // Live SSE streams make both sessions ineligible; after one response closes,
+    // that session becomes the only eligible capacity-eviction candidate.
+    const sidC = initC.headers['mcp-session-id'];
+    sseA = await openSse(clients[0], sidA);
+    sseC = await openSse(clients[2], sidC);
+
+    const blockedInit = await initialize(clients[3]);
+    assert.equal(blockedInit.statusCode, 503, 'capacity remains full while every session has a live SSE stream');
+
+    sseA.req.destroy();
+    await Promise.race([
+      sseA.closedPromise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('sse_close_not_observed')), 2000))
+    ]);
+
+    const initD = await initialize(clients[3]);
+    assert.equal(initD.statusCode, 200, 'closing an SSE response should make its session eligible for eviction');
+    const evictedA = await request(clients[0], { jsonrpc: '2.0', id: 5, method: 'ping' }, sidA);
+    assert.equal(evictedA.statusCode, 404);
+    const liveCStillExists = await request(clients[2], { jsonrpc: '2.0', id: 6, method: 'ping' }, sidC);
+    assert.equal(liveCStillExists.statusCode, 200, 'the session with a live SSE stream must remain valid');
+  } finally {
+    releaseHeldRequest();
+    if (sseA && !sseA.req.destroyed) sseA.req.destroy();
+    if (sseC && !sseC.req.destroyed) sseC.req.destroy();
+    await hub.close({ shutdownRuntime: false });
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

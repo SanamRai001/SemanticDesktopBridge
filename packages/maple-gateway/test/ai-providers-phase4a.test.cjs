@@ -28,6 +28,7 @@ const { createAuthzEngine } = require('../src/authz-engine.cjs');
 const { createAuditLogger } = require('../src/audit-log.cjs');
 const { createControlApiServer, SESSION_COOKIE_NAME } = require('../src/control-api.cjs');
 const { createRemoteOAuthGateway } = require('../src/remote-oauth-gateway.cjs');
+const { createTestCredentialResolver } = require('./remote-oauth-credential-fixture.cjs');
 const volumePolicy = require('../src/volume-policy.cjs');
 
 function makeSafeDir(prefix) {
@@ -309,6 +310,7 @@ test('Phase 4.1A Control API: safe metadata endpoints, zero secret leakage in re
       dpapiProvider: makeMockDpapi()
     });
     const gemini = tokenStore.provisionClient({ clientId: 'gemini-web', name: 'Gemini Web' });
+    const resolveMapleCredential = createTestCredentialResolver({ tokenStore, clientId: 'gemini-web', token: gemini.token });
 
     controlApi = createControlApiServer({
       policyStore, grantStore, tokenStore, authzEngine, auditLogger, oauthStore, providerStore,
@@ -400,9 +402,10 @@ test('Phase 4.1A Control API: safe metadata endpoints, zero secret leakage in re
       publicUrl: 'https://maple-p4a-test.example.com',
       hubUrl: 'http://127.0.0.1:47821/mcp',
       mapleClientId: 'gemini-web',
-      mapleInternalToken: gemini.token,
+      resolveMapleCredential,
       oauthStore, tokenStore, auditLogger,
       host: '127.0.0.1', port: 0,
+      allowLoopbackHost: true,
       approveConsent: async () => ({ status: 'DENIED' })
     });
     const gwAddr = await remoteGw.listen();

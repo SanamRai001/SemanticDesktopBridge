@@ -13,6 +13,7 @@ const { createAuditLogger } = require('../src/audit-log.cjs');
 const { createAuthzEngine } = require('../src/authz-engine.cjs');
 const { createOAuthStore } = require('../src/oauth-store.cjs');
 const { createRemoteOAuthGateway } = require('../src/remote-oauth-gateway.cjs');
+const { createTestCredentialResolver } = require('./remote-oauth-credential-fixture.cjs');
 const { createControlApiServer, SESSION_COOKIE_NAME } = require('../src/control-api.cjs');
 const volumePolicy = require('../src/volume-policy.cjs');
 
@@ -82,8 +83,28 @@ test('Phase 2 Control API: loopback-only auth, Host/Origin/CSRF defense, expiry/
     const oauthStore = createOAuthStore({ storePath: path.join(coordDir, 'oauth-store.json'), now: () => clock });
     const auditLogger = createAuditLogger({ dir: auditDir, enabled: true });
     const authzEngine = createAuthzEngine({ grantStore, tokenStore, policyStore, auditLogger, driveProbe: mockDrives, now: () => clock });
+    let runtimeRecord = {
+      schema: 'maple.runtime/1',
+      runId: '0123456789abcdef01234567',
+      startedAtMs: Date.now() + 60_000,
+      updatedAtMs: Date.now(),
+      generation: 7,
+      supervisorPid: process.pid,
+      components: [
+        {
+          role: 'hub', pid: process.pid, ppid: process.ppid, spawnedAtMs: Date.now(),
+          port: null, version: null, entry: 'hub-server.cjs', lifecycle: 'RUNNING'
+        },
+        {
+          role: 'ui', pid: 987654321, ppid: 0, spawnedAtMs: Date.now(),
+          port: 5174, version: null, entry: 'vite', lifecycle: 'RUNNING'
+        }
+      ]
+    };
+    const runtimeRegistry = { read: () => runtimeRecord };
 
     const gemini = tokenStore.provisionClient({ clientId: 'gemini-web', name: 'Gemini Web' });
+    const resolveMapleCredential = createTestCredentialResolver({ tokenStore, clientId: 'gemini-web', token: gemini.token });
 
     // Loopback-only enforcement
     assert.throws(() => createControlApiServer({
@@ -98,6 +119,23 @@ test('Phase 2 Control API: loopback-only auth, Host/Origin/CSRF defense, expiry/
       authzEngine,
       auditLogger,
       oauthStore,
+      runtimeRegistry,
+      isPidDeadFn: pid => pid === 987654321,
+      browseDiscoveredRepoFolders: requestedPath => ({
+        status: 'OK',
+        currentPath: requestedPath || null,
+        parentPath: null,
+        roots: [appDir],
+        entries: [{ name: 'MyApp', path: appDir, isGitRepository: true, isRoot: true }],
+        truncated: false,
+        executionAuthorized: false
+      }),
+      pickRepositoryFolder: async () => ({ status: 'SELECTED', path: appDir }),
+      selectDiscoveredRepo: async selectedPath => ({
+        status: 'OK',
+        project: { id: 'repo-picker-test', name: 'MyApp', path: selectedPath, branch: 'main' },
+        persistence: 'GATEWAY_PROCESS_ONLY'
+      }),
       staticDir: fs.existsSync(uiDistDir) ? uiDistDir : null,
       host: '127.0.0.1',
       port: 0,
@@ -106,9 +144,15 @@ test('Phase 2 Control API: loopback-only auth, Host/Origin/CSRF defense, expiry/
     });
     const ctlAddr = await controlApi.listen();
 
-    // 1. Unauthenticated access rejected (401)
+    // 1. Unauthenticated access rejected (401), including repository folder browsing.
     const unauth = await httpReq(ctlAddr.port, { method: 'GET', urlPath: '/api/v1/security/folders' });
     assert.equal(unauth.statusCode, 401);
+    const unauthBrowse = await httpReq(ctlAddr.port, { method: 'GET', urlPath: '/api/v1/security/repo-folders' });
+    assert.equal(unauthBrowse.statusCode, 401);
+    const unauthPicker = await httpReq(ctlAddr.port, { method: 'POST', urlPath: '/api/v1/security/repo-folder-picker', body: {} });
+    assert.equal(unauthPicker.statusCode, 401);
+    const unauthRuntime = await httpReq(ctlAddr.port, { method: 'GET', urlPath: '/api/v1/runtime' });
+    assert.equal(unauthRuntime.statusCode, 401);
 
     // 2. Wrong Host and wrong Origin rejected (403)
     const badHost = await httpReq(ctlAddr.port, {
@@ -143,6 +187,87 @@ test('Phase 2 Control API: loopback-only auth, Host/Origin/CSRF defense, expiry/
     assert.equal(loginRes.body.includes(controlApi.getBootstrapToken()), false, 'bootstrap token must never appear in response');
 
     const authHeaders = { Cookie: `${SESSION_COOKIE_NAME}=${sid}`, 'X-Maple-Csrf': loginBody.csrfToken };
+
+    const runtimeRes = await httpReq(ctlAddr.port, { method: 'GET', urlPath: '/api/v1/runtime', headers: authHeaders });
+    assert.equal(runtimeRes.statusCode, 200);
+    const runtimePayload = JSON.parse(runtimeRes.body);
+    assert.equal(runtimePayload.registry.status, 'degraded');
+    assert.equal(runtimePayload.supervisor.alive, true);
+    assert.equal(runtimePayload.hub.matchesRegistry, true);
+    assert.equal(runtimePayload.components.find(c => c.role === 'ui').alive, false);
+    assert.equal(runtimePayload.agentDispatcherAvailable, false);
+    assert.equal(runtimePayload.codeFreshness.status, 'current');
+    assert.deepEqual(runtimePayload.registry.reasonCodes, ['component_process_not_alive']);
+
+    const readRuntimeStatus = async () => {
+      const response = await httpReq(ctlAddr.port, { method: 'GET', urlPath: '/api/v1/runtime', headers: authHeaders });
+      assert.equal(response.statusCode, 200);
+      return JSON.parse(response.body);
+    };
+
+    // Source freshness is reported separately from supervisor/Hub liveness and registry health.
+    runtimeRecord = { ...runtimeRecord, startedAtMs: 0 };
+    let diagnostic = await readRuntimeStatus();
+    assert.equal(diagnostic.registry.status, 'degraded');
+    assert.equal(diagnostic.codeFreshness.status, 'stale');
+    assert.ok(diagnostic.registry.reasonCodes.includes('source_runtime_drift'));
+    assert.ok(diagnostic.registry.reasonCodes.includes('component_process_not_alive'));
+
+    // A dead supervisor has its own reason code.
+    runtimeRecord = { ...runtimeRecord, startedAtMs: Date.now() + 60_000, supervisorPid: 987654321 };
+    diagnostic = await readRuntimeStatus();
+    assert.ok(diagnostic.registry.reasonCodes.includes('supervisor_not_alive'));
+
+    // A Hub PID mismatch is distinct from a dead supervisor.
+    runtimeRecord = {
+      ...runtimeRecord,
+      supervisorPid: process.pid,
+      components: runtimeRecord.components.map(component =>
+        component.role === 'hub' ? { ...component, pid: 987654321 } : component)
+    };
+    diagnostic = await readRuntimeStatus();
+    assert.ok(diagnostic.registry.reasonCodes.includes('hub_pid_mismatch'));
+
+    // Unknown liveness is not misreported as a confirmed process failure.
+    runtimeRecord = {
+      ...runtimeRecord,
+      components: runtimeRecord.components.map(component =>
+        component.role === 'hub' ? { ...component, pid: process.pid } : component),
+      supervisorPid: null
+    };
+    diagnostic = await readRuntimeStatus();
+    assert.equal(diagnostic.registry.status, 'unknown');
+    assert.ok(diagnostic.registry.reasonCodes.includes('process_liveness_unknown'));
+
+    // Multiple simultaneous causes must all remain visible.
+    runtimeRecord = { ...runtimeRecord, supervisorPid: 987654321, startedAtMs: 0 };
+    diagnostic = await readRuntimeStatus();
+    assert.ok(diagnostic.registry.reasonCodes.includes('supervisor_not_alive'));
+    assert.ok(diagnostic.registry.reasonCodes.includes('source_runtime_drift'));
+
+    assert.equal(runtimeRes.body.includes(controlApi.getBootstrapToken()), false);
+    assert.equal(runtimeRes.body.includes(coordDir), false);
+
+    const browseFolders = await httpReq(ctlAddr.port, { method: 'GET', urlPath: '/api/v1/security/repo-folders', headers: authHeaders });
+    assert.equal(browseFolders.statusCode, 200);
+    const browsePayload = JSON.parse(browseFolders.body);
+    assert.equal(browsePayload.executionAuthorized, false);
+    assert.equal(browsePayload.entries[0].path, appDir);
+
+    const pickerRes = await httpReq(ctlAddr.port, {
+      method: 'POST', urlPath: '/api/v1/security/repo-folder-picker', headers: authHeaders, body: {}
+    });
+    assert.equal(pickerRes.statusCode, 200);
+    const pickerPayload = JSON.parse(pickerRes.body);
+    assert.equal(pickerPayload.repo.path, appDir);
+    assert.equal(pickerPayload.executionAuthorized, false);
+    assert.equal(pickerPayload.cancelled, false);
+
+    const pickerNoCsrf = await httpReq(ctlAddr.port, {
+      method: 'POST', urlPath: '/api/v1/security/repo-folder-picker',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${sid}` }, body: {}
+    });
+    assert.equal(pickerNoCsrf.statusCode, 403);
 
     // 4. CSRF defense: state-changing request WITHOUT X-Maple-Csrf -> 403
     const noCsrf = await httpReq(ctlAddr.port, {
@@ -298,12 +423,13 @@ test('Phase 2 Control API: loopback-only auth, Host/Origin/CSRF defense, expiry/
       publicUrl: 'https://maple-p2-test.example.com',
       hubUrl: 'http://127.0.0.1:47821/mcp',
       mapleClientId: 'gemini-web',
-      mapleInternalToken: gemini.token,
+      resolveMapleCredential,
       oauthStore,
       tokenStore,
       auditLogger,
       host: '127.0.0.1',
       port: 0,
+      allowLoopbackHost: true,
       approveConsent: async () => ({ status: 'DENIED' })
     });
     const gwAddr = await remoteGw.listen();
@@ -319,7 +445,7 @@ test('Phase 2 Control API: loopback-only auth, Host/Origin/CSRF defense, expiry/
       assert.ok(String(uiRoot.headers['content-type'] || '').includes('text/html'));
       assert.equal(uiRoot.headers['x-frame-options'], 'DENY');
       assert.ok(String(uiRoot.headers['content-security-policy'] || '').includes("default-src 'self'"));
-      assert.ok(uiRoot.body.includes('Maple — Security Center'));
+      assert.ok(uiRoot.body.includes('Maple') && uiRoot.body.includes('Security Center'), 'Control Center page title should identify Maple Security Center');
 
       const traversal = await httpReq(ctlAddr.port, { method: 'GET', urlPath: '/%2e%2e/package.json' });
       assert.equal(traversal.statusCode, 400, 'encoded path traversal must be blocked');

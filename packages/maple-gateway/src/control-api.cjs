@@ -14,11 +14,25 @@ const http = require('node:http');
 const path = require('node:path');
 const { createLiveProviderAdapterRegistry } = require('./ai-provider-adapters.cjs');
 const { scrubSecrets } = require('./provider-credential-store.cjs');
+const { derivePrincipal, SOURCE } = require('./requester-principal.cjs');
+const { MAX_TTL_MS } = require('./rank-wide-broker.cjs');
 const {
   RISK_RANK,
   ALLOWED_BOUNDED_NPM_SCRIPTS,
-  computeTestRecipeHash
+  computeTestRecipeHash,
+  OWNER_GRANTABLE_CAPABILITIES
 } = require('./authz-catalog.cjs');
+const {
+  CAPABILITY_METADATA,
+  PROFILE_DEFINITIONS,
+  resolveProfileCapabilities
+} = require('./authz-profiles.cjs');
+const {
+  validateSafeRelativeSubpath,
+  discoverTestTargets,
+  buildTestConstraints,
+  buildRepositoryTestConstraints
+} = require('./test-target-discovery.cjs');
 const {
   canonicalizeTargetPath,
   defaultGitRead,
@@ -26,6 +40,11 @@ const {
   isPathWithinRoot,
   PROTECTED_BRANCHES
 } = require('./grant-store.cjs');
+// Local Windows Yes/No consent dialog. This is the ONLY owner-approval mechanism used
+// for consent-gated grant issuance; a frontend boolean is never evidence of consent.
+const { requestRankApproval: requestLocalOwnerConsent } = require('./local-rank-approval.cjs');
+const { isPidDead } = require('./file-lock.cjs');
+const { verifyProcessRole, queryWindowsProcesses } = require('./process-identity.cjs');
 
 const STATIC_MIME = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -51,7 +70,6 @@ const MAX_ACTIVE_SESSIONS = 16;
 const SESSION_COOKIE_NAME = 'maple_ctl_sid';
 const LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost)(?::(\d+))?$/i;
 const SENSITIVE_FOLDER_CAPS = new Set(['write', 'create', 'delete', 'execute']);
-const OWNER_GRANTABLE_CAPABILITIES = new Set(['source.edit', 'tests.run', 'git.stage']);
 const ALLOWED_NPM_SCRIPT_SET = new Set(ALLOWED_BOUNDED_NPM_SCRIPTS);
 const MIN_OWNER_GRANT_TTL_MS = 60 * 1000;
 const MAX_OWNER_GRANT_TTL_MS = 8 * 60 * 60 * 1000;
@@ -191,31 +209,21 @@ function safeGrantView(g) {
     capability: g.capability,
     riskRank: g.rank ?? g.riskRank ?? 2,
     scope: g.scope ?? g.lifetime ?? null,
+    lifetime: typeof g.lifetime === 'string' ? g.lifetime : null,
     target: g.target,
     constraints: g.constraints ? {
       allowedTestOps: g.constraints.allowedTestOps ?? null,
       allowedNpmScripts: g.constraints.allowedNpmScripts ?? null,
       cwd: g.constraints.cwd ?? null,
       testPath: g.constraints.testPath ?? null,
-      recipePinned: Boolean(g.constraints.recipeHash)
+      recipePinned: Boolean(g.constraints.recipeHash || g.constraints.recipeManifestHash),
+      recipeManifestVersion: g.constraints.recipeManifestVersion ?? null,
+      recipeCount: Number.isInteger(g.constraints.recipeCount) ? g.constraints.recipeCount : (Array.isArray(g.constraints.recipeHashes) ? g.constraints.recipeHashes.length : null)
     } : null,
     createdAt: g.createdAt,
     expiresAt: g.expiresAt,
     revokedAt: g.revokedAt
   };
-}
-
-function validateSafeRelativeSubpath(rel, { allowDot = false } = {}) {
-  if (typeof rel !== 'string') return null;
-  const trimmed = rel.trim();
-  if (!trimmed) return allowDot ? '.' : null;
-  if (allowDot && trimmed === '.') return '.';
-  if (trimmed.includes('\0') || trimmed.includes('\\') || trimmed.startsWith('/') || /^[A-Za-z]:/.test(trimmed)) {
-    return null;
-  }
-  const parts = trimmed.split('/');
-  if (parts.some(seg => !seg || seg === '.' || seg === '..')) return null;
-  return trimmed;
 }
 
 function hasSensitiveFolderRelaxation(capabilities) {
@@ -237,7 +245,14 @@ function createControlApiServer({
   providerRegistry = null,
   taskEngine = null,
   agentLoop = null,
+  runtimeRegistry = null,
+  workspaceGrantDispatcher = null,
+  isPidDeadFn = isPidDead,
   listDiscoveredRepos = null,
+  findDiscoveredRepos = null,
+  browseDiscoveredRepoFolders = null,
+  pickRepositoryFolder = null,
+  selectDiscoveredRepo = null,
   httpDevWritesEnabled = false,
   gitRead = defaultGitRead,
   driveProbe = null,
@@ -249,6 +264,8 @@ function createControlApiServer({
   maxBodyBytes = DEFAULT_MAX_BODY_BYTES,
   allowedOrigins = [],
   staticDir = null,
+  // Injected only for tests. Production always uses the real local Windows consent dialog.
+  approveGrantConsent = requestLocalOwnerConsent,
   now = () => Date.now()
 } = {}) {
   const effectiveProviderRegistry = providerRegistry || createLiveProviderAdapterRegistry();
@@ -270,7 +287,241 @@ function createControlApiServer({
   if (!auditLogger || typeof auditLogger.readEvents !== 'function') {
     throw new TypeError('audit_logger_required');
   }
+  if (typeof approveGrantConsent !== 'function') {
+    throw new TypeError('approve_grant_consent_required');
+  }
 
+  function taskDispatcherAvailable() {
+    if (!agentLoop || typeof agentLoop.enqueue !== 'function') return false;
+    if (typeof agentLoop.isAccepting === 'function') {
+      try { return agentLoop.isAccepting() === true; } catch { return false; }
+    }
+    return true;
+  }
+
+  // Opaque verified requester principal for a Maple client (HTTP transport). Used
+  // to mint and revoke broker-confirmed workspace grants on the owner's behalf.
+  function principalForClient(clientId) {
+    if (typeof clientId !== 'string' || !clientId) return null;
+    const active = tokenStore.getActiveClient(clientId);
+    if (!active.ok) return null;
+    return derivePrincipal({ source: SOURCE.HUB_DIRECT, clientId, generation: active.generation });
+  }
+
+  function markTaskDispatchFailed(taskId, ownerCtx, reason) {
+    try {
+      const current = taskEngine.getTask(taskId, ownerCtx);
+      if (!['CREATED', 'RUNNING'].includes(current.status)) return current;
+      return taskEngine.transitionTask(taskId, {
+        toStatus: 'FAILED',
+        reason,
+        eventType: 'dispatch_failed',
+        eventPayload: { failure: 'dispatcher_unavailable' }
+      }, ownerCtx);
+    } catch (err) {
+      process.stderr.write('[Maple Control API] Could not persist dispatch failure for ' + taskId + ': ' +
+        String(err?.message || 'task_state_update_failed').slice(0, 120) + '\n');
+      return null;
+    }
+  }
+
+  function enqueueTask(taskId, ownerCtx) {
+    if (!taskDispatcherAvailable()) throw new Error('dispatcher_unavailable');
+    const completion = agentLoop.enqueue(taskId, ownerCtx);
+    if (completion && typeof completion.catch === 'function') {
+      void completion.catch(err => {
+        const reason = String(err?.message || 'task_enqueue_failed').slice(0, 120);
+        markTaskDispatchFailed(taskId, ownerCtx, 'task_enqueue_failed');
+        process.stderr.write('[Maple Control API] Asynchronous task dispatch failed for ' + taskId + ': ' + reason + '\n');
+      });
+    }
+    return true;
+  }
+  function buildRuntimeStatus() {
+    const checkedAtMs = now();
+    let record = null;
+    try {
+      if (runtimeRegistry && typeof runtimeRegistry.read === 'function') {
+        record = runtimeRegistry.read();
+      }
+    } catch {
+      record = null;
+    }
+
+    const useIdentityVerification = isPidDeadFn === isPidDead;
+    let batchQuery = null;
+    if (useIdentityVerification && process.platform === 'win32' && record) {
+      const pidsToQuery = [];
+      if (Number.isSafeInteger(record.supervisorPid) && record.supervisorPid > 0 && record.supervisorPid !== process.ppid && record.supervisorPid !== process.pid) {
+        pidsToQuery.push(record.supervisorPid);
+      }
+      if (Array.isArray(record.components)) {
+        for (const c of record.components) {
+          if (c && Number.isSafeInteger(c.pid) && c.pid > 0 && c.pid !== process.pid && !(c.role === 'supervisor' && c.pid === process.ppid)) {
+            pidsToQuery.push(c.pid);
+          }
+        }
+      }
+      if (pidsToQuery.length > 0) {
+        batchQuery = queryWindowsProcesses(pidsToQuery, { timeoutMs: 4000 });
+      }
+    }
+    const queryFromBatch = pid => {
+      if (!batchQuery) return null;
+      if (!batchQuery.ok) return { ok: false, reason: batchQuery.reason };
+      const entry = batchQuery.byPid.get(pid);
+      return entry ? { ok: true, found: true, ...entry } : { ok: true, found: false };
+    };
+    const pidAlive = (pid, role = null) => {
+      if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+      if (useIdentityVerification && role) {
+        try {
+          const idRes = verifyProcessRole(pid, role, batchQuery && pid !== process.pid && !(role === 'supervisor' && pid === process.ppid)
+            ? { queryProcess: queryFromBatch }
+            : {});
+          if (idRes.status === 'verified') return true;
+          if (idRes.status === 'dead' || idRes.status === 'foreign') return false;
+          return null;
+        } catch {
+          return null;
+        }
+      }
+      try { return isPidDeadFn(pid) !== true; } catch { return null; }
+    };
+
+    const components = Array.isArray(record?.components)
+      ? record.components
+        .filter(c => c && typeof c === 'object' && Number.isSafeInteger(c.pid) && c.pid > 0)
+        .map(c => ({
+          role: typeof c.role === 'string' ? c.role : 'unknown',
+          pid: c.pid,
+          port: Number.isInteger(c.port) ? c.port : null,
+          spawnedAtMs: Number.isFinite(c.spawnedAtMs) ? c.spawnedAtMs : null,
+          lifecycle: typeof c.lifecycle === 'string' ? c.lifecycle : 'UNKNOWN',
+          alive: pidAlive(c.pid, typeof c.role === 'string' ? c.role : null),
+          isCurrentHub: c.role === 'hub' && c.pid === process.pid
+        }))
+      : [];
+
+    const supervisorAlive = record ? pidAlive(record.supervisorPid, 'supervisor') : null;
+    const recordedSupervisor = components.find(c => c.role === 'supervisor') || null;
+    const recordedHub = components.find(c => c.role === 'hub') || null;
+    const uptimeMs = Math.max(0, Math.round(process.uptime() * 1000));
+    const liveHubStartedAtMs = checkedAtMs - uptimeMs;
+    const hubBaselineMs = Number.isFinite(recordedHub?.spawnedAtMs)
+      ? recordedHub.spawnedAtMs
+      : (recordedHub && recordedHub.pid === process.pid ? liveHubStartedAtMs : (Number.isFinite(record?.startedAtMs) ? record.startedAtMs : null));
+    const supervisorBaselineMs = Number.isFinite(recordedSupervisor?.spawnedAtMs)
+      ? recordedSupervisor.spawnedAtMs
+      : (Number.isFinite(record?.startedAtMs) ? record.startedAtMs : null);
+
+    const sourceFiles = [
+      { label: 'hub-server.cjs', file: path.join(__dirname, 'hub-server.cjs'), scope: 'hub' },
+      { label: 'control-api.cjs', file: __filename, scope: 'hub' },
+      { label: 'gateway-runtime.cjs', file: path.join(__dirname, 'gateway-runtime.cjs'), scope: 'hub' },
+      { label: 'unified-local-supervisor.cjs', file: path.resolve(__dirname, '..', 'scripts', 'unified-local-supervisor.cjs'), scope: 'supervisor' }
+    ];
+    let latestSourceMtimeMs = null;
+    let staleFiles = [];
+    let hubStaleFiles = [];
+    let supervisorStaleFiles = [];
+    let codeFreshness = 'unknown';
+    if (record && Number.isFinite(supervisorBaselineMs) && Number.isFinite(hubBaselineMs)) {
+      const mtimes = [];
+      for (const item of sourceFiles) {
+        try {
+          const mtimeMs = fs.statSync(item.file).mtimeMs;
+          mtimes.push(mtimeMs);
+          const baselineMs = item.scope === 'hub' ? hubBaselineMs : supervisorBaselineMs;
+          if (mtimeMs > baselineMs) {
+            staleFiles.push(item.label);
+            if (item.scope === 'hub') hubStaleFiles.push(item.label);
+            else supervisorStaleFiles.push(item.label);
+          }
+        } catch {
+          // Missing source metadata makes freshness unknown rather than falsely current.
+        }
+      }
+      if (mtimes.length === sourceFiles.length) {
+        latestSourceMtimeMs = Math.max(...mtimes);
+        codeFreshness = staleFiles.length > 0 ? 'stale' : 'current';
+      }
+    }
+
+    // Registry health is strictly separate from code freshness:
+    // - 'stale' means the recorded supervisor is dead or the recorded Hub PID mismatches this Hub.
+    // - 'degraded' means at least one recorded component is dead/DEGRADED/STOPPED.
+    // - 'unknown' means liveness could not be established or Hub record is absent.
+    // - 'current' means the registry accurately matches the live runtime processes.
+    let registryStatus = 'missing';
+    if (record) {
+      const hasHubRecord = Boolean(recordedHub);
+      const deadComponents = components.some(c => c.alive === false || c.lifecycle === 'DEGRADED' || c.lifecycle === 'STOPPED');
+      const unknownLiveness = supervisorAlive === null || components.some(c => c.alive === null);
+      if (supervisorAlive === false || (hasHubRecord && recordedHub.pid !== process.pid)) {
+        registryStatus = 'stale';
+      } else if (unknownLiveness || !hasHubRecord) {
+        registryStatus = 'unknown';
+      } else if (deadComponents) {
+        registryStatus = 'degraded';
+      } else {
+        registryStatus = 'current';
+      }
+    }
+
+    // Additive diagnostics: retain the legacy status while explaining every
+    // independently observed condition. Consumers can safely ignore this field.
+    const reasonCodes = [];
+    if (!record) {
+      reasonCodes.push('registry_record_missing');
+    } else {
+      if (supervisorAlive === false) reasonCodes.push('supervisor_not_alive');
+      if (recordedHub && recordedHub.pid !== process.pid) reasonCodes.push('hub_pid_mismatch');
+      if (!recordedHub) reasonCodes.push('hub_record_missing');
+      if (codeFreshness === 'stale') reasonCodes.push('source_runtime_drift');
+      if (supervisorStaleFiles.length > 0) reasonCodes.push('supervisor_source_drift');
+      if (codeFreshness === 'unknown') reasonCodes.push('source_freshness_unknown');
+      if (supervisorAlive === null || components.some(c => c.alive === null)) {
+        reasonCodes.push('process_liveness_unknown');
+      }
+      if (components.some(c => c.alive === false)) reasonCodes.push('component_process_not_alive');
+      if (components.some(c => c.lifecycle === 'DEGRADED')) reasonCodes.push('component_lifecycle_degraded');
+      if (components.some(c => c.lifecycle === 'STOPPED')) reasonCodes.push('component_lifecycle_stopped');
+    }
+
+    return {
+      ok: true,
+      checkedAtMs,
+      registry: {
+        status: registryStatus,
+        reasonCodes,
+        runId: typeof record?.runId === 'string' ? record.runId : null,
+        generation: Number.isInteger(record?.generation) ? record.generation : null,
+        startedAtMs: Number.isFinite(record?.startedAtMs) ? record.startedAtMs : null,
+        updatedAtMs: Number.isFinite(record?.updatedAtMs) ? record.updatedAtMs : null
+      },
+      supervisor: {
+        pid: Number.isSafeInteger(record?.supervisorPid) ? record.supervisorPid : null,
+        alive: supervisorAlive
+      },
+      hub: {
+        pid: process.pid,
+        startedAtMs: liveHubStartedAtMs,
+        uptimeMs,
+        matchesRegistry: recordedHub ? recordedHub.pid === process.pid : false
+      },
+      components,
+      agentDispatcherAvailable: taskDispatcherAvailable(),
+      codeFreshness: {
+        status: codeFreshness,
+        latestSourceMtimeMs,
+        staleFiles,
+        hubStaleFiles,
+        supervisorStaleFiles,
+        fullRestartRecommended: supervisorStaleFiles.length > 0
+      }
+    };
+  }
   const rawBootstrap = typeof ownerBootstrapToken === 'string' && ownerBootstrapToken.trim().length >= 24
     ? ownerBootstrapToken.trim()
     : `mctl_${crypto.randomBytes(24).toString('hex')}`;
@@ -352,7 +603,7 @@ function createControlApiServer({
     return count;
   }
 
-  function recordControlAudit({ action, decision, reason = null, targetSummary = null }) {
+  function recordControlAudit({ action, decision, reason = null, targetSummary = null, approvalMode = 'OWNER_CONTROL_API' }) {
     try {
       auditLogger.recordAuthzDecision({
         clientId: 'owner-control-center',
@@ -364,11 +615,481 @@ function createControlApiServer({
         riskRank: 2,
         autonomyMode: null,
         decision,
-        approvalMode: 'OWNER_CONTROL_API',
+        approvalMode,
         reason,
         targetSummary
       });
     } catch {}
+  }
+
+  function getActiveGrantClient(clientId) {
+    if (typeof tokenStore.getActiveClient !== 'function') {
+      return { ok: false, reason: 'token_store_unavailable' };
+    }
+    const active = tokenStore.getActiveClient(clientId);
+    if (!active || !active.ok) {
+      return { ok: false, reason: active?.reason || 'client_not_active' };
+    }
+    return { ok: true, active };
+  }
+
+  function resolveRepoEntry(repoId) {
+    const inv = typeof listDiscoveredRepos === 'function' ? listDiscoveredRepos() : { status: 'OK', repos: [] };
+    const entry = Array.isArray(inv?.repos)
+      ? inv.repos.find(r => r && r.id === repoId && typeof r.path === 'string')
+      : null;
+    if (!entry) {
+      return { ok: false, status: 404, error: 'unknown_repository' };
+    }
+    let canonicalPath;
+    try {
+      canonicalPath = canonicalizeTargetPath(entry.path, 'repository', { driveProbe });
+    } catch (err) {
+      return { ok: false, status: 400, error: err?.message || 'invalid_repository_path' };
+    }
+    const top = gitRead(canonicalPath, ['rev-parse', '--show-toplevel']);
+    if (!top || !sameCanonicalPath(top, canonicalPath)) {
+      return { ok: false, status: 409, error: 'repository_root_mismatch' };
+    }
+    const branch = gitRead(canonicalPath, ['branch', '--show-current']) || null;
+    const head = gitRead(canonicalPath, ['rev-parse', 'HEAD']) || null;
+    if (!head || !/^[a-f0-9]{40,64}$/i.test(head)) {
+      return { ok: false, status: 409, error: 'repository_head_unavailable' };
+    }
+    return {
+      ok: true,
+      entry,
+      canonicalPath,
+      branch,
+      head,
+      protectedBranch: !branch || PROTECTED_BRANCHES.has(branch.toLowerCase())
+    };
+  }
+
+  function grantDraftFingerprint(draft) {
+    const identity = {
+      clientId: draft.clientId,
+      repoId: draft.repoId,
+      canonicalPath: draft.canonicalPath,
+      branch: draft.branch,
+      head: draft.head || null,
+      profile: draft.profile?.id || null,
+      capabilities: [...draft.capabilities],
+      lifetime: draft.lifetime,
+      ttlMs: draft.ttlMs,
+      grantStore: draft.grantStore ? {
+        status: draft.grantStore.status,
+        storeVersion: draft.grantStore.storeVersion,
+        globalEpoch: draft.grantStore.globalEpoch
+      } : null,
+      drafts: draft.drafts.map(d => ({
+        capability: d.capability,
+        constraints: d.constraints ? { ...d.constraints } : null,
+        policy: d.policy ? {
+          decision: d.policy.decision,
+          policyVersion: d.policy.policyVersion,
+          allowed: d.policy.allowed,
+          requiresApproval: d.policy.requiresApproval
+        } : null
+      }))
+    };
+    return crypto.createHash('sha256').update(JSON.stringify(identity), 'utf8').digest('hex');
+  }
+  // Shared draft builder for BOTH the grant preview endpoint and the grant creation
+  // endpoint, so the UI/CLI preview always matches the grant actually issued.
+  // Supports the legacy single-capability payload shape AND the new profile shape.
+  function draftGrantsForBody(body) {
+    const extra = assertAllowedKeys(body, ['clientId', 'repoId', 'capability', 'profile', 'capabilities', 'lifetime', 'ttlMs', 'testOp', 'script', 'cwd', 'testPath', 'expectedBranch', 'expectedHead', 'expectedCanonicalPath', 'expectedPreviewFingerprint']);
+    if (extra) {
+      return { ok: false, status: 400, error: `unknown_field:${extra}` };
+    }
+    const clientId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
+    const repoId = typeof body.repoId === 'string' ? body.repoId.trim() : '';
+    const legacyCapability = typeof body.capability === 'string' && body.capability.trim() ? body.capability.trim() : null;
+    if (legacyCapability && (body.profile !== undefined || body.capabilities !== undefined)) {
+      return { ok: false, status: 400, error: 'ambiguous_grant_request' };
+    }
+    const lifetime = body.lifetime === undefined ? 'temporary' : body.lifetime;
+    if (!['temporary', 'persistent'].includes(lifetime)) {
+      return { ok: false, status: 400, error: 'invalid_grant_lifetime' };
+    }
+    const ttlMs = lifetime === 'temporary'
+      ? (body.ttlMs === undefined ? DEFAULT_OWNER_GRANT_TTL_MS : body.ttlMs)
+      : null;
+    if (lifetime === 'temporary' && (!Number.isInteger(ttlMs) || ttlMs < MIN_OWNER_GRANT_TTL_MS || ttlMs > MAX_OWNER_GRANT_TTL_MS)) {
+      return { ok: false, status: 400, error: 'invalid_grant_ttl' };
+    }
+    if (lifetime === 'persistent' && body.ttlMs !== undefined && body.ttlMs !== null) {
+      return { ok: false, status: 400, error: 'ttl_not_allowed_for_persistent_grant' };
+    }
+    const cl = getActiveGrantClient(clientId);
+    if (!cl.ok) {
+      return { ok: false, status: 404, error: cl.reason };
+    }
+    const repo = resolveRepoEntry(repoId);
+    if (!repo.ok) {
+      return { ok: false, status: repo.status, error: repo.error };
+    }
+    if (Object.hasOwn(body, 'expectedCanonicalPath') &&
+        (typeof body.expectedCanonicalPath !== 'string' || !sameCanonicalPath(body.expectedCanonicalPath, repo.canonicalPath))) {
+      return { ok: false, status: 409, error: 'grant_preview_stale' };
+    }
+    if (Object.hasOwn(body, 'expectedBranch') && body.expectedBranch !== repo.branch) {
+      return { ok: false, status: 409, error: 'grant_preview_stale' };
+    }
+    if (Object.hasOwn(body, 'expectedHead') &&
+        (typeof body.expectedHead !== 'string' || body.expectedHead !== repo.head)) {
+      return { ok: false, status: 409, error: 'grant_preview_stale' };
+    }
+
+    let storeHealth;
+    try {
+      storeHealth = grantStore.getStoreHealth();
+    } catch {
+      storeHealth = { status: 'UNAVAILABLE', storeVersion: null, globalEpoch: null, grantCount: null };
+    }
+    const grantStorePreview = {
+      status: storeHealth?.status || 'UNAVAILABLE',
+      storeVersion: Number.isInteger(storeHealth?.storeVersion) ? storeHealth.storeVersion : null,
+      globalEpoch: Number.isInteger(storeHealth?.globalEpoch) ? storeHealth.globalEpoch : null,
+      grantCount: Number.isInteger(storeHealth?.grantCount) ? storeHealth.grantCount : null
+    };
+    const blockers = [];
+    const warnings = [];
+    if (grantStorePreview.status !== 'OK') {
+      blockers.push({ code: 'grant_store_unavailable', reason: grantStorePreview.status });
+    }
+
+    let capabilities;
+    let profileObj = null;
+    if (legacyCapability) {
+      if (!OWNER_GRANTABLE_CAPABILITIES.includes(legacyCapability)) {
+        return { ok: false, status: 400, error: 'unsupported_grant_capability' };
+      }
+      capabilities = [legacyCapability];
+    } else {
+      const profileRaw = typeof body.profile === 'string' ? body.profile.trim() : '';
+      const capabilitiesArg = Array.isArray(body.capabilities)
+        ? body.capabilities.filter(c => typeof c === 'string')
+        : [];
+      const effectiveProfile = profileRaw || 'development';
+      const prof = resolveProfileCapabilities(effectiveProfile, capabilitiesArg);
+      if (!prof.ok) {
+        return { ok: false, status: 400, error: prof.reason };
+      }
+      capabilities = prof.capabilities;
+      profileObj = prof.profile;
+      if (capabilities.length === 0) {
+        // Read-only profile: no dev grant is needed. Report as an empty draft set so
+        // the UI/CLI can explain that read-only access is already available.
+        return {
+          ok: true,
+          clientId,
+          repoId,
+          canonicalPath: repo.canonicalPath,
+          branch: repo.branch,
+          head: repo.head,
+          profile: profileObj,
+          capabilities,
+          lifetime,
+          ttlMs,
+          drafts: [],
+          ready: blockers.length === 0,
+          blockers,
+          grantStore: grantStorePreview,
+          warnings: ['Read-only access is already available for approved repositories; no Rank 2 grant is required.']
+        };
+      }
+    }
+
+    if (capabilities.length > 0 && repo.protectedBranch) {
+      return { ok: false, status: 409, error: 'protected_or_detached_branch' };
+    }
+
+    const drafts = [];
+    const testArgs = { testOp: body.testOp, script: body.script, cwd: body.cwd, testPath: body.testPath };
+    for (const capability of capabilities) {
+      let constraints = null;
+      let policyTool;
+      let policyArgs;
+      let policyTargetPath = repo.canonicalPath;
+      let folderCapability = 'write';
+
+      if (capability === 'tests.run' && body.testOp === undefined) {
+        const discovered = buildRepositoryTestConstraints({
+          capability,
+          canonicalPath: repo.canonicalPath,
+          branch: repo.branch
+        });
+        if (!discovered.ok) {
+          if (['test_target_discovery_truncated', 'repository_test_target_limit_exceeded'].includes(discovered.reason)) {
+            warnings.push(`Test execution was not granted: ${discovered.guidance || discovered.reason}.`);
+            continue;
+          }
+          return { ok: false, status: 400, error: discovered.reason || 'test_target_discovery_failed', guidance: discovered.guidance };
+        }
+        if (discovered.targets.length === 0) {
+          warnings.push('No supported repository test files or package test scripts were discovered; no test execution grant was created.');
+          continue;
+        }
+
+        const allowedTargets = [];
+        let deniedTargets = 0;
+        let asksPerAction = false;
+        let usesFallback = false;
+        let policyVersion = null;
+        for (const target of discovered.targets) {
+          const targetArgs = target.testOp === 'npm_script'
+            ? { operation: 'npm_script', script: target.script, cwd: target.cwd, repo: repo.canonicalPath }
+            : { operation: 'node_test', path: target.testPath, repo: repo.canonicalPath };
+          let targetPolicy;
+          try {
+            targetPolicy = authzEngine.evaluateCentralPolicy({
+              tool: 'maple_dev_check',
+              args: targetArgs,
+              targetPath: target.targetPath,
+              capability: 'execute'
+            });
+          } catch {
+            targetPolicy = null;
+          }
+          if (!targetPolicy || !['ALLOW', 'ASK', 'DENY', 'FALLBACK_EXISTING'].includes(targetPolicy.decision) ||
+              targetPolicy.decision === 'DENY' || (targetPolicy.decision !== 'ASK' && targetPolicy.allowed !== true)) {
+            deniedTargets++;
+            continue;
+          }
+          allowedTargets.push(target);
+          if (targetPolicy.decision === 'ASK') asksPerAction = true;
+          if (targetPolicy.decision === 'FALLBACK_EXISTING') usesFallback = true;
+          if (Number.isInteger(targetPolicy.policyVersion)) policyVersion = targetPolicy.policyVersion;
+        }
+
+        if (deniedTargets > 0) {
+          warnings.push(`${deniedTargets} discovered test target(s) were excluded by the current folder policy.`);
+        }
+        if (discovered.summary.skippedTargets > 0) {
+          warnings.push(`${discovered.summary.skippedTargets} test target(s) could not be safely pinned and were excluded.`);
+        }
+        if (allowedTargets.length === 0) {
+          warnings.push('No discovered test targets passed the current folder policy; repository editing can still be granted without test execution.');
+          continue;
+        }
+
+        const recipeHashes = allowedTargets.map(target => target.recipeHash).sort();
+        constraints = {
+          recipeManifestVersion: 1,
+          recipeHashes,
+          recipeManifestHash: sha256Hex(recipeHashes.join('|')),
+          allowedTestOps: [...new Set(allowedTargets.map(target => target.testOp))].sort(),
+          allowedNpmScripts: [...new Set(allowedTargets.filter(target => target.testOp === 'npm_script').map(target => target.script))].sort(),
+          recipeCount: recipeHashes.length
+        };
+        const policyPreview = {
+          decision: asksPerAction ? 'ASK' : usesFallback ? 'FALLBACK_EXISTING' : 'ALLOW',
+          allowed: !asksPerAction,
+          requiresApproval: asksPerAction,
+          reason: deniedTargets > 0 ? 'some_test_targets_excluded_by_policy' : null,
+          policyVersion
+        };
+        if (asksPerAction) warnings.push('Test execution targets covered by ASK policy still require per-action approval.');
+        if (usesFallback) warnings.push('Some test execution targets use the existing central-policy fallback.');
+        drafts.push({ capability, constraints, policy: policyPreview });
+        continue;
+      }
+
+      if (capability === 'source.edit') {
+        policyTool = 'maple_dev_replace_text';
+        policyArgs = { repo: repo.canonicalPath, path: '.' };
+      } else if (capability === 'git.stage') {
+        policyTool = 'maple_dev_git_stage';
+        policyArgs = { repo: repo.canonicalPath, paths: ['.'] };
+      } else if (capability === 'tests.run') {
+        const tc = buildTestConstraints({ capability, canonicalPath: repo.canonicalPath, branch: repo.branch, args: testArgs });
+        if (!tc.ok) {
+          return { ok: false, status: 400, error: tc.reason, guidance: tc.guidance };
+        }
+        constraints = tc.constraints;
+        folderCapability = 'execute';
+        policyTool = 'maple_dev_check';
+        if (body.testOp === 'npm_script') {
+          const cwdRel = constraints.cwd || '.';
+          policyArgs = { operation: 'npm_script', script: body.script, cwd: cwdRel, repo: repo.canonicalPath };
+          policyTargetPath = path.resolve(repo.canonicalPath, ...cwdRel.split(/[\\/]+/));
+        } else {
+          policyArgs = { operation: 'node_test', path: body.testPath, repo: repo.canonicalPath };
+          policyTargetPath = path.resolve(repo.canonicalPath, ...String(body.testPath).split(/[\\/]+/));
+        }
+      } else {
+        return { ok: false, status: 400, error: 'unsupported_grant_capability' };
+      }
+
+      let policy;
+      try {
+        policy = authzEngine.evaluateCentralPolicy({
+          tool: policyTool,
+          args: policyArgs,
+          targetPath: policyTargetPath,
+          capability: folderCapability
+        });
+      } catch {
+        policy = null;
+      }
+      const validDecision = policy && ['ALLOW', 'ASK', 'DENY', 'FALLBACK_EXISTING'].includes(policy.decision);
+      const policyPreview = validDecision ? {
+        decision: policy.decision,
+        allowed: policy.allowed === true,
+        requiresApproval: policy.requiresApproval === true,
+        reason: typeof policy.reason === 'string' ? policy.reason : null,
+        policyVersion: Number.isInteger(policy.policyVersion) ? policy.policyVersion : null
+      } : {
+        decision: 'DENY',
+        allowed: false,
+        requiresApproval: false,
+        reason: 'policy_evaluation_failed',
+        policyVersion: null
+      };
+
+      if (policyPreview.decision === 'DENY') {
+        blockers.push({ code: 'central_policy_denied', capability, reason: policyPreview.reason || 'policy_denied' });
+      } else if (policyPreview.decision === 'ASK') {
+        warnings.push(`${capability}: per-action approval remains required by central policy.`);
+      } else if (policyPreview.decision === 'FALLBACK_EXISTING') {
+        warnings.push(`${capability}: central policy is using the existing authorization fallback.`);
+      }
+      drafts.push({ capability, constraints, policy: policyPreview });
+    }
+    const result = {
+      ok: true,
+      clientId,
+      repoId,
+      canonicalPath: repo.canonicalPath,
+      branch: repo.branch,
+      head: repo.head,
+      profile: profileObj,
+      capabilities,
+      lifetime,
+      ttlMs,
+      drafts,
+      ready: blockers.length === 0,
+      blockers,
+      grantStore: grantStorePreview,
+      warnings
+    };
+    result.previewFingerprint = grantDraftFingerprint(result);
+    if (Object.hasOwn(body, 'expectedPreviewFingerprint') && body.expectedPreviewFingerprint !== result.previewFingerprint) {
+      return { ok: false, status: 409, error: 'grant_preview_stale' };
+    }
+    return result;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Local owner consent for consent-gated grants.
+  //
+  // Central policy returns ASK/requiresApproval for a capability; the draft stays
+  // otherwise valid. In that state the owner must be asked through the real local
+  // Windows dialog before any grant is written. Nothing here authorizes a grant on
+  // its own: the caller re-derives the draft and compares fingerprints afterwards.
+  // ---------------------------------------------------------------------------
+  const pendingGrantConsents = new Map(); // previewFingerprint -> { startedAt }
+
+  // Hard blockers can never be cleared by owner consent. DENY is central policy
+  // authority; an unavailable store is a trusted-state failure. Both fail closed.
+  const CONSENT_NEVER_REQUIRED_BLOCKERS = new Set(['central_policy_denied', 'grant_store_unavailable']);
+
+  function hasConsentUnsatisfiableBlocker(draft) {
+    return (draft.blockers || []).some(b => CONSENT_NEVER_REQUIRED_BLOCKERS.has(b.code));
+  }
+
+  function requiresOwnerConsent(draft) {
+    return (draft.drafts || []).some(d => d.policy && d.policy.requiresApproval === true);
+  }
+
+  function buildConsentRequest(draft) {
+    const caps = [...new Set((draft.drafts || []).map(d => d.capability))];
+    return {
+      rank: RISK_RANK.CONTROLLED,
+      rankName: 'Develop',
+      durationMs: Number.isInteger(draft.ttlMs) ? draft.ttlMs : DEFAULT_OWNER_GRANT_TTL_MS,
+      // One-time local consent only: canRemember=false disables the reusable
+      // "Allow all of this rank" path, and rankOnly=false keeps "Allow once" enabled.
+      // A reusable Rank 2 approval must never be minted from a grant click.
+      canRemember: false,
+      rankOnly: false,
+      actions: caps,
+      clientLabel: draft.clientId,
+      workspaceLabel: `Repository ${draft.canonicalPath} @ ${draft.branch || 'detached'}`,
+      rankScopeNote: `This consent issues ${caps.join(', ')} for the selected repository, branch and lifetime only. ` +
+        'Each grant is re-validated against central policy, the grant store epoch and the client generation before it is written.'
+    };
+  }
+
+  /**
+   * Resolve a local-consent result into an explicit outcome. Anything that is not an
+   * unambiguous one-time approval fails closed.
+   * @returns {{ok:true} | {ok:false, status:number, error:string}}
+   */
+  function interpretConsentResult(result) {
+    const status = result && typeof result === 'object' ? result.status : null;
+    if (status === 'ALLOW_ONCE') return { ok: true };
+    if (status === 'ALLOW_RANK') {
+      // The dialog only exposes this when canRemember=true. Refuse rather than
+      // silently converting a grant click into reusable Rank 2 authorization.
+      return { ok: false, status: 502, error: 'reusable_consent_refused' };
+    }
+    if (status === 'DENIED') return { ok: false, status: 403, error: 'owner_declined' };
+    if (result && result.reason === 'dialog_timeout') return { ok: false, status: 503, error: 'owner_approval_timeout' };
+    if (result && (result.reason === 'dialog_unavailable' || result.reason === 'dialog_process_failed')) {
+      return { ok: false, status: 503, error: 'owner_dialog_unavailable' };
+    }
+    return { ok: false, status: 503, error: 'owner_approval_unavailable' };
+  }
+
+  /**
+   * Run local owner consent exactly once per preview fingerprint. Concurrent callers
+   * for the same request are rejected instead of racing into duplicate dialogs
+   * or duplicate issuance.
+   */
+  async function requestOwnerConsent(draft) {
+    const fingerprint = draft.previewFingerprint;
+    if (pendingGrantConsents.has(fingerprint)) {
+      return { ok: false, status: 409, error: 'grant_approval_in_progress' };
+    }
+    pendingGrantConsents.set(fingerprint, { startedAt: now() });
+    try {
+      let result;
+      try {
+        result = await approveGrantConsent(buildConsentRequest(draft));
+      } catch {
+        return { ok: false, status: 503, error: 'owner_approval_unavailable' };
+      }
+      return interpretConsentResult(result);
+    } finally {
+      pendingGrantConsents.delete(fingerprint);
+    }
+  }
+
+  /**
+   * Confirm that a consent-gated draft still describes exactly what the owner agreed
+   * to. Compares the full preview fingerprint (repository, branch, capabilities,
+   * constraints, policy result, grant-store epoch and TTL) before any write.
+   */
+  function confirmConsentStillValid(consented, refreshed) {
+    if (!refreshed || refreshed.ok !== true) {
+      return { ok: false, status: 409, error: 'grant_preview_stale' };
+    }
+    if (refreshed.previewFingerprint !== consented.previewFingerprint) {
+      return { ok: false, status: 409, error: 'grant_preview_stale' };
+    }
+    if (refreshed.ready !== true) {
+      return { ok: false, status: 409, error: 'grant_preview_not_ready', blockers: refreshed.blockers };
+    }
+    if (refreshed.canonicalPath !== consented.canonicalPath || refreshed.branch !== consented.branch) {
+      return { ok: false, status: 409, error: 'grant_preview_stale' };
+    }
+    if (refreshed.grantStore.globalEpoch !== consented.grantStore.globalEpoch) {
+      return { ok: false, status: 409, error: 'grant_preview_stale' };
+    }
+    return { ok: true };
   }
 
   async function handleRequest(req, res) {
@@ -513,6 +1234,15 @@ function createControlApiServer({
       return;
     }
 
+    // Read-only runtime overview. This reports liveness and source freshness; it never controls processes.
+    if (p === '/api/v1/runtime') {
+      if (method !== 'GET') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET' });
+        return;
+      }
+      sendJson(res, 200, buildRuntimeStatus());
+      return;
+    }
     // Logout
     if (p === '/api/v1/auth/logout' && method === 'POST') {
       sessions.delete(auth.sidHash);
@@ -812,10 +1542,163 @@ function createControlApiServer({
       return;
     }
 
-    // 6b. Trusted Discovered Repositories (/api/v1/security/repos)
-    if (p === '/api/v1/security/repos') {
+    // 6a. Safe repository folder browser (identity discovery only; never grants access).
+    if (p === '/api/v1/security/repo-folders') {
       if (method !== 'GET') {
         sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET' });
+        return;
+      }
+      if (typeof browseDiscoveredRepoFolders !== 'function') {
+        sendJson(res, 503, { error: 'repository_folder_browser_unavailable' });
+        return;
+      }
+      const requestedPath = urlObj.searchParams.get('path');
+      let result;
+      try { result = browseDiscoveredRepoFolders(requestedPath); } catch {
+        sendJson(res, 400, { error: 'repository_folder_browse_failed' });
+        return;
+      }
+      if (result?.status !== 'OK') {
+        sendJson(res, 400, { error: result?.reason || 'repository_folder_browse_failed' });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        currentPath: result.currentPath || null,
+        parentPath: result.parentPath || null,
+        roots: Array.isArray(result.roots) ? result.roots : [],
+        entries: Array.isArray(result.entries) ? result.entries : [],
+        truncated: result.truncated === true,
+        executionAuthorized: false
+      });
+      return;
+    }
+
+    // Native Windows folder picker. Owner-authenticated + CSRF protected; selection never grants permissions.
+    if (p === '/api/v1/security/repo-folder-picker') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+      if (typeof pickRepositoryFolder !== 'function' || typeof selectDiscoveredRepo !== 'function') {
+        sendJson(res, 503, { error: 'native_repository_folder_picker_unavailable' });
+        return;
+      }
+      let picked;
+      try { picked = await pickRepositoryFolder(); } catch (err) {
+        const code = typeof err?.code === 'string' ? err.code : 'PICKER_FAILED';
+        recordControlAudit({ action: 'repository_folder_picker', decision: 'DENIED', reason: code.toLowerCase() });
+        sendJson(res, code === 'PLATFORM_UNSUPPORTED' ? 501 : 500, { error: 'native_folder_picker_failed', reason: code });
+        return;
+      }
+      if (picked?.status === 'CANCELLED') {
+        sendJson(res, 200, { ok: true, cancelled: true, executionAuthorized: false });
+        return;
+      }
+      if (picked?.status !== 'SELECTED' || typeof picked.path !== 'string' || !path.isAbsolute(picked.path)) {
+        sendJson(res, 500, { error: 'native_folder_picker_invalid_result' });
+        return;
+      }
+      let selected;
+      try { selected = await selectDiscoveredRepo(picked.path); } catch {
+        sendJson(res, 400, { error: 'repository_identity_unverified' });
+        return;
+      }
+      if (selected?.status !== 'OK' || !selected.project) {
+        sendJson(res, 400, { error: selected?.reason || 'repository_identity_unverified' });
+        return;
+      }
+      recordControlAudit({
+        action: 'repository_identity_resolved',
+        decision: 'ALLOW',
+        reason: 'owner_selected_repository_with_native_picker',
+        targetSummary: `${selected.project.path}@${selected.project.branch || 'unknown'}`
+      });
+      sendJson(res, 200, {
+        ok: true,
+        cancelled: false,
+        repo: selected.project,
+        executionAuthorized: false,
+        persistence: selected.persistence || 'CONFIGURED'
+      });
+      return;
+    }
+
+    // 6b. Trusted Discovered Repositories (/api/v1/security/repos)
+    if (p === '/api/v1/security/repos') {
+      if (method === 'POST') {
+        let body;
+        try { body = await readBoundedJson(req, maxBodyBytes); } catch (err) {
+          sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
+          return;
+        }
+        const extra = assertAllowedKeys(body, ['path']);
+        if (extra) {
+          sendJson(res, 400, { error: `unknown_field:${extra}` });
+          return;
+        }
+        const requestedPath = typeof body.path === 'string' ? body.path.trim() : '';
+        if (!requestedPath || requestedPath.length > 500) {
+          sendJson(res, 400, { error: 'valid_absolute_repository_path_required' });
+          return;
+        }
+        if (typeof selectDiscoveredRepo !== 'function') {
+          sendJson(res, 503, { error: 'repository_selection_unavailable' });
+          return;
+        }
+        let selected;
+        try { selected = await selectDiscoveredRepo(requestedPath); } catch {
+          sendJson(res, 400, { error: 'repository_identity_unverified' });
+          return;
+        }
+        if (selected?.status !== 'OK' || !selected.project) {
+          sendJson(res, 400, { error: selected?.reason || 'repository_identity_unverified' });
+          return;
+        }
+        recordControlAudit({
+          action: 'repository_identity_resolved',
+          decision: 'ALLOW',
+          reason: 'owner_selected_repository',
+          targetSummary: `${selected.project.path}@${selected.project.branch || 'unknown'}`
+        });
+        sendJson(res, 200, {
+          ok: true,
+          repo: selected.project,
+          executionAuthorized: false,
+          persistence: selected.persistence || 'CONFIGURED'
+        });
+        return;
+      }
+      if (method !== 'GET') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET, POST' });
+        return;
+      }
+      const searchQuery = urlObj.searchParams.get('search');
+      if (searchQuery !== null) {
+        if (typeof findDiscoveredRepos !== 'function') {
+          sendJson(res, 503, { error: 'repository_search_unavailable' });
+          return;
+        }
+        let found;
+        try { found = await findDiscoveredRepos(searchQuery); } catch {
+          sendJson(res, 400, { error: 'repository_search_failed' });
+          return;
+        }
+        if (found?.status !== 'OK') {
+          sendJson(res, 400, { error: found?.reason || 'repository_search_failed' });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          httpDevWritesEnabled: Boolean(httpDevWritesEnabled),
+          query: found.query,
+          matches: Array.isArray(found.matches) ? found.matches : [],
+          truncated: found.truncated === true,
+          cancelled: found.cancelled === true,
+          visitedDirectories: Number.isInteger(found.visitedDirectories) ? found.visitedDirectories : 0,
+          elapsedMs: Number.isFinite(found.elapsedMs) ? found.elapsedMs : null,
+          executionAuthorized: false
+        });
         return;
       }
       const inv = typeof listDiscoveredRepos === 'function' ? listDiscoveredRepos() : { status: 'OK', repos: [] };
@@ -832,6 +1715,9 @@ function createControlApiServer({
         let head = null;
         let protectedBranch = false;
         let availableScripts = [];
+        let packageScripts = [];
+        let nodeTests = [];
+        let discoveryComplete = false;
         try {
           canonicalPath = canonicalizeTargetPath(entry.path, 'repository', { driveProbe });
           const top = gitRead(canonicalPath, ['rev-parse', '--show-toplevel']);
@@ -847,7 +1733,19 @@ function createControlApiServer({
               availableScripts = ALLOWED_BOUNDED_NPM_SCRIPTS.filter(s => typeof parsedPkg.scripts[s] === 'string' && parsedPkg.scripts[s].trim().length > 0);
             }
           }
-        } catch {}
+          const discovery = discoverTestTargets(canonicalPath);
+          if (discovery.ok) {
+            packageScripts = discovery.packageScripts;
+            nodeTests = discovery.nodeTests;
+            // Report incompleteness explicitly: an incomplete walk must never be
+            // presented to the owner as an authoritative "zero targets" result.
+            discoveryComplete = discovery.truncated !== true;
+          } else {
+            discoveryComplete = false;
+          }
+        } catch {
+          discoveryComplete = false;
+        }
         sendJson(res, 200, {
           ok: true,
           httpDevWritesEnabled: Boolean(httpDevWritesEnabled),
@@ -858,7 +1756,10 @@ function createControlApiServer({
             branch,
             head,
             protectedBranch,
-            availableScripts
+            availableScripts,
+            packageScripts,
+            nodeTests,
+            discoveryComplete
           }
         });
         return;
@@ -877,6 +1778,31 @@ function createControlApiServer({
       return;
     }
 
+    // 6c. Authorization Profiles (read-only; shared by the Control Center UI and CLI)
+    if (p === '/api/v1/security/profiles') {
+      if (method !== 'GET') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET' });
+        return;
+      }
+      const profiles = Object.values(PROFILE_DEFINITIONS).map(pf => ({
+        id: pf.id,
+        name: pf.name,
+        description: pf.description,
+        custom: pf.custom,
+        grantCapabilities: [...pf.grantCapabilities]
+      }));
+      const capabilities = {};
+      for (const [key, meta] of Object.entries(CAPABILITY_METADATA)) {
+        capabilities[key] = {
+          label: meta.label,
+          description: meta.description,
+          excludedDescription: meta.excludedDescription
+        };
+      }
+      sendJson(res, 200, { ok: true, profiles, capabilities });
+      return;
+    }
+
     // 7. Grants & Global Revocation (/api/v1/security/grants, /:grantId, /revoke-all)
     if (p === '/api/v1/security/grants') {
       if (method === 'GET') {
@@ -888,7 +1814,27 @@ function createControlApiServer({
           httpDevWritesEnabled: Boolean(httpDevWritesEnabled),
           storeVersion: listed.storeVersion,
           globalEpoch: listed.globalEpoch,
-          grants: listed.grants.map(safeGrantView)
+          grants: listed.grants.map(g => {
+            let status = 'ACTIVE';
+            if (g.revokedAt) {
+              status = 'REVOKED';
+            } else if (g.globalEpoch !== listed.globalEpoch) {
+              status = 'STALE_EPOCH';
+            } else {
+              const client = g.clientId === 'local-stdio'
+                ? { ok: true, generation: 1 }
+                : tokenStore.getActiveClient(g.clientId);
+              if (!client?.ok) {
+                status = 'CLIENT_REVOKED';
+              } else if (client.generation !== g.clientGeneration) {
+                status = 'STALE_CLIENT';
+              } else if (g.expiresAt !== null) {
+                const expiry = Date.parse(g.expiresAt);
+                status = !Number.isFinite(expiry) ? 'INVALID_EXPIRY' : (now() >= expiry ? 'EXPIRED' : 'ACTIVE');
+              }
+            }
+            return { ...safeGrantView(g), status };
+          })
         });
         return;
       }
@@ -898,145 +1844,64 @@ function createControlApiServer({
           sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
           return;
         }
-        const extra = assertAllowedKeys(body, ['clientId', 'repoId', 'capability', 'ttlMs', 'testOp', 'script', 'cwd', 'testPath']);
-        if (extra) {
-          sendJson(res, 400, { error: `unknown_field:${extra}` });
+        const initialDraft = draftGrantsForBody(body);
+        let draft = initialDraft;
+        if (!draft.ok) {
+          recordControlAudit({ action: 'control_grant_create', decision: 'DENIED', reason: draft.error || 'grant_creation_failed' });
+          const payload = { error: draft.error };
+          if (draft.guidance) payload.guidance = draft.guidance;
+          sendJson(res, draft.status, payload);
           return;
         }
-        const clientId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
-        const repoId = typeof body.repoId === 'string' ? body.repoId.trim() : '';
-        const capability = typeof body.capability === 'string' ? body.capability.trim() : '';
-        const ttlMs = body.ttlMs === undefined ? DEFAULT_OWNER_GRANT_TTL_MS : body.ttlMs;
-
-        if (!OWNER_GRANTABLE_CAPABILITIES.has(capability)) {
-          recordControlAudit({ action: 'control_grant_create', decision: 'DENIED', reason: 'unsupported_grant_capability', targetSummary: `${clientId}:${capability}` });
-          sendJson(res, 400, { error: 'unsupported_grant_capability', allowed: [...OWNER_GRANTABLE_CAPABILITIES] });
+        if (draft.drafts.length === 0) {
+          // Read-only profile: no development grant is required.
+          recordControlAudit({ action: 'control_grant_create', decision: 'ALLOW', reason: 'read_only_profile_no_grant_required' });
+          sendJson(res, 200, { ok: true, grants: [], refreshed: false, warnings: draft.warnings });
           return;
         }
-        if (!Number.isInteger(ttlMs) || ttlMs < MIN_OWNER_GRANT_TTL_MS || ttlMs > MAX_OWNER_GRANT_TTL_MS) {
-          sendJson(res, 400, { error: 'invalid_grant_ttl', minMs: MIN_OWNER_GRANT_TTL_MS, maxMs: MAX_OWNER_GRANT_TTL_MS });
-          return;
-        }
-        if (typeof tokenStore.getActiveClient !== 'function') {
-          sendJson(res, 500, { error: 'token_store_unavailable' });
-          return;
-        }
-        const activeClient = tokenStore.getActiveClient(clientId);
-        if (!activeClient || !activeClient.ok) {
-          recordControlAudit({ action: 'control_grant_create', decision: 'DENIED', reason: activeClient?.reason || 'client_not_active', targetSummary: clientId });
-          sendJson(res, 404, { error: activeClient?.reason || 'client_not_active' });
-          return;
-        }
-        const inv = typeof listDiscoveredRepos === 'function' ? listDiscoveredRepos() : null;
-        const repoEntry = Array.isArray(inv?.repos)
-          ? inv.repos.find(r => r && r.id === repoId && typeof r.path === 'string')
-          : null;
-        if (!repoEntry) {
-          recordControlAudit({ action: 'control_grant_create', decision: 'DENIED', reason: 'unknown_repository', targetSummary: `${clientId}:${repoId}` });
-          sendJson(res, 404, { error: 'unknown_repository' });
+        if (!draft.ready) {
+          // Hard blocker (central DENY, unavailable store, stale target). Owner consent
+          // must never be requested here: it cannot clear policy authority or a
+          // trusted-state failure, so the request fails closed immediately.
+          recordControlAudit({ action: 'control_grant_create', decision: 'DENIED', reason: 'grant_preview_not_ready' });
+          sendJson(res, 409, { error: 'grant_preview_not_ready', blockers: draft.blockers });
           return;
         }
 
-        let canonicalPath;
-        try {
-          canonicalPath = canonicalizeTargetPath(repoEntry.path, 'repository', { driveProbe });
-        } catch (err) {
-          sendJson(res, 400, { error: err?.message || 'invalid_repository_path' });
-          return;
-        }
-        const top = gitRead(canonicalPath, ['rev-parse', '--show-toplevel']);
-        if (!top || !sameCanonicalPath(top, canonicalPath)) {
-          sendJson(res, 409, { error: 'repository_root_mismatch' });
-          return;
-        }
-        const liveBranch = gitRead(canonicalPath, ['branch', '--show-current']);
-        if (!liveBranch || PROTECTED_BRANCHES.has(liveBranch.toLowerCase())) {
-          recordControlAudit({ action: 'control_grant_create', decision: 'DENIED', reason: 'protected_or_detached_branch', targetSummary: `${repoId}@${liveBranch || 'detached'}` });
-          sendJson(res, 409, { error: 'protected_or_detached_branch', branch: liveBranch || null });
-          return;
-        }
-
-        let constraints = null;
-        if (capability === 'tests.run') {
-          const testOp = typeof body.testOp === 'string' ? body.testOp.trim() : '';
-          if (testOp === 'npm_script') {
-            const script = typeof body.script === 'string' ? body.script.trim() : '';
-            if (!ALLOWED_NPM_SCRIPT_SET.has(script)) {
-              sendJson(res, 400, { error: 'invalid_npm_script', allowed: [...ALLOWED_BOUNDED_NPM_SCRIPTS] });
-              return;
-            }
-            const cwdRel = validateSafeRelativeSubpath(body.cwd === undefined ? '.' : body.cwd, { allowDot: true });
-            if (!cwdRel) {
-              sendJson(res, 400, { error: 'invalid_test_cwd' });
-              return;
-            }
-            const absCwd = cwdRel === '.' ? canonicalPath : path.resolve(canonicalPath, ...cwdRel.split('/'));
-            if (!isPathWithinRoot(absCwd, canonicalPath)) {
-              sendJson(res, 400, { error: 'test_cwd_outside_repo' });
-              return;
-            }
-            const pkgPath = path.join(absCwd, 'package.json');
-            let recipe;
-            try {
-              const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-              if (!isPlainObject(pkg?.scripts) || typeof pkg.scripts[script] !== 'string' || !pkg.scripts[script].trim()) {
-                sendJson(res, 400, { error: 'npm_script_not_defined_in_package_json' });
-                return;
-              }
-              recipe = computeTestRecipeHash({
-                executable: process.platform === 'win32' ? 'npm.cmd' : 'npm',
-                args: ['run', script],
-                cwd: absCwd,
-                repoPath: canonicalPath,
-                branch: liveBranch,
-                packageJsonPath: pkgPath,
-                testFilePath: null
-              });
-            } catch (err) {
-              sendJson(res, 400, { error: err?.message || 'recipe_hash_failed' });
-              return;
-            }
-            constraints = {
-              recipeHash: recipe.recipeHash,
-              allowedTestOps: ['npm_script'],
-              allowedNpmScripts: [script],
-              cwd: cwdRel
-            };
-          } else if (testOp === 'node_test') {
-            const testPath = validateSafeRelativeSubpath(body.testPath, { allowDot: false });
-            if (!testPath) {
-              sendJson(res, 400, { error: 'invalid_test_path' });
-              return;
-            }
-            const absTest = path.resolve(canonicalPath, ...testPath.split('/'));
-            if (!isPathWithinRoot(absTest, canonicalPath)) {
-              sendJson(res, 400, { error: 'test_path_outside_repo' });
-              return;
-            }
-            let recipe;
-            try {
-              recipe = computeTestRecipeHash({
-                executable: process.execPath,
-                args: ['--test', testPath],
-                cwd: canonicalPath,
-                repoPath: canonicalPath,
-                branch: liveBranch,
-                packageJsonPath: null,
-                testFilePath: absTest
-              });
-            } catch (err) {
-              sendJson(res, 400, { error: err?.message || 'recipe_hash_failed' });
-              return;
-            }
-            constraints = {
-              recipeHash: recipe.recipeHash,
-              allowedTestOps: ['node_test'],
-              testPath
-            };
-          } else {
-            sendJson(res, 400, { error: 'invalid_test_op', allowed: ['npm_script', 'node_test'] });
+        // ASK / requiresApproval findings need explicit local Windows owner consent
+        // before any grant is written. FALLBACK_EXISTING keeps its existing behavior.
+        let consentGranted = false;
+        if (requiresOwnerConsent(draft)) {
+          if (hasConsentUnsatisfiableBlocker(draft)) {
+            recordControlAudit({ action: 'control_grant_create', decision: 'DENIED', reason: 'grant_requires_policy_authority' });
+            sendJson(res, 409, { error: 'grant_preview_not_ready', blockers: draft.blockers });
             return;
           }
+          const consent = await requestOwnerConsent(draft);
+          if (!consent.ok) {
+            recordControlAudit({
+              action: 'control_grant_consent',
+              decision: 'DENIED',
+              reason: consent.error,
+              targetSummary: `${draft.clientId}:${draft.repoId}@${draft.branch}`
+            });
+            const payload = { error: consent.error };
+            if (consent.blockers) payload.blockers = consent.blockers;
+            sendJson(res, consent.status, payload);
+            return;
+          }
+          consentGranted = true;
+          // Re-derive from live state: never trust the draft the consent was based on.
+          const refreshed = draftGrantsForBody(body);
+          const stillValid = confirmConsentStillValid(draft, refreshed);
+          if (!stillValid.ok) {
+            recordControlAudit({ action: 'control_grant_create', decision: 'DENIED', reason: stillValid.error });
+            const payload = { error: stillValid.error };
+            if (stillValid.blockers) payload.blockers = stillValid.blockers;
+            sendJson(res, stillValid.status, payload);
+            return;
+          }
+          draft = refreshed;
         }
 
         const health = typeof grantStore.getStoreHealth === 'function' ? grantStore.getStoreHealth() : { status: 'OK', globalEpoch: null };
@@ -1044,45 +1909,118 @@ function createControlApiServer({
           sendJson(res, 503, { error: health.reason || 'grant_store_unavailable' });
           return;
         }
+        const cl = getActiveGrantClient(draft.clientId);
+        if (!cl.ok) {
+          sendJson(res, 404, { error: cl.reason });
+          return;
+        }
+        if (consentGranted && (health.globalEpoch !== draft.grantStore.globalEpoch)) {
+          // The grant store epoch moved after consent; the approved scope is no longer
+          // guaranteed to be the scope that would be written.
+          recordControlAudit({ action: 'control_grant_create', decision: 'DENIED', reason: 'grant_preview_stale' });
+          sendJson(res, 409, { error: 'grant_preview_stale' });
+          return;
+        }
+        const auditApprovalMode = consentGranted ? 'LOCAL_OWNER_CONSENT' : 'OWNER_CONTROL_API';
         try {
-          const added = grantStore.addGrant({
-            clientId: activeClient.clientId,
-            clientGeneration: activeClient.generation,
+          const batch = grantStore.addGrants(draft.drafts.map(d => ({
+            clientId: cl.active.clientId,
+            clientGeneration: cl.active.generation,
             rank: RISK_RANK.CONTROLLED,
-            capability,
-            target: { kind: 'repository', canonicalPath, branch: liveBranch },
-            constraints,
-            lifetime: 'temporary',
-            ttlMs,
+            capability: d.capability,
+            target: { kind: 'repository', canonicalPath: draft.canonicalPath, branch: draft.branch },
+            constraints: d.constraints,
+            lifetime: draft.lifetime,
+            ttlMs: draft.ttlMs,
             createdBy: 'owner_control_api',
             expectedGlobalEpoch: health.globalEpoch,
-            expectedClientGeneration: activeClient.generation,
-            tokenStore
-          });
-          recordControlAudit({
-            action: 'control_grant_create',
-            decision: 'ALLOW',
-            reason: 'owner_control_api_grant_created',
-            targetSummary: `${activeClient.clientId}:${capability}:${repoId}@${liveBranch}`
-          });
+            expectedClientGeneration: cl.active.generation,
+            tokenStore,
+            dedupe: true
+          })));
+          const created = batch.map(result => safeGrantView(result.grant));
+          const anyRefreshed = batch.some(result => result.refreshed === true);
+          for (let i = 0; i < batch.length; i++) {
+            const result = batch[i];
+            const d = draft.drafts[i];
+            recordControlAudit({
+              action: 'control_grant_create',
+              decision: 'ALLOW',
+              reason: result.refreshed ? 'owner_control_api_grant_refreshed' : 'owner_control_api_grant_created',
+              targetSummary: `${cl.active.clientId}:${d.capability}:${draft.repoId}@${draft.branch}`,
+              approvalMode: auditApprovalMode
+            });
+          }
           sendJson(res, 201, {
             ok: true,
-            grant: safeGrantView(added.grant),
-            storeVersion: added.storeVersion,
-            globalEpoch: added.globalEpoch
+            grants: created,
+            ...(created.length === 1 ? { grant: created[0] } : {}),
+            refreshed: anyRefreshed,
+            storeVersion: batch[0]?.storeVersion ?? health.storeVersion ?? null,
+            globalEpoch: health.globalEpoch,
+            previewFingerprint: draft.previewFingerprint || grantDraftFingerprint(draft),
+            approvals: {
+              localOwnerConsent: consentGranted,
+              mode: auditApprovalMode
+            },
+            warnings: draft.warnings
           });
         } catch (err) {
-          recordControlAudit({
-            action: 'control_grant_create',
-            decision: 'DENIED',
-            reason: err?.message || 'grant_creation_failed',
-            targetSummary: `${activeClient.clientId}:${capability}:${repoId}`
-          });
+          recordControlAudit({ action: 'control_grant_create', decision: 'DENIED', reason: err?.message || 'grant_creation_failed' });
           sendJson(res, 400, { error: err?.message || 'grant_creation_failed' });
         }
         return;
       }
       sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET, POST' });
+      return;
+    }
+
+    if (p === '/api/v1/security/grants/preview') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+      let body;
+      try { body = await readBoundedJson(req, maxBodyBytes); } catch (err) {
+        sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
+        return;
+      }
+      const draft = draftGrantsForBody(body);
+      if (!draft.ok) {
+        const payload = { error: draft.error };
+        if (draft.guidance) payload.guidance = draft.guidance;
+        sendJson(res, draft.status, payload);
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        clientId: draft.clientId,
+        repoId: draft.repoId,
+        canonicalPath: draft.canonicalPath,
+        branch: draft.branch,
+        head: draft.head,
+        profile: draft.profile ? { id: draft.profile.id, name: draft.profile.name } : null,
+        capabilities: draft.capabilities,
+        lifetime: draft.lifetime,
+        ttlMs: draft.ttlMs,
+        drafts: draft.drafts.map(d => ({
+          capability: d.capability,
+          constraints: d.constraints ? {
+            allowedTestOps: d.constraints.allowedTestOps || null,
+            allowedNpmScripts: d.constraints.allowedNpmScripts || null,
+            cwd: d.constraints.cwd || null,
+            testPath: d.constraints.testPath || null,
+            recipePinned: Boolean(d.constraints.recipeHash || d.constraints.recipeManifestHash),
+            recipeCount: Number.isInteger(d.constraints.recipeCount) ? d.constraints.recipeCount : (Array.isArray(d.constraints.recipeHashes) ? d.constraints.recipeHashes.length : null)
+          } : null,
+          policy: d.policy
+        })),
+        ready: draft.ready,
+        blockers: draft.blockers,
+        grantStore: draft.grantStore,
+        previewFingerprint: draft.previewFingerprint || grantDraftFingerprint(draft),
+        warnings: draft.warnings
+      });
       return;
     }
 
@@ -1102,6 +2040,120 @@ function createControlApiServer({
         reason: 'owner_control_api_global_revoke'
       });
       sendJson(res, 200, { ok: rev.status === 'REVOKED', ...rev });
+      return;
+    }
+
+    // 7b. Workspace grants — broker-confirmed reusable Rank 2 grants (owner session
+    // + CSRF enforced above). These are the actual runtime authorization records;
+    // the capability-store grants are an audit/visibility record only.
+    if (p === '/api/v1/security/workspace-grants') {
+      if (!workspaceGrantDispatcher || typeof workspaceGrantDispatcher.listGrants !== 'function') {
+        sendJson(res, 503, { error: 'workspace_grant_dispatcher_unavailable' });
+        return;
+      }
+      if (method === 'GET') {
+        let list;
+        try {
+          list = workspaceGrantDispatcher.listGrants();
+        } catch {
+          sendJson(res, 500, { error: 'workspace_grant_list_failed' });
+          return;
+        }
+        const grants = (Array.isArray(list) ? list : []).map(g => ({
+          principal: String(g.principal).slice(0, 8) + '…',
+          principalHash: g.principal,
+          clientId: g.clientId ?? null,
+          repository: g.repository ?? null,
+          rank: g.rank,
+          actions: Array.isArray(g.actions) ? g.actions : [],
+          expiresInMs: Math.floor(g.expiresInMs),
+          // Backward-compatible monotonic process-time value; use createdAt for wall-clock display.
+          createdAtMs: Math.floor(g.createdAt),
+          createdAt: new Date(Date.now() - (require('node:perf_hooks').performance.now() - g.createdAt)).toISOString(),
+          status: Math.floor(g.expiresInMs) > 0 ? 'ACTIVE' : 'EXPIRED'
+        }));
+        let state;
+        try {
+          const observed = typeof workspaceGrantDispatcher.status === 'function'
+            ? workspaceGrantDispatcher.status()
+            : {};
+          state = {
+            active: grants.length > 0,
+            grantCount: grants.length,
+            rank: grants.reduce((highest, grant) => Math.max(highest, Number(grant.rank) || 0), 0) || null,
+            expiresInMs: Math.max(0, ...grants.map(grant => grant.expiresInMs)),
+            eligibleActions: grants.reduce((count, grant) => Math.max(count, grant.actions.length), 0),
+            lastGrantChange: observed.lastGrantChange ?? null,
+            persistence: 'PROCESS_ONLY',
+            authorizationScope: observed.authorizationScope ?? null
+          };
+        } catch {
+          sendJson(res, 500, { error: 'workspace_grant_status_failed' });
+          return;
+        }
+        sendJson(res, 200, { ok: true, grants, state });
+        return;
+      }
+      if (method === 'POST' || method === 'DELETE') {
+        let body = {};
+        try { body = await readBoundedJson(req, maxBodyBytes); } catch (err) {
+          sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
+          return;
+        }
+        const extra = assertAllowedKeys(body, ['clientId', 'repoId']);
+        if (extra) {
+          sendJson(res, 400, { error: `unknown_field:${extra}` });
+          return;
+        }
+        const clientId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
+        const repoId = typeof body.repoId === 'string' ? body.repoId.trim() : '';
+        const principal = principalForClient(clientId);
+        if (!principal) {
+          sendJson(res, 400, { error: 'invalid_client_or_generation' });
+          return;
+        }
+        if (method === 'DELETE') {
+          const rev = workspaceGrantDispatcher.revokeRepository(principal, repoId);
+          auditLogger.recordRevocationEvent({
+            clientId,
+            transport: 'control-api',
+            decision: rev.status,
+            reason: 'owner_control_api_revoke_workspace_grant'
+          });
+          sendJson(res, 200, { ok: rev.status === 'REVOKED', ...rev });
+          return;
+        }
+        // POST: mint a reusable workspace grant. The Control Center owner dialog IS
+        // the approval; no second prompt is shown by the broker.
+        if (!repoId) {
+          sendJson(res, 400, { error: 'valid_repository_id_required' });
+          return;
+        }
+        const inventory = typeof listDiscoveredRepos === 'function' ? listDiscoveredRepos() : { repos: [] };
+        const known = Array.isArray(inventory?.repos)
+          ? inventory.repos.some(r => r && r.id === repoId)
+          : false;
+        if (!known) {
+          sendJson(res, 404, { error: 'unknown_repository' });
+          return;
+        }
+        // Bound by both the Rank 2 TTL and the authenticated owner-session expiry.
+        const sessionRemaining = Math.max(1000, auth.session.expiresAt - now());
+        const ttlMs = Math.min(MAX_TTL_MS[2], sessionRemaining);
+        const mint = workspaceGrantDispatcher.mintWorkspaceGrant({ principal, repoId, clientId, rank: 2, ttlMs });
+        recordControlAudit({
+          action: 'control_workspace_grant_mint',
+          decision: mint.status,
+          reason: mint.status === 'ALLOW' ? 'owner_consented' : (mint.reason || 'mint_failed')
+        });
+        sendJson(res, mint.status === 'ALLOW' ? 201 : 400, {
+          ok: mint.status === 'ALLOW',
+          ...mint,
+          disclosure: 'Tests, package scripts and dependency lifecycle scripts can execute code with the user\'s Windows account privileges. This is not an OS sandbox. Commit, push, deployment, public exposure, credential rotation and permission escalation are never covered by this grant.'
+        });
+        return;
+      }
+      sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET, POST, DELETE' });
       return;
     }
 
@@ -1229,6 +2281,7 @@ function createControlApiServer({
           return;
         }
         if (method === 'POST') {
+
           let body;
           try { body = await readBoundedJson(req, maxBodyBytes); } catch (err) {
             sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
@@ -1448,6 +2501,7 @@ function createControlApiServer({
           return;
         }
         if (method === 'POST') {
+
           let body;
           try { body = await readBoundedJson(req, maxBodyBytes); } catch (err) {
             sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
@@ -1660,6 +2714,14 @@ function createControlApiServer({
           return;
         }
         if (method === 'POST') {
+          if (!taskDispatcherAvailable()) {
+            sendJson(res, 503, {
+              ok: false,
+              error: 'dispatcher_unavailable',
+              message: 'Maple task execution is unavailable. No task was accepted.'
+            });
+            return;
+          }
           let body;
           try { body = await readBoundedJson(req, maxBodyBytes); } catch (err) {
             sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
@@ -1669,8 +2731,23 @@ function createControlApiServer({
           if (extra) { sendJson(res, 400, { error: `unknown_field:${extra}` }); return; }
           try {
             const resCreate = taskEngine.createTask(body, ownerCtx);
-            if (resCreate.created && agentLoop && typeof agentLoop.enqueue === 'function') {
-              void Promise.resolve().then(() => agentLoop.enqueue(resCreate.task.taskId, ownerCtx)).catch(() => {});
+            if (resCreate.created) {
+              try {
+                enqueueTask(resCreate.task.taskId, ownerCtx);
+              } catch (err) {
+                const failedTask = markTaskDispatchFailed(
+                  resCreate.task.taskId,
+                  ownerCtx,
+                  err?.message === 'agent_loop_shutting_down' ? 'agent_loop_shutting_down' : 'task_enqueue_failed'
+                );
+                sendJson(res, 503, {
+                  ok: false,
+                  error: 'dispatcher_unavailable',
+                  message: 'Maple could not start the task. The failure has been recorded.',
+                  task: failedTask || resCreate.task
+                });
+                return;
+              }
             }
             sendJson(res, resCreate.created ? 201 : 200, { ok: true, created: resCreate.created, task: resCreate.task });
           } catch (err) {
@@ -1700,6 +2777,10 @@ function createControlApiServer({
       if (taskActionMatch) {
         if (method !== 'POST') { sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' }); return; }
         const [, taskId, action] = taskActionMatch;
+        if ((action === 'input' || action === 'resume') && !taskDispatcherAvailable()) {
+          sendJson(res, 503, { ok: false, error: 'dispatcher_unavailable', message: 'Maple task execution is unavailable. The task was not changed.' });
+          return;
+        }
         let body = {};
         try { body = await readBoundedJson(req, maxBodyBytes); } catch (err) {
           sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
@@ -1711,8 +2792,12 @@ function createControlApiServer({
             const extra = assertAllowedKeys(body, ['input']);
             if (extra) { sendJson(res, 400, { error: `unknown_field:${extra}` }); return; }
             task = taskEngine.submitInput(taskId, body, ownerCtx);
-            if (agentLoop && typeof agentLoop.enqueue === 'function') {
-              void Promise.resolve().then(() => agentLoop.enqueue(task.taskId, ownerCtx)).catch(() => {});
+            try {
+              enqueueTask(task.taskId, ownerCtx);
+            } catch (err) {
+              const failedTask = markTaskDispatchFailed(task.taskId, ownerCtx, 'task_enqueue_failed');
+              sendJson(res, 503, { ok: false, error: 'dispatcher_unavailable', task: failedTask || task });
+              return;
             }
           } else if (action === 'cancel') {
             const extra = assertAllowedKeys(body, ['reason']);
@@ -1722,8 +2807,12 @@ function createControlApiServer({
             const extra = assertAllowedKeys(body, []);
             if (extra) { sendJson(res, 400, { error: `unknown_field:${extra}` }); return; }
             task = taskEngine.resumeTask(taskId, ownerCtx);
-            if (agentLoop && typeof agentLoop.enqueue === 'function') {
-              void Promise.resolve().then(() => agentLoop.enqueue(task.taskId, ownerCtx)).catch(() => {});
+            try {
+              enqueueTask(task.taskId, ownerCtx);
+            } catch (err) {
+              const failedTask = markTaskDispatchFailed(task.taskId, ownerCtx, 'task_enqueue_failed');
+              sendJson(res, 503, { ok: false, error: 'dispatcher_unavailable', task: failedTask || task });
+              return;
             }
           }
           sendJson(res, 200, { ok: true, task });

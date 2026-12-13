@@ -256,7 +256,7 @@ test('Phase 4.2B-1 Runtime & Loop: happy-path verified completion, spoofed inter
       () => dispatchAgentTool({ taskId: 'tsk_0000000000000000', ownerClientId: 'owner-control-center', method: 'tools/call', params: { name: 'maple_status', arguments: {} } }),
       /task_not_found/
     );
-    const otherTask = taskEngine.createTask({ goal: 'ChatGPT private task' }, { ownerClientId: 'chatgpt', source: 'mcp_delegation' }).task;
+    const otherTask = taskEngine.createTask({ goal: 'ChatGPT private task' }, { ownerClientId: 'mcp:chatgpt:1', source: 'mcp_delegation', requesterClientId: 'chatgpt', requesterGeneration: 1 }).task;
     assert.throws(
       () => dispatchAgentTool({ taskId: otherTask.taskId, ownerClientId: 'owner-control-center', method: 'tools/call', params: { name: 'maple_status', arguments: {} } }),
       /task_access_denied/
@@ -973,7 +973,7 @@ test('Phase 4.2B-2 End-to-End: Control API + Agent Loop + SSE + Input Resume + I
     assert.equal(completedTask.checkpoint.stepIndex, 1);
 
     // Cross-owner task remains inaccessible (403)
-    const foreign = taskEngine.createTask({ goal: 'Foreign client task' }, { ownerClientId: 'chatgpt', source: 'mcp_delegation' }).task;
+    const foreign = taskEngine.createTask({ goal: 'Foreign client task' }, { ownerClientId: 'mcp:chatgpt:1', source: 'mcp_delegation', requesterClientId: 'chatgpt', requesterGeneration: 1 }).task;
     assert.equal((await httpReq(addr.port, { method: 'GET', urlPath: `/api/v1/tasks/${foreign.taskId}`, headers: authHeaders })).statusCode, 403);
   } finally {
     if (agentLoop) agentLoop.shutdown();
