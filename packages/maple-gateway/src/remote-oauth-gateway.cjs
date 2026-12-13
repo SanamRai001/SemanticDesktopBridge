@@ -1,5 +1,5 @@
 'use strict';
-// Local OAuth 2.1 Front-Door & MCP Reverse Proxy for Maple (Option B).
+// Local OAuth 2.1 Front-Door & MCP Reverse Proxy for Maple (Option A).
 // Binds strictly to 127.0.0.1 behind a user-managed HTTPS tunnel (e.g. Cloudflare Tunnel).
 // Authenticates remote AI web clients (e.g. Gemini Web) via OAuth 2.1 + PKCE S256 + RFC 8707
 // and proxies ONLY /mcp to the existing local loopback Maple Hub using Maple's internal
@@ -14,7 +14,7 @@ const {
   buildWwwAuthenticateHeader
 } = require('./oauth-discovery.cjs');
 const {
-  ALLOWED_GOOGLE_REDIRECT_HOSTS,
+  ALLOWED_REMOTE_REDIRECT_HOSTS,
   validatePublicUrl,
   validateDcrPayload,
   validateResourceIndicator,
@@ -38,12 +38,22 @@ $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-$text = [Console]::In.ReadToEnd()
-if ([string]::IsNullOrWhiteSpace($text) -or $text.Length -ne [int]$env:MAPLE_OAUTH_LENGTH) { exit 3 }
+$raw = [Console]::In.ReadToEnd()
+if ([string]::IsNullOrWhiteSpace($raw) -or $raw.Length -ne [int]$env:MAPLE_OAUTH_LENGTH) { exit 3 }
+$parts = $raw -split "\r?\n--MAPLE_IDENTITIES--\r?\n", 2
+if ($parts.Length -ne 2) { exit 3 }
+$text = $parts[0]
+$candidates = @()
+foreach ($line in ($parts[1] -split "\r?\n")) {
+  if ($line -match '^([a-z0-9][a-z0-9._-]{1,63})\|(.{1,80})$') {
+    $candidates += [pscustomobject]@{ Id=$Matches[1]; Label=$Matches[2] }
+  }
+}
+if ($candidates.Count -lt 1) { exit 3 }
 $form = New-Object System.Windows.Forms.Form
-$form.Text = 'Maple — Remote Account Linking Approval'
-$form.Size = New-Object System.Drawing.Size(760,480)
-$form.MinimumSize = New-Object System.Drawing.Size(600,380)
+$form.Text = 'Maple - Remote Account Linking Approval'
+$form.Size = New-Object System.Drawing.Size(760,520)
+$form.MinimumSize = New-Object System.Drawing.Size(620,420)
 $form.StartPosition = 'CenterScreen'
 $form.ShowInTaskbar = $true
 $form.TopMost = $true
@@ -58,6 +68,25 @@ $details.Dock = 'Fill'
 $details.Font = New-Object System.Drawing.Font('Segoe UI', 10)
 $details.Text = $text
 if ($details.Text.Replace([string][char]13,'') -cne $text.Replace([string][char]13,'')) { $form.Dispose(); exit 3 }
+$identityPanel = New-Object System.Windows.Forms.Panel
+$identityPanel.Dock = 'Bottom'
+$identityPanel.Height = 72
+$identityLabel = New-Object System.Windows.Forms.Label
+$identityLabel.Text = 'Dedicated Maple identity for this remote AI client:'
+$identityLabel.AutoSize = $true
+$identityLabel.Location = New-Object System.Drawing.Point(12,8)
+$identityLabel.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+$identityCombo = New-Object System.Windows.Forms.ComboBox
+$identityCombo.DropDownStyle = 'DropDownList'
+$identityCombo.Location = New-Object System.Drawing.Point(12,31)
+$identityCombo.Width = 700
+$identityCombo.Anchor = 'Top,Left,Right'
+foreach ($candidate in $candidates) {
+  [void]$identityCombo.Items.Add(($candidate.Label + ' [' + $candidate.Id + ']'))
+}
+$identityCombo.SelectedIndex = 0
+$identityPanel.Controls.Add($identityLabel)
+$identityPanel.Controls.Add($identityCombo)
 $buttons = New-Object System.Windows.Forms.FlowLayoutPanel
 $buttons.Dock = 'Bottom'
 $buttons.Height = 54
@@ -73,33 +102,43 @@ $allow.DialogResult = 'OK'
 $buttons.Controls.Add($deny)
 $buttons.Controls.Add($allow)
 $form.Controls.Add($details)
+$form.Controls.Add($identityPanel)
 $form.Controls.Add($buttons)
 $form.AcceptButton = $deny
 $form.CancelButton = $deny
 $form.Add_Shown({$form.Activate();$form.BringToFront();$deny.Focus()})
 $result = $form.ShowDialog()
+$selected = [string]$identityCombo.SelectedItem
 $form.Dispose()
-if ($result -eq [System.Windows.Forms.DialogResult]::OK) {[Console]::Out.Write('MAPLE_OAUTH_APPROVE')}
+if ($result -eq [System.Windows.Forms.DialogResult]::OK -and $selected -match '\[([a-z0-9][a-z0-9._-]{1,63})\]$') {[Console]::Out.Write('MAPLE_OAUTH_APPROVE|' + $Matches[1])}
 else {[Console]::Out.Write('MAPLE_OAUTH_DENY')}
 `;
 const OAUTH_CONSENT_ENCODED = Buffer.from(OAUTH_CONSENT_PS, 'utf16le').toString('base64');
 
-function requestOAuthLinkApproval({ clientName, oauthClientId, mapleClientId, resource, scope, redirectUri }, { runner = execFile } = {}) {
+function requestOAuthLinkApproval({ clientName, oauthClientId, mapleClientId, mapleClients = [], resource, scope, redirectUri }, { runner = execFile } = {}) {
+  const candidates = Array.isArray(mapleClients)
+    ? mapleClients.filter(c => c && typeof c.clientId === 'string' && /^[a-z0-9][a-z0-9._-]{1,63}$/.test(c.clientId))
+    : [];
+  if (candidates.length === 0) return Promise.resolve({ status: 'BLOCKED', reason: 'no_provisioned_maple_identity' });
+  candidates.sort((a, b) => (a.clientId === mapleClientId ? -1 : b.clientId === mapleClientId ? 1 : 0));
+  const clean = value => String(value || '').replace(/[\0-\x1f\x7f]/g, ' ').slice(0, 200);
   const lines = [
     'REMOTE ACCOUNT LINKING REQUEST (NOT a tool-execution grant)',
     '',
-    `Requesting application: ${clientName} (${oauthClientId})`,
-    `Mapped Maple identity: ${mapleClientId}`,
-    `Requested MCP resource: ${resource}`,
-    `Requested scope: ${scope}`,
-    `OAuth callback: ${redirectUri}`,
+    'Requesting application: ' + clean(clientName) + ' (' + clean(oauthClientId) + ')',
+    'Requested MCP resource: ' + clean(resource),
+    'Requested scope: ' + clean(scope),
+    'OAuth callback: ' + clean(redirectUri),
     '',
-    'Approving links this remote AI client to your local Maple identity.',
-    'Default access is Tier A read-only. Individual Rank 2/3 operations still require separate Maple authorization.',
-    'Deny is the default. You can revoke this client anytime via Maple CLI (--revoke).'
+    'Choose a dedicated, owner-provisioned Maple identity below.',
+    'Dedicated identities are recommended for isolation.',
+    'An identity marked SHARED is already linked to another remote OAuth app; selecting it deliberately shares Maple permissions and audit identity.',
+    'Approving links this remote AI client to the selected local Maple identity.',
+    'Individual tool operations remain subject to Maple authorization.'
   ];
-  const prompt = lines.join('\n');
-  if (/[\0\x01-\x08\x0b-\x1f\x7f]/.test(prompt) || prompt.length > 8192) {
+  const candidateLines = candidates.map(c => c.clientId + '|' + clean(c.name || c.clientId).replace(/[|\r\n]/g, ' ') + (c.shared ? ' [SHARED]' : ''));
+  const prompt = lines.join('\n') + '\n--MAPLE_IDENTITIES--\n' + candidateLines.join('\n');
+  if (/[\0\x01-\x08\x0b-\x1f\x7f]/.test(prompt) || prompt.length > 16384) {
     return Promise.resolve({ status: 'BLOCKED', reason: 'invalid_consent_preview' });
   }
   return new Promise(resolve => {
@@ -120,7 +159,10 @@ function requestOAuthLinkApproval({ clientName, oauthClientId, mapleClientId, re
         if (err?.killed === true) return resolve({ status: 'BLOCKED', reason: 'owner_consent_timed_out' });
         if (err || typeof out !== 'string') return resolve({ status: 'BLOCKED', reason: 'owner_consent_unavailable' });
         const token = out.trim();
-        if (token === 'MAPLE_OAUTH_APPROVE') return resolve({ status: 'APPROVED' });
+        const approved = token.match(/^MAPLE_OAUTH_APPROVE\|([a-z0-9][a-z0-9._-]{1,63})$/);
+        if (approved && candidates.some(c => c.clientId === approved[1])) {
+          return resolve({ status: 'APPROVED', mapleClientId: approved[1] });
+        }
         if (token === 'MAPLE_OAUTH_DENY') return resolve({ status: 'DENIED', reason: 'owner_declined' });
         return resolve({ status: 'BLOCKED', reason: 'invalid_consent_receipt' });
       });
@@ -132,7 +174,6 @@ function requestOAuthLinkApproval({ clientName, oauthClientId, mapleClientId, re
     }
   });
 }
-
 function sendJson(res, statusCode, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
@@ -196,14 +237,15 @@ function createRateLimiter({ maxPerWindow = 60, windowMs = 60000, now = () => Da
 function createRemoteOAuthGateway({
   publicUrl,
   hubUrl,
-  mapleClientId = 'gemini-web',
-  mapleInternalToken,
+  mapleClientId = null,
+  resolveMapleCredential = null,
   oauthStore,
   tokenStore,
   auditLogger = null,
   host = '127.0.0.1',
   port = 0,
-  allowedRedirectHosts = ALLOWED_GOOGLE_REDIRECT_HOSTS,
+  allowedRedirectHosts = ALLOWED_REMOTE_REDIRECT_HOSTS,
+  allowLoopbackHost = false,
   approveConsent = requestOAuthLinkApproval,
   maxSessions = DEFAULT_MAX_SESSIONS,
   idleSessionTtlMs = DEFAULT_IDLE_TTL_MS,
@@ -216,6 +258,10 @@ function createRemoteOAuthGateway({
     throw new Error('loopback_only_binding_required');
   }
   const { issuer, resource: expectedResource } = validatePublicUrl(publicUrl);
+  const expectedPublicHost = new URL(issuer).host.toLowerCase();
+  if (typeof allowLoopbackHost !== 'boolean') {
+    throw new TypeError('allow_loopback_host_must_be_boolean');
+  }
   let hubUrlObj;
   try {
     hubUrlObj = new URL(hubUrl);
@@ -225,8 +271,8 @@ function createRemoteOAuthGateway({
   if (hubUrlObj.protocol !== 'http:' || hubUrlObj.hostname !== '127.0.0.1' || hubUrlObj.pathname !== '/mcp') {
     throw new Error('hub_url_must_be_loopback_mcp');
   }
-  if (typeof mapleInternalToken !== 'string' || !mapleInternalToken.trim()) {
-    throw new Error('maple_internal_token_required');
+  if (typeof resolveMapleCredential !== 'function' || typeof resolveMapleCredential.listAvailable !== 'function') {
+    throw new TypeError('per_identity_credential_resolver_required');
   }
   if (!oauthStore || typeof oauthStore.validateAccessToken !== 'function') {
     throw new TypeError('oauth_store_required');
@@ -238,13 +284,56 @@ function createRemoteOAuthGateway({
     throw new TypeError('approve_consent_required');
   }
 
-  const internalAuthHeader = `Bearer ${mapleInternalToken.trim()}`;
   const hubPort = Number(hubUrlObj.port) || 80;
   const hubHostHeader = `127.0.0.1:${hubPort}`;
   const prmDoc = buildProtectedResourceMetadata(issuer);
   const asmDoc = buildAuthorizationServerMetadata(issuer);
   const wwwAuthDefault = buildWwwAuthenticateHeader(issuer);
 
+  function resolveUpstreamCredential(clientId, generation) {
+    try {
+      const active = tokenStore.getActiveClient(clientId);
+      if (!active.ok || (generation !== undefined && active.generation !== generation)) {
+        return { ok: false, reason: 'maple_client_inactive_or_generation_changed' };
+      }
+      const resolved = resolveMapleCredential(clientId, active.generation);
+      if (!resolved || !resolved.ok || resolved.clientId !== clientId || resolved.generation !== active.generation ||
+          typeof resolved.token !== 'string' || !resolved.token) {
+        return { ok: false, reason: resolved && resolved.reason ? resolved.reason : 'maple_credential_unavailable' };
+      }
+      const token = resolved.token;
+      const authenticated = tokenStore.authenticateClient('Bearer ' + token);
+      if (!authenticated.ok || authenticated.clientId !== clientId || authenticated.generation !== active.generation) {
+        return { ok: false, reason: 'maple_credential_identity_mismatch' };
+      }
+      return { ok: true, authorization: 'Bearer ' + token, clientId, generation: active.generation };
+    } catch {
+      return { ok: false, reason: 'maple_credential_unavailable' };
+    }
+  }
+
+  function listAvailableMapleClients() {
+    const listed = resolveMapleCredential.listAvailable();
+    if (!Array.isArray(listed)) return [];
+    const seen = new Set();
+    const available = [];
+    for (const candidate of listed) {
+      if (!candidate || typeof candidate.clientId !== 'string' ||
+          !/^[a-z0-9][a-z0-9._-]{1,63}$/.test(candidate.clientId) ||
+          seen.has(candidate.clientId)) continue;
+      seen.add(candidate.clientId);
+      const active = tokenStore.getActiveClient(candidate.clientId);
+      if (!active.ok) continue;
+      const credential = resolveUpstreamCredential(active.clientId, active.generation);
+      if (!credential.ok) continue;
+      available.push({
+        clientId: active.clientId,
+        name: typeof candidate.name === 'string' && candidate.name ? candidate.name : active.name,
+        generation: active.generation
+      });
+    }
+    return available;
+  }
   const allowOAuthRate = createRateLimiter({ maxPerWindow: oauthRateLimitPerMin, windowMs: 60000, now });
   const allowMcpRate = createRateLimiter({ maxPerWindow: mcpRateLimitPerMin, windowMs: 60000, now });
 
@@ -258,7 +347,9 @@ function createRemoteOAuthGateway({
     } catch {}
   }
 
-  function deleteUpstreamSession(sessionId) {
+  function deleteUpstreamSession(sessionId, clientId, generation) {
+    const credential = resolveUpstreamCredential(clientId, generation);
+    if (!credential.ok) return Promise.resolve();
     return new Promise(resolve => {
       const req = http.request({
         hostname: '127.0.0.1',
@@ -267,7 +358,7 @@ function createRemoteOAuthGateway({
         method: 'DELETE',
         headers: {
           Host: hubHostHeader,
-          Authorization: internalAuthHeader,
+          Authorization: credential.authorization,
           'Mcp-Session-Id': sessionId
         },
         timeout: 3000
@@ -280,11 +371,10 @@ function createRemoteOAuthGateway({
       req.end();
     });
   }
-
   const sessionManager = createOAuthSessionManager({
     maxSessions,
     idleTtlMs: idleSessionTtlMs,
-    onDeleteUpstream: sid => deleteUpstreamSession(sid),
+    onDeleteUpstream: (sid, clientId, generation) => deleteUpstreamSession(sid, clientId, generation),
     onEvicted: info => {
       auditOAuth({
         eventType: 'oauth_session_evicted',
@@ -300,22 +390,30 @@ function createRemoteOAuthGateway({
   });
 
   function syncRevocationState() {
-    const active = tokenStore.getActiveClient(mapleClientId);
-    if (!active.ok) {
-      const revStore = oauthStore.revokeByMapleClient(mapleClientId);
-      const revSess = sessionManager.revokeByMapleClient(mapleClientId, 'maple_client_revoked');
-      if (revStore.revokedCount > 0 || revSess > 0) {
-        auditOAuth({
-          eventType: 'oauth_client_revoked',
-          mapleClientId,
-          decision: 'REVOKED',
-          reason: 'maple_client_inactive'
-        });
+    const bindings = typeof oauthStore.listClientBindings === 'function'
+      ? oauthStore.listClientBindings()
+      : [];
+    for (const binding of bindings) {
+      const active = tokenStore.getActiveClient(binding.mapleClientId);
+      // A missing credential file can be a short provisioning/rotation window. It blocks
+      // forwarding immediately, but only a revoked client or changed generation invalidates
+      // the OAuth family; restoring the correct file should recover without re-linking.
+      if (!active.ok || active.generation !== binding.mapleClientGeneration) {
+        const revStore = oauthStore.revokeByMapleClient(binding.mapleClientId);
+        const revSess = sessionManager.revokeByMapleClient(binding.mapleClientId, 'maple_client_generation_changed');
+        if ((revStore.revokedCount || 0) > 0 || revSess > 0) {
+          auditOAuth({
+            eventType: 'oauth_client_revoked',
+            oauthClientId: binding.oauthClientId || null,
+            mapleClientId: binding.mapleClientId,
+            decision: 'REVOKED',
+            reason: !active.ok ? 'maple_client_inactive' : 'maple_client_generation_changed'
+          });
+        }
       }
     }
     sessionManager.evictIdleSessions();
   }
-
   const sweepTimer = setInterval(() => {
     if (!closed) syncRevocationState();
   }, Math.max(100, Math.min(30000, sweepIntervalMs)));
@@ -326,17 +424,32 @@ function createRemoteOAuthGateway({
     const incomingProto = typeof req.headers['mcp-protocol-version'] === 'string' ? req.headers['mcp-protocol-version'].trim() : '';
     const isDelete = method === 'DELETE';
 
+    let parsedMessage = null;
     let isInitialize = false;
     if (method === 'POST') {
       try {
-        const parsed = JSON.parse(bodyBuf.toString('utf8'));
-        isInitialize = parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.method === 'initialize';
+        parsedMessage = JSON.parse(bodyBuf.toString('utf8'));
+        isInitialize = parsedMessage && typeof parsedMessage === 'object' && !Array.isArray(parsedMessage) && parsedMessage.method === 'initialize';
       } catch {}
     }
 
-    if (incomingSid) {
+    const hasModernHeaders = !incomingProto &&
+      (typeof req.headers['mcp-method'] === 'string' ||
+        typeof req.headers['mcp-name'] === 'string' ||
+        Object.keys(req.headers).some(name => name.toLowerCase().startsWith('mcp-param-')));
+    const isModernProtocol = incomingProto.startsWith('2026-') ||
+      hasModernHeaders || parsedMessage?.params?._meta?.['io.modelcontextprotocol/protocolVersion'] === '2026-07-28';
+    const upstreamCredential = resolveUpstreamCredential(tokenInfo.mapleClientId, tokenInfo.mapleClientGeneration);
+    if (!upstreamCredential.ok) { sendJson(res, 503, { error: 'maple_identity_temporarily_unavailable' }, { 'Retry-After': '5' }); return; }
+
+    if (!isModernProtocol && incomingSid) {
       const tracked = sessionManager.getSession(incomingSid);
-      if (tracked && tracked.mapleClientId !== tokenInfo.mapleClientId) {
+      if (tracked && (
+        tracked.mapleClientId !== tokenInfo.mapleClientId ||
+        tracked.mapleClientGeneration !== tokenInfo.mapleClientGeneration ||
+        tracked.oauthClientId !== tokenInfo.oauthClientId ||
+        tracked.familyId !== tokenInfo.familyId
+      )) {
         sendJson(res, 403, { error: 'session_client_mismatch' });
         return;
       }
@@ -352,7 +465,7 @@ function createRemoteOAuthGateway({
       if (!isDelete) {
         sessionManager.beginRequest(incomingSid);
       }
-    } else if (isInitialize) {
+    } else if (!isModernProtocol && isInitialize) {
       if (!sessionManager.ensureCapacity()) {
         sendJson(res, 503, { error: 'max_sessions_reached' });
         return;
@@ -361,11 +474,14 @@ function createRemoteOAuthGateway({
 
     const upstreamHeaders = {
       Host: hubHostHeader,
-      Authorization: internalAuthHeader,
+      Authorization: upstreamCredential.authorization,
       ...(req.headers['content-type'] ? { 'Content-Type': String(req.headers['content-type']) } : {}),
       ...(req.headers.accept ? { Accept: String(req.headers.accept) } : {}),
-      ...(incomingSid ? { 'Mcp-Session-Id': incomingSid } : {}),
+      ...(!isModernProtocol && incomingSid ? { 'Mcp-Session-Id': incomingSid } : {}),
       ...(incomingProto ? { 'MCP-Protocol-Version': incomingProto } : {}),
+      ...(typeof req.headers['mcp-method'] === 'string' ? { 'Mcp-Method': req.headers['mcp-method'] } : {}),
+      ...(typeof req.headers['mcp-name'] === 'string' ? { 'Mcp-Name': req.headers['mcp-name'] } : {}),
+      ...Object.fromEntries(Object.entries(req.headers).filter(([name, value]) => name.toLowerCase().startsWith('mcp-param-') && typeof value === 'string').map(([name, value]) => [name, value])),
       ...(bodyBuf ? { 'Content-Length': bodyBuf.length } : {})
     };
 
@@ -379,14 +495,15 @@ function createRemoteOAuthGateway({
       const chunks = [];
       upRes.on('data', c => chunks.push(c));
       upRes.on('end', () => {
-        if (incomingSid && !isDelete) {
+        if (!isModernProtocol && incomingSid && !isDelete) {
           sessionManager.endRequest(incomingSid);
         }
-        const outSid = typeof upRes.headers['mcp-session-id'] === 'string' ? upRes.headers['mcp-session-id'].trim() : '';
-        if (isInitialize && upRes.statusCode === 200 && outSid) {
+        const outSid = !isModernProtocol && typeof upRes.headers['mcp-session-id'] === 'string' ? upRes.headers['mcp-session-id'].trim() : '';
+        if (!isModernProtocol && isInitialize && upRes.statusCode === 200 && outSid) {
           sessionManager.registerSession({
             sessionId: outSid,
             mapleClientId: tokenInfo.mapleClientId,
+            mapleClientGeneration: tokenInfo.mapleClientGeneration,
             oauthClientId: tokenInfo.oauthClientId,
             familyId: tokenInfo.familyId
           });
@@ -408,7 +525,7 @@ function createRemoteOAuthGateway({
     });
 
     upReq.on('error', () => {
-      if (incomingSid && !isDelete) sessionManager.endRequest(incomingSid);
+      if (!isModernProtocol && incomingSid && !isDelete) sessionManager.endRequest(incomingSid);
       if (!res.headersSent) sendJson(res, 502, { error: 'upstream_hub_unavailable' });
     });
 
@@ -424,7 +541,12 @@ function createRemoteOAuthGateway({
       return;
     }
     const tracked = sessionManager.getSession(incomingSid);
-    if (tracked && tracked.mapleClientId !== tokenInfo.mapleClientId) {
+    if (tracked && (
+      tracked.mapleClientId !== tokenInfo.mapleClientId ||
+      tracked.mapleClientGeneration !== tokenInfo.mapleClientGeneration ||
+      tracked.oauthClientId !== tokenInfo.oauthClientId ||
+      tracked.familyId !== tokenInfo.familyId
+    )) {
       sendJson(res, 403, { error: 'session_client_mismatch' });
       return;
     }
@@ -437,6 +559,8 @@ function createRemoteOAuthGateway({
       });
       return;
     }
+    const upstreamCredential = resolveUpstreamCredential(tokenInfo.mapleClientId, tokenInfo.mapleClientGeneration);
+    if (!upstreamCredential.ok) { sendJson(res, 503, { error: 'maple_identity_temporarily_unavailable' }, { 'Retry-After': '5' }); return; }
     const upReq = http.request({
       hostname: '127.0.0.1',
       port: hubPort,
@@ -444,7 +568,7 @@ function createRemoteOAuthGateway({
       method: 'GET',
       headers: {
         Host: hubHostHeader,
-        Authorization: internalAuthHeader,
+        Authorization: upstreamCredential.authorization,
         Accept: String(req.headers.accept || 'text/event-stream'),
         'Mcp-Session-Id': incomingSid,
         ...(incomingProto ? { 'MCP-Protocol-Version': incomingProto } : {})
@@ -499,6 +623,13 @@ function createRemoteOAuthGateway({
       sendJson(res, 400, { error: 'invalid_request_url' });
       return;
     }
+    const requestHost = typeof req.headers.host === 'string' ? req.headers.host.trim().toLowerCase() : '';
+    const isLoopbackTestHost = allowLoopbackHost && /^127\.0\.0\.1(?::\d{1,5})?$/.test(requestHost);
+    if (!requestHost || (requestHost !== expectedPublicHost && !isLoopbackTestHost)) {
+      sendJson(res, 421, { error: 'misdirected_request' });
+      return;
+    }
+
     const p = urlObj.pathname;
     const method = req.method || 'GET';
 
@@ -607,29 +738,41 @@ function createRemoteOAuthGateway({
         return;
       }
 
-      const activeBefore = tokenStore.getActiveClient(mapleClientId);
-      if (!activeBefore.ok) {
-        auditOAuth({ eventType: 'oauth_authorize_denied', oauthClientId: client.clientId, mapleClientId, decision: 'BLOCKED', reason: 'maple_client_not_active' });
-        sendJson(res, 403, { error: 'access_denied', error_description: 'maple_client_not_active' });
+      const existingBinding = typeof oauthStore.getClientBinding === 'function'
+        ? oauthStore.getClientBinding(client.clientId)
+        : null;
+      const allBindings = typeof oauthStore.listClientBindings === 'function'
+        ? oauthStore.listClientBindings()
+        : [];
+      const reservedMapleIds = new Set(allBindings
+        .filter(binding => binding.oauthClientId !== client.clientId)
+        .map(binding => binding.mapleClientId));
+      const availableMapleClients = listAvailableMapleClients()
+        .map(candidate => ({ ...candidate, shared: reservedMapleIds.has(candidate.clientId) }));
+      if (availableMapleClients.length === 0) {
+        auditOAuth({
+          eventType: 'oauth_authorize_denied',
+          oauthClientId: client.clientId,
+          decision: 'BLOCKED',
+          reason: 'no_provisioned_maple_identity_available'
+        });
+        const deniedRedirect = new URL(checked.params.redirectUri);
+        deniedRedirect.searchParams.set('state', checked.params.state);
+        deniedRedirect.searchParams.set('error', 'access_denied');
+        res.writeHead(302, { Location: deniedRedirect.toString(), 'Cache-Control': 'no-store' });
+        res.end();
         return;
       }
 
-      auditOAuth({
-        eventType: 'oauth_authorize_requested',
-        oauthClientId: client.clientId,
-        mapleClientId,
-        mapleClientGeneration: activeBefore.generation,
-        resource: checked.params.resource,
-        decision: 'PENDING'
-      });
-
+      const preferredMapleClientId = existingBinding ? existingBinding.mapleClientId : mapleClientId;
       pendingConsentActive = true;
       let consent;
       try {
         consent = await approveConsent({
           clientName: client.clientName,
           oauthClientId: client.clientId,
-          mapleClientId,
+          mapleClientId: preferredMapleClientId,
+          mapleClients: availableMapleClients,
           resource: checked.params.resource,
           scope: checked.params.scope,
           redirectUri: checked.params.redirectUri
@@ -647,8 +790,7 @@ function createRemoteOAuthGateway({
         auditOAuth({
           eventType: 'oauth_authorize_denied',
           oauthClientId: client.clientId,
-          mapleClientId,
-          mapleClientGeneration: activeBefore.generation,
+          mapleClientId: preferredMapleClientId,
           resource: checked.params.resource,
           decision: consent?.status === 'DENIED' ? 'DENIED' : 'BLOCKED',
           reason: consent?.reason || 'owner_declined'
@@ -659,14 +801,16 @@ function createRemoteOAuthGateway({
         return;
       }
 
-      const activeAfter = tokenStore.getActiveClient(mapleClientId);
-      if (!activeAfter.ok || activeAfter.generation !== activeBefore.generation) {
+      const selectedMapleClientId = typeof consent.mapleClientId === 'string'
+        ? consent.mapleClientId
+        : null;
+      const selectedCandidate = availableMapleClients.find(candidate => candidate.clientId === selectedMapleClientId);
+      if (!selectedCandidate) {
         auditOAuth({
           eventType: 'oauth_authorize_denied',
           oauthClientId: client.clientId,
-          mapleClientId,
           decision: 'BLOCKED',
-          reason: 'maple_client_revoked_during_consent'
+          reason: 'owner_selected_unavailable_maple_identity'
         });
         redir.searchParams.set('error', 'access_denied');
         res.writeHead(302, { Location: redir.toString(), 'Cache-Control': 'no-store' });
@@ -674,11 +818,68 @@ function createRemoteOAuthGateway({
         return;
       }
 
+      const activeBefore = tokenStore.getActiveClient(selectedMapleClientId);
+      const credentialBefore = activeBefore.ok
+        ? resolveUpstreamCredential(selectedMapleClientId, selectedCandidate.generation)
+        : { ok: false };
+      if (!activeBefore.ok || !credentialBefore.ok) {
+        auditOAuth({
+          eventType: 'oauth_authorize_denied',
+          oauthClientId: client.clientId,
+          mapleClientId: selectedMapleClientId,
+          decision: 'BLOCKED',
+          reason: 'maple_client_credential_unavailable'
+        });
+        redir.searchParams.set('error', 'access_denied');
+        res.writeHead(302, { Location: redir.toString(), 'Cache-Control': 'no-store' });
+        res.end();
+        return;
+      }
+
+      const bindingResult = oauthStore.bindClient({
+        oauthClientId: client.clientId,
+        mapleClientId: selectedMapleClientId,
+        mapleClientGeneration: activeBefore.generation
+      });
+      if (!bindingResult.ok) {
+        auditOAuth({
+          eventType: 'oauth_authorize_denied',
+          oauthClientId: client.clientId,
+          mapleClientId: selectedMapleClientId,
+          decision: 'BLOCKED',
+          reason: bindingResult.reason || 'maple_identity_binding_failed'
+        });
+        redir.searchParams.set('error', 'access_denied');
+        res.writeHead(302, { Location: redir.toString(), 'Cache-Control': 'no-store' });
+        res.end();
+        return;
+      }
+      if (bindingResult.changed) {
+        sessionManager.revokeByOAuthClient(client.clientId, 'maple_identity_binding_changed');
+      }
+
+      const activeAfter = tokenStore.getActiveClient(selectedMapleClientId);
+      const credentialAfter = activeAfter.ok
+        ? resolveUpstreamCredential(selectedMapleClientId, activeAfter.generation)
+        : { ok: false };
+      if (!activeAfter.ok || activeAfter.generation !== activeBefore.generation || !credentialAfter.ok) {
+        auditOAuth({
+          eventType: 'oauth_authorize_denied',
+          oauthClientId: client.clientId,
+          mapleClientId: selectedMapleClientId,
+          decision: 'BLOCKED',
+          reason: 'maple_client_changed_during_consent'
+        });
+        redir.searchParams.set('error', 'access_denied');
+        res.writeHead(302, { Location: redir.toString(), 'Cache-Control': 'no-store' });
+        res.end();
+        return;
+      }
       let code;
       try {
         code = oauthStore.issueAuthorizationCode({
           oauthClientId: client.clientId,
-          mapleClientId,
+          mapleClientId: selectedMapleClientId,
           mapleClientGeneration: activeAfter.generation,
           redirectUri: checked.params.redirectUri,
           codeChallenge: checked.params.codeChallenge,
@@ -686,7 +887,7 @@ function createRemoteOAuthGateway({
           scope: checked.params.scope
         });
       } catch (err) {
-        auditOAuth({ eventType: 'oauth_authorize_denied', oauthClientId: client.clientId, mapleClientId, decision: 'BLOCKED', reason: err?.message || 'code_issue_failed' });
+        auditOAuth({ eventType: 'oauth_authorize_denied', oauthClientId: client.clientId, mapleClientId: selectedMapleClientId, decision: 'BLOCKED', reason: err?.message || 'code_issue_failed' });
         redir.searchParams.set('error', 'server_error');
         res.writeHead(302, { Location: redir.toString(), 'Cache-Control': 'no-store' });
         res.end();
@@ -696,7 +897,7 @@ function createRemoteOAuthGateway({
       auditOAuth({
         eventType: 'oauth_authorize_approved',
         oauthClientId: client.clientId,
-        mapleClientId,
+        mapleClientId: selectedMapleClientId,
         mapleClientGeneration: activeAfter.generation,
         resource: checked.params.resource,
         decision: 'ALLOW'
@@ -750,11 +951,6 @@ function createRemoteOAuthGateway({
 
       const grantType = form.get('grant_type') || '';
       if (grantType === 'authorization_code') {
-        const active = tokenStore.getActiveClient(mapleClientId);
-        if (!active.ok) {
-          sendJson(res, 400, { error: 'invalid_grant', error_description: 'maple_client_not_active' });
-          return;
-        }
         const ex = oauthStore.exchangeAuthorizationCode({
           rawCode: form.get('code') || '',
           oauthClientId: verifiedClient.client.clientId,
@@ -763,11 +959,15 @@ function createRemoteOAuthGateway({
           expectedResource
         });
         if (!ex.ok) {
-          auditOAuth({ eventType: 'oauth_token_revoked', oauthClientId: verifiedClient.client.clientId, mapleClientId, authMethod: auth.method, decision: 'DENIED', reason: ex.reason });
+          auditOAuth({ eventType: 'oauth_token_revoked', oauthClientId: verifiedClient.client.clientId, mapleClientId: null, authMethod: auth.method, decision: 'DENIED', reason: ex.reason });
           sendJson(res, 400, { error: 'invalid_grant' });
           return;
         }
-        if (ex.mapleClientGeneration !== active.generation) {
+        const active = tokenStore.getActiveClient(ex.mapleClientId);
+        const credential = active.ok
+          ? resolveUpstreamCredential(ex.mapleClientId, ex.mapleClientGeneration)
+          : { ok: false };
+        if (!active.ok || ex.mapleClientGeneration !== active.generation || !credential.ok) {
           oauthStore.revokeTokenFamily(ex.familyId);
           sendJson(res, 400, { error: 'invalid_grant' });
           return;
@@ -797,6 +997,7 @@ function createRemoteOAuthGateway({
           rawRefreshToken: form.get('refresh_token') || '',
           oauthClientId: verifiedClient.client.clientId,
           expectedResource,
+          // Refresh checks client activity/generation only. A missing protected file is a retryable gateway outage, not identity revocation.
           getActiveMapleClient: id => tokenStore.getActiveClient(id)
         });
         if (!rot.ok) {
@@ -884,8 +1085,18 @@ function createRemoteOAuthGateway({
         return;
       }
 
+      const requestedProtocol = typeof req.headers['mcp-protocol-version'] === 'string' ? req.headers['mcp-protocol-version'].trim() : '';
+      const isModernProtocol = requestedProtocol === '2026-07-28' || requestedProtocol.startsWith('2026-') ||
+        typeof req.headers['mcp-method'] === 'string' || typeof req.headers['mcp-name'] === 'string' ||
+        Object.keys(req.headers).some(name => name.toLowerCase().startsWith('mcp-param-'));
+      if (isModernProtocol && method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+
       // Live Maple client activity & generation check on EVERY authenticated /mcp request.
       const active = tokenStore.getActiveClient(tokenInfo.mapleClientId);
+      const credential = active.ok ? resolveUpstreamCredential(tokenInfo.mapleClientId, tokenInfo.mapleClientGeneration) : { ok: false };
       if (!active.ok || active.generation !== tokenInfo.mapleClientGeneration) {
         oauthStore.revokeTokenFamily(tokenInfo.familyId);
         sessionManager.revokeByFamily(tokenInfo.familyId, 'maple_client_revoked_or_generation_mismatch');
@@ -896,7 +1107,7 @@ function createRemoteOAuthGateway({
           mapleClientGeneration: active.ok ? active.generation : null,
           familyId: tokenInfo.familyId,
           decision: 'REVOKED',
-          reason: active.ok ? 'client_generation_mismatch' : 'maple_client_not_active'
+          reason: !active.ok ? 'maple_client_not_active' : active.generation !== tokenInfo.mapleClientGeneration ? 'client_generation_mismatch' : 'maple_credential_unavailable'
         });
         const hdr = buildWwwAuthenticateHeader(issuer, { error: 'invalid_token' });
         if (method === 'HEAD') {
@@ -908,6 +1119,11 @@ function createRemoteOAuthGateway({
         return;
       }
 
+      if (!credential.ok) {
+        if (method === 'HEAD') { res.writeHead(503, { 'Cache-Control': 'no-store', 'Retry-After': '5' }); res.end(); return; }
+        sendJson(res, 503, { error: 'maple_identity_temporarily_unavailable' }, { 'Retry-After': '5' });
+        return;
+      }
       if (method === 'HEAD') {
         res.writeHead(200, { 'Cache-Control': 'no-store' });
         res.end();

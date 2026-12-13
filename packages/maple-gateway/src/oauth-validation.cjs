@@ -7,10 +7,17 @@ const ALLOWED_GOOGLE_REDIRECT_HOSTS = Object.freeze([
   'oauth-redirect-sandbox.googleusercontent.com',
   'oauth-redirect-test.googleusercontent.com'
 ]);
+const CLAUDE_REDIRECT_HOST = 'claude.ai';
+const CLAUDE_REDIRECT_PATH = '/api/mcp/auth_callback';
+const ALLOWED_REMOTE_REDIRECT_HOSTS = Object.freeze([
+  ...ALLOWED_GOOGLE_REDIRECT_HOSTS,
+  CLAUDE_REDIRECT_HOST
+]);
 
 const SUPPORTED_TOKEN_AUTH_METHODS = Object.freeze([
   'client_secret_post',
-  'client_secret_basic'
+  'client_secret_basic',
+  'none'
 ]);
 
 const MAX_STATE_BYTES = 4096;
@@ -41,7 +48,7 @@ function validatePublicUrl(rawUrl) {
   return Object.freeze({ issuer, resource, hostname: u.hostname.toLowerCase() });
 }
 
-function validateRedirectUri(rawUri, allowedHosts = ALLOWED_GOOGLE_REDIRECT_HOSTS) {
+function validateRedirectUri(rawUri, allowedHosts = ALLOWED_REMOTE_REDIRECT_HOSTS) {
   if (typeof rawUri !== 'string' || !rawUri.trim() || rawUri.length > 512) {
     return { ok: false, reason: 'invalid_redirect_uri' };
   }
@@ -62,13 +69,16 @@ function validateRedirectUri(rawUri, allowedHosts = ALLOWED_GOOGLE_REDIRECT_HOST
   if (!Array.isArray(allowedHosts) || !allowedHosts.includes(host)) {
     return { ok: false, reason: 'redirect_uri_host_not_allowed' };
   }
+  if (host === CLAUDE_REDIRECT_HOST && (u.pathname !== CLAUDE_REDIRECT_PATH || u.search || u.hash)) {
+    return { ok: false, reason: 'claude_redirect_uri_must_match_exact_callback' };
+  }
   if (!u.pathname || u.pathname === '/' || u.pathname.includes('..')) {
     return { ok: false, reason: 'invalid_redirect_uri_path' };
   }
   return { ok: true, uri: rawUri, host };
 }
 
-function validateDcrPayload(body, { allowedRedirectHosts = ALLOWED_GOOGLE_REDIRECT_HOSTS } = {}) {
+function validateDcrPayload(body, { allowedRedirectHosts = ALLOWED_REMOTE_REDIRECT_HOSTS } = {}) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return { ok: false, error: 'invalid_client_metadata', reason: 'body_must_be_object' };
   }
@@ -131,7 +141,7 @@ function validateResourceIndicator(resource, expectedResource) {
   return { ok: true, resource };
 }
 
-function validateAuthorizeParams(searchParams, { expectedResource, client, allowedRedirectHosts = ALLOWED_GOOGLE_REDIRECT_HOSTS } = {}) {
+function validateAuthorizeParams(searchParams, { expectedResource, client, allowedRedirectHosts = ALLOWED_REMOTE_REDIRECT_HOSTS } = {}) {
   const responseType = searchParams.get('response_type') || '';
   const clientId = searchParams.get('client_id') || '';
   const redirectUri = searchParams.get('redirect_uri') || '';
@@ -214,11 +224,17 @@ function extractClientAuth(headers, formParams) {
   if (postClientId && postClientSecret) {
     return { ok: true, method: 'client_secret_post', clientId: postClientId, clientSecret: postClientSecret };
   }
+  if (postClientId && !formParams.has('client_secret') && !authHeader) {
+    return { ok: true, method: 'none', clientId: postClientId, clientSecret: '' };
+  }
   return { ok: false, reason: 'missing_client_credentials' };
 }
 
 module.exports = {
   ALLOWED_GOOGLE_REDIRECT_HOSTS,
+  ALLOWED_REMOTE_REDIRECT_HOSTS,
+  CLAUDE_REDIRECT_HOST,
+  CLAUDE_REDIRECT_PATH,
   SUPPORTED_TOKEN_AUTH_METHODS,
   MAX_STATE_BYTES,
   validatePublicUrl,

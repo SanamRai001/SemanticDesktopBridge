@@ -9,7 +9,8 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 
 const { createOAuthStore } = require('../src/oauth-store.cjs');
-const { createHubTokenStore } = require('../src/hub-tokens.cjs');
+const { createHubTokenStore, writeNoOverwriteProtectedTokenFile } = require('../src/hub-tokens.cjs');
+const { createOAuthMapleCredentialResolver } = require('../src/oauth-maple-credentials.cjs');
 const { createGrantStore } = require('../src/grant-store.cjs');
 const { createGatewayRuntime } = require('../src/gateway-runtime.cjs');
 const { createHubHttpServer } = require('../src/hub-http.cjs');
@@ -56,6 +57,8 @@ function httpReq(port, { method = 'GET', urlPath = '/', headers = {}, body = nul
 
 function issueInitialTokens(oauthStore, { oauthClientId, mapleClientId, generation = 1, redirectUri, expectedResource }) {
   const pkce = makePkce();
+  const binding = oauthStore.bindClient({ oauthClientId, mapleClientId, mapleClientGeneration: generation });
+  assert.equal(binding.ok, true);
   const code = oauthStore.issueAuthorizationCode({
     oauthClientId,
     mapleClientId,
@@ -99,6 +102,13 @@ test('Phase 2.4.8 A2: Deterministic OAuth concurrency matrix (10 scenarios)', as
     const auditLogger = createAuditLogger({ dir: auditDir, enabled: true });
 
     const mapleClient = tokenStore.provisionClient({ clientId: 'gemini-web', name: 'Gemini Web' });
+    const mapleClient2 = tokenStore.provisionClient({ clientId: 'gemini-web-2', name: 'Gemini Web 2' });
+    const oauthTokenDir = path.join(coordDir, 'oauth-client-tokens');
+    writeNoOverwriteProtectedTokenFile(path.join(oauthTokenDir, 'gemini-web.g1.token'), mapleClient.token);
+    writeNoOverwriteProtectedTokenFile(path.join(oauthTokenDir, 'gemini-web-2.g1.token'), mapleClient2.token);
+    const credentialResolver = createOAuthMapleCredentialResolver({ tokenStore, tokenDirectory: oauthTokenDir });
+    const resolveMapleCredential = (clientId, generation) => credentialResolver.resolve(clientId, generation);
+    resolveMapleCredential.listAvailable = credentialResolver.listAvailable;
     runtime = createGatewayRuntime({ onStderr: () => {}, tokenStore, grantStore, httpDevWritesEnabled: false });
     hub = createHubHttpServer({ runtime, tokenStore, host: '127.0.0.1', port: 0, maxSessions: 16 });
     const hubAddr = await hub.listen();
@@ -107,12 +117,13 @@ test('Phase 2.4.8 A2: Deterministic OAuth concurrency matrix (10 scenarios)', as
       publicUrl,
       hubUrl: hubAddr.url,
       mapleClientId: 'gemini-web',
-      mapleInternalToken: mapleClient.token,
+      resolveMapleCredential,
       oauthStore,
       tokenStore,
       auditLogger,
       host: '127.0.0.1',
       port: 0,
+      allowLoopbackHost: true,
       maxSessions: 16,
       now: () => clock,
       approveConsent: async () => ({ status: 'APPROVED' })
@@ -145,7 +156,7 @@ test('Phase 2.4.8 A2: Deterministic OAuth concurrency matrix (10 scenarios)', as
 
     const tok2 = issueInitialTokens(oauthStore, {
       oauthClientId: c2.client_id,
-      mapleClientId: 'gemini-web',
+      mapleClientId: 'gemini-web-2',
       generation: 1,
       redirectUri,
       expectedResource
@@ -300,7 +311,7 @@ test('Phase 2.4.8 A2: Deterministic OAuth concurrency matrix (10 scenarios)', as
     assert.equal(failStore.validateAccessToken({ rawAccessToken: ftok.accessToken, expectedResource }).ok, true);
 
     // Scenario 7 & 8: Refresh after client revocation and with old client generation
-    tokenStore.revokeClient('gemini-web');
+    tokenStore.revokeClient('gemini-web-2');
     const revRefresh = await httpReq(gwAddr.port, {
       method: 'POST',
       urlPath: '/oauth/token',
@@ -316,10 +327,10 @@ test('Phase 2.4.8 A2: Deterministic OAuth concurrency matrix (10 scenarios)', as
     assert.equal(revRefresh.statusCode, 400, 'refresh after client revocation must fail closed');
 
     // Reactivate client (generation becomes 3) -> old generation=1 token must remain invalid
-    tokenStore.reactivateClient('gemini-web');
+    tokenStore.reactivateClient('gemini-web-2');
     const tokGen1 = issueInitialTokens(oauthStore, {
       oauthClientId: c2.client_id,
-      mapleClientId: 'gemini-web',
+      mapleClientId: 'gemini-web-2',
       generation: 1,
       redirectUri,
       expectedResource

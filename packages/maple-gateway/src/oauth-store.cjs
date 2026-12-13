@@ -38,12 +38,26 @@ function defaultOAuthStorePath(env = process.env) {
   return path.join(base, 'Maple', 'oauth-store.json');
 }
 
+function isValidClientBinding(binding) {
+  return !!binding &&
+    typeof binding === 'object' &&
+    !Array.isArray(binding) &&
+    typeof binding.oauthClientId === 'string' &&
+    /^moa_[a-f0-9]{24}$/.test(binding.oauthClientId) &&
+    typeof binding.mapleClientId === 'string' &&
+    /^[a-z0-9][a-z0-9._-]{1,63}$/.test(binding.mapleClientId) &&
+    Number.isSafeInteger(binding.mapleClientGeneration) &&
+    binding.mapleClientGeneration >= 1 &&
+    Number.isFinite(binding.boundAt) &&
+    binding.boundAt >= 0;
+}
 function emptyStore() {
   return {
     schema: SCHEMA,
     storeVersion: 0,
     updatedAt: null,
     clients: [],
+    bindings: [],
     authCodes: [],
     accessTokens: [],
     refreshTokens: []
@@ -97,11 +111,20 @@ function createOAuthStore({
           parsed.schema !== SCHEMA ||
           !Number.isInteger(parsed.storeVersion) ||
           !Array.isArray(parsed.clients) ||
+          (parsed.bindings !== undefined && (!Array.isArray(parsed.bindings) || parsed.bindings.some(binding => !isValidClientBinding(binding)))) ||
           !Array.isArray(parsed.authCodes) ||
           !Array.isArray(parsed.accessTokens) ||
           !Array.isArray(parsed.refreshTokens)
         ) {
           return { ok: false, reason: 'malformed_oauth_store' };
+        }
+        if (!Array.isArray(parsed.bindings)) parsed.bindings = [];
+        const seenOAuthIds = new Set();
+        for (const binding of parsed.bindings) {
+          if (seenOAuthIds.has(binding.oauthClientId)) {
+            return { ok: false, reason: 'duplicate_oauth_client_binding' };
+          }
+          seenOAuthIds.add(binding.oauthClientId);
         }
         return { ok: true, exists: true, store: parsed };
       } catch (err) {
@@ -120,6 +143,7 @@ function createOAuthStore({
     return {
       ...store,
       clients: store.clients.filter(c => c.revokedAt === null && ts < c.expiresAt),
+      bindings: (store.bindings || []).filter(binding => store.clients.some(c => c.clientId === binding.oauthClientId && c.revokedAt === null && ts < c.expiresAt)),
       authCodes: store.authCodes.filter(c => ts < c.expiresAt),
       accessTokens: store.accessTokens.filter(t => ts < t.expiresAt && t.revokedAt === null),
       refreshTokens: store.refreshTokens.filter(t => ts < t.expiresAt)
@@ -132,6 +156,7 @@ function createOAuthStore({
       storeVersion: store.storeVersion + 1,
       updatedAt: new Date(now()).toISOString(),
       clients: store.clients,
+      bindings: store.bindings || [],
       authCodes: store.authCodes,
       accessTokens: store.accessTokens,
       refreshTokens: store.refreshTokens
@@ -141,6 +166,61 @@ function createOAuthStore({
     return next;
   }
 
+  function getClientBinding(oauthClientId) {
+    if (typeof oauthClientId !== 'string' || !oauthClientId) return null;
+    const res = readStoreAuthoritative();
+    if (!res.ok) return null;
+    const ts = now();
+    const activeClient = res.store.clients.some(c => c.clientId === oauthClientId && c.revokedAt === null && ts < c.expiresAt);
+    if (!activeClient) return null;
+    const found = (res.store.bindings || []).find(b => b.oauthClientId === oauthClientId);
+    return found ? Object.freeze({ ...found }) : null;
+  }
+
+  function listClientBindings() {
+    const res = readStoreAuthoritative();
+    if (!res.ok) return [];
+    const ts = now();
+    return (res.store.bindings || []).filter(binding => res.store.clients.some(c => c.clientId === binding.oauthClientId && c.revokedAt === null && ts < c.expiresAt)).map(binding => Object.freeze({ ...binding }));
+  }
+
+  function bindClient({ oauthClientId, mapleClientId, mapleClientGeneration }) {
+    if (typeof oauthClientId !== 'string' || !oauthClientId ||
+        typeof mapleClientId !== 'string' || !/^[a-z0-9][a-z0-9._-]{1,63}$/.test(mapleClientId) ||
+        !Number.isSafeInteger(mapleClientGeneration) || mapleClientGeneration < 1) {
+      return { ok: false, reason: 'invalid_client_binding' };
+    }
+    return withStoreLock(() => {
+      const res = readStoreAuthoritative();
+      if (!res.ok) return { ok: false, reason: res.reason };
+      const ts = now();
+      const client = res.store.clients.find(c => c.clientId === oauthClientId && c.revokedAt === null && ts < c.expiresAt);
+      if (!client) return { ok: false, reason: 'oauth_client_not_active' };
+      const activeOAuthIds = new Set(res.store.clients.filter(c => c.revokedAt === null && ts < c.expiresAt).map(c => c.clientId));
+      const bindings = (res.store.bindings || []).filter(binding => activeOAuthIds.has(binding.oauthClientId));
+      res.store.bindings = bindings;
+      const existing = bindings.find(b => b.oauthClientId === oauthClientId);
+      if (existing && existing.mapleClientId === mapleClientId &&
+          existing.mapleClientGeneration === mapleClientGeneration) {
+        return { ok: true, binding: Object.freeze({ ...existing }), changed: false };
+      }
+      if (existing) {
+        for (const token of res.store.accessTokens) {
+          if (token.oauthClientId === oauthClientId && token.revokedAt === null) token.revokedAt = ts;
+        }
+        for (const token of res.store.refreshTokens) {
+          if (token.oauthClientId === oauthClientId && token.revokedAt === null) token.revokedAt = ts;
+        }
+        res.store.authCodes = res.store.authCodes.filter(code => code.oauthClientId !== oauthClientId);
+      }
+      const binding = { oauthClientId, mapleClientId, mapleClientGeneration, boundAt: ts };
+      const index = bindings.findIndex(b => b.oauthClientId === oauthClientId);
+      if (index >= 0) bindings[index] = binding;
+      else bindings.push(binding);
+      writeStoreLocked(res.store);
+      return { ok: true, binding: Object.freeze({ ...binding }), changed: true };
+    });
+  }
   function registerClient(metadata) {
     return withStoreLock(() => {
       const res = readStoreAuthoritative();
@@ -151,10 +231,12 @@ function createOAuthStore({
         throw new Error('oauth_registration_limit_reached');
       }
       const clientId = `moa_${crypto.randomBytes(12).toString('hex')}`;
-      const clientSecret = `mos_${crypto.randomBytes(24).toString('hex')}`;
+      const clientSecret = metadata.token_endpoint_auth_method === 'none'
+        ? null
+        : `mos_${crypto.randomBytes(24).toString('hex')}`;
       const record = {
         clientId,
-        clientSecretHash: sha256Hex(clientSecret),
+        clientSecretHash: clientSecret ? sha256Hex(clientSecret) : null,
         clientName: metadata.client_name,
         redirectUris: [...metadata.redirect_uris],
         grantTypes: [...metadata.grant_types],
@@ -168,9 +250,11 @@ function createOAuthStore({
       writeStoreLocked(store);
       return Object.freeze({
         client_id: clientId,
-        client_secret: clientSecret,
+        ...(clientSecret ? {
+          client_secret: clientSecret,
+          client_secret_expires_at: Math.floor(record.expiresAt / 1000)
+        } : {}),
         client_id_issued_at: record.issuedAt,
-        client_secret_expires_at: Math.floor(record.expiresAt / 1000),
         client_name: record.clientName,
         redirect_uris: record.redirectUris,
         grant_types: record.grantTypes,
@@ -195,6 +279,14 @@ function createOAuthStore({
     if (client.tokenEndpointAuthMethod && method && client.tokenEndpointAuthMethod !== method) {
       return { ok: false, reason: 'client_auth_method_mismatch' };
     }
+    if (client.tokenEndpointAuthMethod === 'none') {
+      return method === 'none' && !clientSecret
+        ? { ok: true, client }
+        : { ok: false, reason: 'invalid_client_secret' };
+    }
+    if (typeof clientSecret !== 'string' || !clientSecret) {
+      return { ok: false, reason: 'missing_client_secret' };
+    }
     const candidateHash = sha256Hex(clientSecret);
     if (!timingSafeHexEqual(candidateHash, client.clientSecretHash)) {
       return { ok: false, reason: 'invalid_client_secret' };
@@ -216,6 +308,8 @@ function createOAuthStore({
       if (!res.ok) throw new Error(res.reason);
       const ts = now();
       const store = pruneExpired(res.store, ts);
+      const binding = (store.bindings || []).find(b => b.oauthClientId === oauthClientId && b.mapleClientId === mapleClientId && b.mapleClientGeneration === mapleClientGeneration);
+      if (!binding) throw new Error('oauth_maple_identity_not_bound');
       const rawCode = `mac_${crypto.randomBytes(24).toString('hex')}`;
       store.authCodes.push({
         codeHash: sha256Hex(rawCode),
@@ -260,6 +354,7 @@ function createOAuthStore({
         rec.oauthClientId === oauthClientId &&
         rec.redirectUri === redirectUri &&
         rec.resource === expectedResource &&
+        (store.bindings || []).some(b => b.oauthClientId === rec.oauthClientId && b.mapleClientId === rec.mapleClientId && b.mapleClientGeneration === rec.mapleClientGeneration) &&
         verifyPkceS256(codeVerifier, rec.codeChallenge);
 
       if (!valid) {
@@ -350,7 +445,8 @@ function createOAuthStore({
         };
       }
 
-      if (ts >= rec.expiresAt || rec.oauthClientId !== oauthClientId || rec.resource !== expectedResource) {
+      if (ts >= rec.expiresAt || rec.oauthClientId !== oauthClientId || rec.resource !== expectedResource ||
+          !(store.bindings || []).some(b => b.oauthClientId === rec.oauthClientId && b.mapleClientId === rec.mapleClientId && b.mapleClientGeneration === rec.mapleClientGeneration)) {
         return { ok: false, reason: 'invalid_refresh_token' };
       }
 
@@ -432,6 +528,7 @@ function createOAuthStore({
     if (rec.revokedAt !== null) return { ok: false, reason: 'access_token_revoked' };
     if (ts >= rec.expiresAt) return { ok: false, reason: 'access_token_expired' };
     if (rec.resource !== expectedResource) return { ok: false, reason: 'invalid_token_resource' };
+    if (!(res.store.bindings || []).some(b => b.oauthClientId === rec.oauthClientId && b.mapleClientId === rec.mapleClientId && b.mapleClientGeneration === rec.mapleClientGeneration)) return { ok: false, reason: 'oauth_maple_binding_changed' };
     const client = res.store.clients.find(c => c.clientId === rec.oauthClientId && c.revokedAt === null && ts < c.expiresAt);
     if (!client) return { ok: false, reason: 'oauth_client_revoked' };
     return {
@@ -492,12 +589,13 @@ function createOAuthStore({
         if (t.oauthClientId === oauthClientId && t.revokedAt === null) t.revokedAt = ts;
       }
       res.store.authCodes = res.store.authCodes.filter(c => c.oauthClientId !== oauthClientId);
+      res.store.bindings = (res.store.bindings || []).filter(b => b.oauthClientId !== oauthClientId);
       writeStoreLocked(res.store);
       return { ok: true, oauthClientId, clientRevoked };
     });
   }
 
-  function revokeByMapleClient(mapleClientId) {
+  function revokeByMapleClient(mapleClientId, { releaseBinding = false } = {}) {
     return withStoreLock(() => {
       const res = readStoreAuthoritative();
       if (!res.ok) return { ok: false, reason: res.reason };
@@ -510,6 +608,9 @@ function createOAuthStore({
         if (t.mapleClientId === mapleClientId && t.revokedAt === null) { t.revokedAt = ts; revokedCount += 1; }
       }
       res.store.authCodes = res.store.authCodes.filter(c => c.mapleClientId !== mapleClientId);
+      if (releaseBinding) {
+        res.store.bindings = (res.store.bindings || []).filter(binding => binding.mapleClientId !== mapleClientId);
+      }
       writeStoreLocked(res.store);
       return { ok: true, mapleClientId, revokedCount };
     });
@@ -545,6 +646,9 @@ function createOAuthStore({
     lockPath,
     registerClient,
     getClient,
+    getClientBinding,
+    listClientBindings,
+    bindClient,
     verifyClientCredentials,
     issueAuthorizationCode,
     exchangeAuthorizationCode,

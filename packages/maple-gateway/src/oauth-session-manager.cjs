@@ -49,7 +49,7 @@ function createOAuthSessionManager({
     } catch {}
     if (deleteUpstream) {
       try {
-        void Promise.resolve(onDeleteUpstream(entry.sessionId, entry.mapleClientId)).catch(() => {});
+        void Promise.resolve(onDeleteUpstream(entry.sessionId, entry.mapleClientId, entry.mapleClientGeneration)).catch(() => {});
       } catch {}
     }
   }
@@ -91,7 +91,7 @@ function createOAuthSessionManager({
     return sessions.size < maxSessions;
   }
 
-  function registerSession({ sessionId, mapleClientId, oauthClientId, familyId }) {
+  function registerSession({ sessionId, mapleClientId, mapleClientGeneration, oauthClientId, familyId }) {
     if (!sessionId || typeof sessionId !== 'string') return false;
     if (!sessions.has(sessionId) && !ensureCapacity()) {
       return false;
@@ -101,6 +101,7 @@ function createOAuthSessionManager({
     sessions.set(sessionId, {
       sessionId,
       mapleClientId,
+      mapleClientGeneration,
       oauthClientId,
       familyId,
       inFlightCount: 0,
