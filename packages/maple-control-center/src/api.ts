@@ -48,11 +48,37 @@ export interface GrantRecord {
   globalEpoch: number;
   capability: string;
   riskRank: number;
-  scope: string;
+  scope: string | null;
+  lifetime: 'temporary' | 'persistent';
   target: Record<string, unknown> | null;
   createdAt: string;
   expiresAt: string | null;
   revokedAt: string | null;
+  status?: 'ACTIVE' | 'EXPIRED' | 'REVOKED' | 'STALE_EPOCH' | 'CLIENT_REVOKED' | 'STALE_CLIENT' | 'INVALID_EXPIRY';
+}
+
+export interface WorkspaceGrantRecord {
+  principal: string;
+  principalHash: string;
+  clientId: string | null;
+  repository: string | null;
+  rank: number;
+  actions: string[];
+  expiresInMs: number;
+  createdAtMs: number;
+  createdAt?: string;
+  status: 'ACTIVE' | 'EXPIRED';
+}
+
+export interface WorkspaceGrantState {
+  active: boolean;
+  grantCount: number;
+  rank: number | null;
+  expiresInMs: number;
+  eligibleActions: number;
+  lastGrantChange: string | null;
+  persistence: 'PROCESS_ONLY';
+  authorizationScope: string | null;
 }
 
 export interface ClientRecord {
@@ -62,6 +88,9 @@ export interface ClientRecord {
   revokedAt: string | null;
   createdAt: string | null;
 }
+
+export interface RuntimeComponentStatus { role: string; pid: number; port: number | null; lifecycle: string; alive: boolean | null; isCurrentHub: boolean; }
+export interface RuntimeStatusResponse { ok: boolean; checkedAtMs: number; registry: { status: 'current' | 'stale' | 'degraded' | 'unknown' | 'missing'; reasonCodes: string[]; runId: string | null; generation: number | null; startedAtMs: number | null; updatedAtMs: number | null; }; supervisor: { pid: number | null; alive: boolean | null; }; hub: { pid: number; startedAtMs: number; uptimeMs: number; matchesRegistry: boolean; }; components: RuntimeComponentStatus[]; agentDispatcherAvailable: boolean; codeFreshness: { status: 'current' | 'stale' | 'unknown'; latestSourceMtimeMs: number | null; staleFiles: string[]; }; }
 
 export interface AuditEvent {
   ts: string;
@@ -83,6 +112,8 @@ export interface ProviderCostPolicy {
   paidUsageEnabled: boolean;
   monetaryBudgetUsd: number;
   spentUsd: number;
+  reservedUsd?: number;
+  remainingBudgetUsd?: number;
   allowPaidFallback: boolean;
   updatedAt: number;
 }
@@ -147,22 +178,201 @@ export interface DiscoveredRepoRecord {
   status: string;
 }
 
+export interface RepoSearchMatch {
+  id: string;
+  name: string;
+  path: string;
+}
+
+export interface RepoBrowseEntry {
+  name: string;
+  path: string;
+  isGitRepository: boolean;
+  isRoot: boolean;
+}
+
+export interface RepoBrowseResult {
+  ok: boolean;
+  currentPath: string | null;
+  parentPath: string | null;
+  roots: string[];
+  entries: RepoBrowseEntry[];
+  truncated: boolean;
+  executionAuthorized: false;
+}
+
+export interface RepoSearchResult {
+  ok: boolean;
+  query: string;
+  matches: RepoSearchMatch[];
+  truncated: boolean;
+  cancelled: boolean;
+  visitedDirectories: number;
+  elapsedMs: number | null;
+  executionAuthorized: false;
+}
+
+export interface RepoSelectionResult {
+  ok: boolean;
+  repo: {
+    id: string;
+    name: string;
+    path: string;
+    branch: string | null;
+    head: string;
+    remote: string | null;
+    clean: boolean | null;
+    registered: boolean;
+    readAccess: string;
+    editAuthorization: string;
+    testAuthorization: string;
+  };
+  executionAuthorized: false;
+  persistence?: string;
+}
+
 export interface RepoDetailRecord extends DiscoveredRepoRecord {
   branch: string | null;
   head: string | null;
   protectedBranch: boolean;
   availableScripts: string[];
+  packageScripts: PackageScripts[];
+  nodeTests: DiscoveredNodeTest[];
+  discoveryComplete?: boolean;
+}
+
+export interface PackageScripts {
+  cwd: string;
+  availableScripts: string[];
+}
+
+export interface DiscoveredNodeTest {
+  relPath: string;
+}
+
+export interface CapabilityMeta {
+  label: string;
+  description: string;
+  excludedDescription: string;
+}
+
+export interface ProfileDefinition {
+  id: 'read-only' | 'development' | 'custom';
+  name: string;
+  description: string;
+  custom: boolean;
+  grantCapabilities: string[];
+}
+
+export interface ProfilesResponse {
+  ok: boolean;
+  profiles: ProfileDefinition[];
+  capabilities: Record<string, CapabilityMeta>;
+}
+
+export interface GrantPreviewDraft {
+  capability: string;
+  constraints: {
+    allowedTestOps?: string[] | null;
+    allowedNpmScripts?: string[] | null;
+    cwd?: string | null;
+    testPath?: string | null;
+    recipePinned?: boolean;
+    recipeCount?: number | null;
+  } | null;
+  policy?: {
+    decision: 'ALLOW' | 'ASK' | 'DENY' | 'FALLBACK_EXISTING';
+    allowed: boolean;
+    requiresApproval: boolean;
+    reason: string | null;
+    policyVersion: number | null;
+  };
+}
+
+export interface GrantPreviewResult {
+  ok: boolean;
+  clientId: string;
+  repoId: string;
+  canonicalPath: string;
+  branch: string | null;
+  profile: { id: string; name: string } | null;
+  head: string;
+  ready: boolean;
+  blockers: GrantBlocker[];
+  grantStore: { status: string; storeVersion: number | null; globalEpoch: number | null; grantCount: number | null };
+  previewFingerprint: string;
+  capabilities: string[];
+  lifetime: 'temporary' | 'persistent';
+  ttlMs: number | null;
+  drafts: GrantPreviewDraft[];
+  warnings: string[];
+}
+
+export interface GrantBatchResult {
+  ok: boolean;
+  grants: GrantRecord[];
+  refreshed: boolean;
+  approvals?: { localOwnerConsent: boolean; mode: string };
+  warnings?: string[];
+}
+
+export type TaskStatus =
+  | 'CREATED' | 'PLANNING' | 'RUNNING' | 'EXECUTING_STEP'
+  | 'WAITING_INPUT' | 'WAITING_APPROVAL' | 'VERIFYING' | 'RECOVERING'
+  | 'PAUSED' | 'CANCEL_REQUESTED' | 'COMPLETED' | 'PARTIAL'
+  | 'BLOCKED' | 'FAILED' | 'CANCELLED' | 'UNKNOWN';
+
+export interface TaskRecord {
+  taskId: string;
+  goal: string;
+  status: TaskStatus;
+  source: string;
+  activeStepId: string | null;
+  plan: Array<Record<string, unknown>>;
+  checkpoint: Record<string, unknown> | null;
+  pendingQuestion: unknown;
+  pendingApprovalId: string | null;
+  budgets: {
+    maxSteps: number;
+    usedSteps: number;
+    maxStepDurationMs: number;
+    maxTotalDurationMs: number;
+    activeExecutionMs: number;
+  };
+  verification: { status: string; evidence: unknown } | null;
+  lastReason: string | null;
+  createdAt: number;
+  updatedAt: number;
+  lastEventSeq: number;
+}
+
+export interface TaskEvent {
+  taskId: string;
+  seq: number;
+  type: string;
+  ts?: number;
+  payload: Record<string, unknown>;
+}
+
+export interface GrantBlocker {
+  code: string;
+  capability?: string;
+  reason?: string;
 }
 
 export class ApiError extends Error {
   status: number;
   code: string;
   reason?: string;
-  constructor(status: number, code: string, reason?: string) {
+  blockers: GrantBlocker[];
+  guidance?: string;
+  constructor(status: number, code: string, reason?: string, blockers: GrantBlocker[] = [], guidance?: string) {
     super(reason || code);
     this.status = status;
     this.code = code;
     this.reason = reason;
+    this.blockers = blockers;
+    this.guidance = guidance;
   }
 }
 
@@ -206,7 +416,16 @@ export class ControlApiClient {
       throw new ApiError(401, String(data.error || 'unauthorized'), typeof data.reason === 'string' ? data.reason : undefined);
     }
     if (!res.ok) {
-      throw new ApiError(res.status, String(data.error || `http_${res.status}`), typeof data.reason === 'string' ? data.reason : undefined);
+      const blockers = Array.isArray(data.blockers)
+        ? (data.blockers as GrantBlocker[]).filter(b => b && typeof b === 'object' && typeof b.code === 'string')
+        : [];
+      throw new ApiError(
+        res.status,
+        String(data.error || `http_${res.status}`),
+        typeof data.reason === 'string' ? data.reason : undefined,
+        blockers,
+        typeof data.guidance === 'string' ? data.guidance : undefined
+      );
     }
     return data as T;
   }
@@ -226,6 +445,8 @@ export class ControlApiClient {
       this.csrfToken = null;
     }
   }
+
+  getRuntimeStatus() { return this.request<RuntimeStatusResponse>('GET', '/api/v1/runtime'); }
 
   listFolders() {
     return this.request<{
@@ -310,6 +531,27 @@ export class ControlApiClient {
     return this.request<{ ok: boolean; httpDevWritesEnabled: boolean; repos: DiscoveredRepoRecord[] }>('GET', '/api/v1/security/repos');
   }
 
+  findRepos(query: string) {
+    return this.request<RepoSearchResult>(
+      'GET', `/api/v1/security/repos?search=${encodeURIComponent(query)}`
+    );
+  }
+
+  browseRepoFolders(path?: string) {
+    const query = path ? `?path=${encodeURIComponent(path)}` : '';
+    return this.request<RepoBrowseResult>('GET', `/api/v1/security/repo-folders${query}`);
+  }
+
+  pickRepoFolder() {
+    return this.request<{ ok: boolean; cancelled: boolean; repo?: DiscoveredRepoRecord; executionAuthorized: false; persistence?: string }>(
+      'POST', '/api/v1/security/repo-folder-picker', {}
+    );
+  }
+
+  selectRepo(path: string) {
+    return this.request<RepoSelectionResult>('POST', '/api/v1/security/repos', { path });
+  }
+
   inspectRepo(repoId: string) {
     return this.request<{ ok: boolean; httpDevWritesEnabled: boolean; repo: RepoDetailRecord }>(
       'GET', `/api/v1/security/repos?repoId=${encodeURIComponent(repoId)}`
@@ -324,13 +566,78 @@ export class ControlApiClient {
     clientId: string;
     repoId: string;
     capability: 'source.edit' | 'tests.run' | 'git.stage';
-    ttlMs?: number;
+    lifetime?: 'temporary' | 'persistent';
+    ttlMs?: number | null;
     testOp?: 'npm_script' | 'node_test';
     script?: string;
     cwd?: string;
     testPath?: string;
   }) {
     return this.request<{ ok: boolean; grant: GrantRecord; storeVersion: number; globalEpoch: number }>('POST', '/api/v1/security/grants', payload);
+  }
+
+  // Profile-based grant creation (same endpoint as createGrant; returns every issued grant).
+  createGrantBatch(payload: {
+    clientId: string;
+    repoId: string;
+    profile?: string;
+    capabilities?: string[];
+    lifetime?: 'temporary' | 'persistent';
+    ttlMs?: number | null;
+    testOp?: 'npm_script' | 'node_test';
+    script?: string;
+    cwd?: string;
+    testPath?: string;
+    expectedBranch?: string | null;
+    expectedHead?: string;
+    expectedCanonicalPath?: string;
+    expectedPreviewFingerprint?: string;
+  }) {
+    return this.request<GrantBatchResult>('POST', '/api/v1/security/grants', payload);
+  }
+
+  // Broker-confirmed reusable workspace grants (the actual runtime authorization).
+  listWorkspaceGrants() {
+    return this.request<{ ok: boolean; grants: WorkspaceGrantRecord[]; state: WorkspaceGrantState }>('GET', '/api/v1/security/workspace-grants');
+  }
+
+  mintWorkspaceGrant(payload: { clientId: string; repoId: string }) {
+    return this.request<{ ok: boolean; status: string; reason?: string | null; disclosure: string }>(
+      'POST',
+      '/api/v1/security/workspace-grants',
+      payload
+    );
+  }
+
+  revokeWorkspaceGrant(payload: { clientId: string; repoId: string }) {
+    return this.request<{ ok: boolean; status: string; hadGrant?: boolean }>(
+      'DELETE',
+      '/api/v1/security/workspace-grants',
+      payload
+    );
+  }
+
+  // Read-only authorization profiles (shared by UI and CLI).
+  listProfiles() {
+    return this.request<ProfilesResponse>('GET', '/api/v1/security/profiles');
+  }
+
+  // Preview the exact grants that would be issued, without writing anything.
+  previewGrants(payload: {
+    clientId: string;
+    repoId: string;
+    profile?: string;
+    capabilities?: string[];
+    lifetime?: 'temporary' | 'persistent';
+    ttlMs?: number | null;
+    testOp?: 'npm_script' | 'node_test';
+    script?: string;
+    cwd?: string;
+    testPath?: string;
+    expectedBranch?: string | null;
+    expectedHead?: string;
+  }) {
+    return this.request<GrantPreviewResult>('POST', '/api/v1/security/grants/preview', payload);
   }
 
   revokeGrant(grantId: string) {
@@ -367,6 +674,46 @@ export class ControlApiClient {
       nextOffset: number;
       complete: boolean;
     }>('GET', `/api/v1/security/activity?${qs.toString()}`);
+  }
+
+  listTasks(limit = 50) {
+    return this.request<{ ok: boolean; tasks: TaskRecord[]; total: number; corruptedCount: number }>(
+      'GET', `/api/v1/tasks?limit=${encodeURIComponent(String(limit))}`
+    );
+  }
+
+  getTask(taskId: string) {
+    return this.request<{ ok: boolean; task: TaskRecord }>('GET', `/api/v1/tasks/${encodeURIComponent(taskId)}`);
+  }
+
+  getTaskEvents(taskId: string, afterSeq = 0) {
+    return this.request<{ ok: boolean; taskId: string; events: TaskEvent[]; lastSeq: number; hasMore: boolean }>(
+      'GET', `/api/v1/tasks/${encodeURIComponent(taskId)}/events?afterSeq=${encodeURIComponent(String(afterSeq))}`
+    );
+  }
+
+  createTask(goal: string, requestKey: string) {
+    return this.request<{ ok: boolean; created: boolean; task: TaskRecord }>(
+      'POST', '/api/v1/tasks', { goal, requestKey }
+    );
+  }
+
+  submitTaskInput(taskId: string, input: string) {
+    return this.request<{ ok: boolean; task: TaskRecord }>(
+      'POST', `/api/v1/tasks/${encodeURIComponent(taskId)}/input`, { input }
+    );
+  }
+
+  cancelTask(taskId: string) {
+    return this.request<{ ok: boolean; task: TaskRecord }>(
+      'POST', `/api/v1/tasks/${encodeURIComponent(taskId)}/cancel`, { reason: 'owner_cancelled_from_control_center' }
+    );
+  }
+
+  resumeTask(taskId: string) {
+    return this.request<{ ok: boolean; task: TaskRecord }>(
+      'POST', `/api/v1/tasks/${encodeURIComponent(taskId)}/resume`, {}
+    );
   }
 
   listProviders() {

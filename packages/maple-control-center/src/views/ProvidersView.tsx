@@ -226,7 +226,7 @@ export function ProvidersView({
           <p style={{ marginTop: 0, fontSize: 13, color: 'var(--text-muted)' }}>
             Local providers (Ollama, LM Studio) run free without a monetary budget. Cloud provider spending is disabled by default ($0) and never triggered as automatic fallback unless explicitly enabled.
           </p>
-          <div className="grid-3" style={{ marginBottom: 12 }}>
+          <div className="grid-3" style={{ marginBottom: 12, gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))" }}>
             <div>
               <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Paid Provider Spending</div>
               <span className={costPolicy.paidUsageEnabled ? 'badge badge-ask' : 'badge badge-allow'}>
@@ -236,6 +236,12 @@ export function ProvidersView({
             <div>
               <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Tracked Spend / Budget</div>
               <div className="mono">${costPolicy.spentUsd.toFixed(4)} / ${costPolicy.monetaryBudgetUsd.toFixed(2)}</div>
+            </div>
+            <div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Reserved / Available</div>
+              <div className="mono">
+                ${typeof costPolicy.reservedUsd === 'number' ? costPolicy.reservedUsd.toFixed(4) : '—'} reserved · ${typeof costPolicy.remainingBudgetUsd === 'number' ? costPolicy.remainingBudgetUsd.toFixed(4) : '—'} available
+              </div>
             </div>
             <label className="field">
               Monetary Budget (USD)
