@@ -239,7 +239,8 @@ function scanRepositories(config = {}, opts = {}) {
         continue;
       }
       const baseName = path.basename(actual).toLowerCase();
-      if (!matchQuery || baseName.includes(matchQuery)) {
+      const searchablePath = process.platform === 'win32' ? actual.toLowerCase() : actual;
+      if (!matchQuery || baseName.includes(matchQuery) || searchablePath.includes(matchQuery)) {
         repositories[identifier(actual)] = { path: actual };
       }
       if (!scanNested) continue;
@@ -284,6 +285,109 @@ function scanRepositories(config = {}, opts = {}) {
   };
 }
 
+function browseDirectories(requestedPath, config = {}, opts = {}) {
+  if (config.enabled === false) {
+    return { status: 'BLOCKED', reason: 'project_discovery_disabled', entries: [], roots: [], executionAuthorized: false };
+  }
+  const rootSpecs = resolveScanRoots(config, opts);
+  const roots = rootSpecs.map(r => r.path);
+  const allowRemovable = config.allowRemovableDrives === true;
+  const exclusions = Array.isArray(config.exclusions) ? config.exclusions : [];
+  const driveProbe = opts.driveProbe || volumePolicy.probeWindowsDrives;
+  const maxEntries = Number.isInteger(opts.maxEntries) ? Math.min(Math.max(opts.maxEntries, 1), 100) : 100;
+
+  const isWithin = (root, candidate) => {
+    const relative = path.relative(root, candidate);
+    return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+  };
+  const safeBrowsePath = candidate => {
+    if (typeof candidate !== 'string' || !path.isAbsolute(candidate) ||
+      candidate.startsWith('\\\\') || candidate.startsWith('//') ||
+      candidate.length > 500 || candidate.includes('\0') || /[*?"<>|]/.test(candidate)) return false;
+    const normalized = path.resolve(candidate);
+    const volumeRoot = path.parse(normalized).root;
+    if (!volumePolicy.checkVolumeAllowed(volumeRoot, { allowRemovable, driveProbe }).allowed) return false;
+    const segments = normalized.slice(volumeRoot.length).split(path.sep).filter(Boolean);
+    if (segments.some(segment => volumePolicy.EXCLUDED_SEGMENTS.has(segment.toLowerCase()) || IGNORE.has(segment.toLowerCase()))) return false;
+    if (volumePolicy.matchesExclusion(normalized, exclusions)) return false;
+    try {
+      const st = fs.lstatSync(normalized);
+      if (!st.isDirectory() || st.isSymbolicLink() || !volumePolicy.verifyNoSymlinkAncestors(normalized)) return false;
+      return samePath(fs.realpathSync.native(normalized), normalized);
+    } catch {
+      return false;
+    }
+  };
+  const samePath = (a, b) => process.platform === 'win32'
+    ? a.toLowerCase() === b.toLowerCase()
+    : a === b;
+
+  const safeRoots = roots.filter(root => safeBrowsePath(root));
+  if (requestedPath === undefined || requestedPath === null || requestedPath === '') {
+    return {
+      status: 'OK',
+      currentPath: null,
+      parentPath: null,
+      roots: safeRoots,
+      entries: safeRoots.map(root => ({
+        name: path.basename(root) || root,
+        path: root,
+        isGitRepository: isGitCheckout(root),
+        isRoot: true
+      })),
+      truncated: false,
+      executionAuthorized: false
+    };
+  }
+  if (typeof requestedPath !== 'string' || requestedPath.length > 500 || !path.isAbsolute(requestedPath)) {
+    return { status: 'BLOCKED', reason: 'valid_absolute_browse_path_required', entries: [], roots: safeRoots, executionAuthorized: false };
+  }
+
+  const candidate = path.resolve(requestedPath);
+  const matchingRoot = safeRoots.find(root => isWithin(root, candidate));
+  if (!matchingRoot || !safeBrowsePath(candidate)) {
+    return { status: 'BLOCKED', reason: 'browse_path_outside_configured_roots_or_unsafe', entries: [], roots: safeRoots, executionAuthorized: false };
+  }
+
+  let dirents;
+  try {
+    dirents = fs.readdirSync(candidate, { withFileTypes: true });
+  } catch {
+    return { status: 'BLOCKED', reason: 'browse_directory_unavailable', entries: [], roots: safeRoots, executionAuthorized: false };
+  }
+
+  const entries = [];
+  let eligibleCount = 0;
+  for (const entry of dirents) {
+    if (!entry.isDirectory() || entry.isSymbolicLink() || IGNORE.has(entry.name.toLowerCase())) continue;
+    const childPath = path.join(candidate, entry.name);
+    if (!safeBrowsePath(childPath)) continue;
+    eligibleCount++;
+    if (entries.length < maxEntries) {
+      entries.push({
+        name: entry.name,
+        path: childPath,
+        isGitRepository: isGitCheckout(childPath),
+        isRoot: false
+      });
+    }
+  }
+
+  const parentCandidate = path.dirname(candidate);
+  const parentPath = !samePath(candidate, matchingRoot) && isWithin(matchingRoot, parentCandidate)
+    ? parentCandidate
+    : null;
+  return {
+    status: 'OK',
+    currentPath: candidate,
+    parentPath,
+    roots: safeRoots,
+    entries,
+    truncated: eligibleCount > entries.length,
+    executionAuthorized: false
+  };
+}
+
 function findRepositories(query, config = {}, opts = {}) {
   if (typeof query !== 'string' || !query.trim() || query.length > 80) {
     return { status: 'BLOCKED', reason: 'invalid_search_query', matches: [] };
@@ -308,6 +412,7 @@ function findRepositories(query, config = {}, opts = {}) {
 
 module.exports = {
   scanRepositories,
+  browseDirectories,
   findRepositories,
   readValidCachedRepos,
   writeCachedRepos,

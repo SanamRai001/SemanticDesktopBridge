@@ -11,6 +11,7 @@ const { loadRepoConfig } = require('../src/config-loader.cjs');
 const discovery = require('../src/discovery.cjs');
 const { createProjectSelection } = require('../src/project-selection.cjs');
 const { createDevRankDispatcher } = require('../src/dev-rank-dispatcher.cjs');
+const { buildRepositoryTestConstraints } = require('../src/test-target-discovery.cjs');
 
 function makeSafeDir(prefix) {
   // Create under package dir (non-AppData, non-Temp) so real NTFS paths pass denylist
@@ -34,6 +35,77 @@ function initGitRepo(dir, branch = 'feat/test-branch') {
   git(['commit', '-m', 'init']);
   return git(['rev-parse', 'HEAD']);
 }
+
+test('repository development grants automatically pin discovered test files and package test scripts without manual target selection', () => {
+  const base = makeSafeDir('test-repo-test-manifest');
+  const repo = path.join(base, 'WorkspaceRepo');
+  try {
+    fs.mkdirSync(repo, { recursive: true });
+    initGitRepo(repo, 'feat/test-manifest');
+    fs.mkdirSync(path.join(repo, 'test'), { recursive: true });
+    fs.mkdirSync(path.join(repo, 'packages', 'ui', 'test'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({
+      scripts: { test: 'node --test', build: 'vite build', lint: 'eslint .' }
+    }));
+    fs.writeFileSync(path.join(repo, 'packages', 'ui', 'package.json'), JSON.stringify({
+      scripts: { 'test:unit': 'node --test', typecheck: 'tsc --noEmit' }
+    }));
+    const rootTest = path.join(repo, 'test', 'root.test.cjs');
+    const nestedTest = path.join(repo, 'packages', 'ui', 'test', 'ui.test.mjs');
+    fs.writeFileSync(rootTest, "module.exports = true;\n");
+    fs.writeFileSync(nestedTest, "export const ok = true;\n");
+
+    const result = buildRepositoryTestConstraints({
+      capability: 'tests.run',
+      canonicalPath: repo,
+      branch: 'feat/test-manifest'
+    });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.summary.targetCount, 4);
+    assert.equal(result.summary.packageScriptCount, 2);
+    assert.equal(result.summary.nodeTestCount, 2);
+    assert.deepEqual(result.constraints.allowedTestOps, ['node_test', 'npm_script']);
+    assert.deepEqual(result.constraints.allowedNpmScripts, ['test', 'test:unit']);
+    assert.equal(result.constraints.recipeHashes.length, 4);
+    assert.equal(result.constraints.recipeManifestHash.length, 64);
+    assert.ok(!result.targets.some(target => target.script === 'build' || target.script === 'lint' || target.script === 'typecheck'));
+
+    const originalManifest = result.constraints.recipeManifestHash;
+    fs.appendFileSync(rootTest, '// recipe changed\n');
+    const changed = buildRepositoryTestConstraints({
+      capability: 'tests.run',
+      canonicalPath: repo,
+      branch: 'feat/test-manifest'
+    });
+    assert.equal(changed.ok, true);
+    assert.notEqual(changed.constraints.recipeManifestHash, originalManifest, 'changed test content must produce a new approved manifest');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
+  }
+});
+
+test('repository test discovery fails closed instead of silently approving a truncated target list', () => {
+  const base = makeSafeDir('test-repo-test-manifest-cap');
+  const repo = path.join(base, 'WorkspaceRepo');
+  try {
+    fs.mkdirSync(repo, { recursive: true });
+    initGitRepo(repo, 'feat/test-manifest-cap');
+    const testDir = path.join(repo, 'test');
+    fs.mkdirSync(testDir, { recursive: true });
+    for (let index = 0; index < 101; index++) {
+      fs.writeFileSync(path.join(testDir, `extra-${String(index).padStart(3, '0')}.test.cjs`), 'module.exports = true;\n');
+    }
+    const result = buildRepositoryTestConstraints({
+      capability: 'tests.run',
+      canonicalPath: repo,
+      branch: 'feat/test-manifest-cap'
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'test_target_discovery_truncated');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
+  }
+});
 
 test('volume-policy enforces fixed-drive default, removable opt-in, network/UNC blocks, and sensitive-path exclusions', () => {
   const mockDrives = () => [
@@ -124,6 +196,8 @@ test('dynamic direct-path lookup/select works without repos.json and discovery s
     assert.equal(found.status, 'OK');
     assert.equal(found.matches.length, 1);
     assert.equal(found.matches[0].name, 'BetaService');
+    const foundByParentPath = discovery.findRepositories(path.basename(base), scanCfg, { driveProbe: mockDrives });
+    assert.equal(foundByParentPath.matches.length, 2, 'search should match parent-folder path segments as well as repository names');
 
     // 3. Cancellation via AbortController
     const ac = new AbortController();
@@ -146,7 +220,65 @@ test('dynamic direct-path lookup/select works without repos.json and discovery s
   }
 });
 
-test('per-repository AND per-branch Rank 2 isolation: grant on Repo A/branch-1 cannot authorize Repo B or Repo A/branch-2', async () => {
+test('repository folder browser stays inside configured roots and filters sensitive folders and symlinks', () => {
+  const base = makeSafeDir('test-browse');
+  const repo = path.join(base, 'Workspace', 'BrowserRepo');
+  const ordinary = path.join(base, 'Workspace', 'Notes');
+  const sensitive = path.join(base, 'Workspace', '.ssh');
+  const secrets = path.join(base, 'Workspace', 'secrets');
+  const scanCfg = { enabled: true, dynamicLocalDrives: false, roots: [base], exclusions: [], maxDepth: 4 };
+  const driveRoot = path.win32.parse(path.resolve(base)).root;
+  const mockDrives = () => [{ root: driveRoot, driveType: volumePolicy.DRIVE_TYPE.FIXED, isReady: true }];
+
+  try {
+    fs.mkdirSync(repo, { recursive: true });
+    fs.mkdirSync(ordinary, { recursive: true });
+    fs.mkdirSync(sensitive, { recursive: true });
+    fs.mkdirSync(secrets, { recursive: true });
+    initGitRepo(repo, 'feat/browser');
+
+    const roots = discovery.browseDirectories(undefined, scanCfg, { driveProbe: mockDrives });
+    assert.equal(roots.status, 'OK');
+    assert.equal(roots.entries.length, 1);
+    assert.equal(roots.entries[0].path.toLowerCase(), fs.realpathSync.native(base).toLowerCase());
+    assert.equal(roots.executionAuthorized, false);
+
+    const first = discovery.browseDirectories(base, scanCfg, { driveProbe: mockDrives });
+    assert.equal(first.status, 'OK');
+    assert.ok(first.entries.some(entry => entry.name === 'Workspace'));
+    assert.ok(!first.entries.some(entry => entry.name === '.ssh' || entry.name === 'secrets'));
+
+    const workspace = discovery.browseDirectories(path.join(base, 'Workspace'), scanCfg, { driveProbe: mockDrives });
+    assert.equal(workspace.status, 'OK');
+    assert.ok(workspace.entries.some(entry => entry.name === 'BrowserRepo' && entry.isGitRepository));
+    assert.ok(workspace.entries.some(entry => entry.name === 'Notes' && !entry.isGitRepository));
+    assert.ok(!workspace.entries.some(entry => entry.name === '.ssh' || entry.name === 'secrets'));
+
+    const repoContents = discovery.browseDirectories(repo, scanCfg, { driveProbe: mockDrives });
+    assert.equal(repoContents.status, 'OK');
+    assert.ok(repoContents.entries.some(entry => entry.name === 'src'));
+
+    const traversal = discovery.browseDirectories(path.dirname(base), scanCfg, { driveProbe: mockDrives });
+    assert.equal(traversal.status, 'BLOCKED', 'paths outside configured roots must be rejected');
+
+    const sensitivePath = discovery.browseDirectories(sensitive, scanCfg, { driveProbe: mockDrives });
+    assert.equal(sensitivePath.status, 'BLOCKED', 'sensitive folders must not be browsable directly');
+
+    const linkPath = path.join(base, 'Workspace', 'LinkedNotes');
+    try {
+      fs.symlinkSync(ordinary, linkPath, 'junction');
+      const withLink = discovery.browseDirectories(path.join(base, 'Workspace'), scanCfg, { driveProbe: mockDrives });
+      assert.ok(!withLink.entries.some(entry => entry.name === 'LinkedNotes'), 'junctions must not be listed');
+      assert.equal(discovery.browseDirectories(linkPath, scanCfg, { driveProbe: mockDrives }).status, 'BLOCKED');
+    } catch (err) {
+      if (!['EPERM', 'EACCES', 'UNKNOWN'].includes(err?.code)) throw err;
+    }
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
+  }
+});
+
+test('per-repository Rank 2 isolation with ordinary branch-switch reuse: grant on Repo A cannot authorize Repo B, but a branch switch on Repo A reuses the grant', async () => {
   const base = makeSafeDir('test-iso');
   const repoA = path.join(base, 'RepoA');
   const repoB = path.join(base, 'RepoB');
@@ -197,15 +329,16 @@ test('per-repository AND per-branch Rank 2 isolation: grant on Repo A/branch-1 c
     assert.equal(approvals, 2, 'RepoB must require its own approval');
     assert.equal(seenLabels[1], `Repository repob (${repoB}) @ feat/branch-b`);
 
-    // 4. Switch RepoA to a DIFFERENT branch (feat/branch-2) -> MUST NOT reuse feat/branch-1 grant!
+    // 4. Switch RepoA to a DIFFERENT branch: the workspace grant is repository-scoped,
+    // so ordinary branch switching REUSES the grant (no new approval). Live branch/HEAD
+    // are still revalidated per operation by lookup()/targetAllowed().
     const co = spawnSync('git', ['checkout', '-b', 'feat/branch-2'], { cwd: repoA, encoding: 'utf8', windowsHide: true, shell: false });
     assert.equal(co.status, 0, co.stderr);
     const editAOtherBranch = await dispatcher.dispatch('maple_dev_replace_text', {
       repo: 'repoa', path: 'src/index.cjs', oldText: '1', newText: '4'
     });
-    assert.equal(editAOtherBranch.status, 'BLOCKED');
-    assert.equal(approvals, 3, 'different branch on RepoA must require fresh approval');
-    assert.equal(seenLabels[2], `Repository repoa (${repoA}) @ feat/branch-2`);
+    assert.equal(editAOtherBranch.status, 'OK');
+    assert.equal(approvals, 2, 'branch switch on the same repository reuses the workspace grant');
   } finally {
     fs.rmSync(base, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
   }

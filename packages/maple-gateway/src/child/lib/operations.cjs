@@ -5,7 +5,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 
-const PROJECT_ROOT = path.resolve(__dirname, '../../..');
+const PROJECT_ROOT = path.resolve(__dirname, '../../../../..');
 const ALLOWED_FILES = Object.freeze(['README.md']);
 const MAX_SOURCE_BYTES = 131072;
 const MAX_CONTENT_BYTES = 8192;

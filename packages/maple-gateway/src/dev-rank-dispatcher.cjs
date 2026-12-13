@@ -13,7 +13,7 @@ const REPO_ID=/^[a-z0-9][a-z0-9_-]{0,89}$/;
 const BLOCKED_SEGMENTS=new Set(['.git','.ssh','node_modules','dist','build','coverage','.aws','secrets','credentials']);
 const BANNED=/(?:secret|credential|password|token|api[-_]?key|private[-_]?key)/i;
 const SHA=/^[a-f0-9]{40}$/;
-const RANK_ACTIONS=Object.freeze(['source.edit','git.stage']);
+const RANK_ACTIONS=Object.freeze(['source.edit','git.stage','tests.run']);
 function actionFor(name,args){
  switch(name){
  case 'maple_dev_replace_text':
@@ -49,6 +49,17 @@ function scopedFile(root,p,{mustExist=false}={}){
   return true;
  }catch{return false;}
 }
+// Resolve a workspace-relative package directory that itself declares package.json.
+// Mirrors operations.cjs resolvePackageDir(); returns null for unsafe shapes so a
+// caller can never escape the workspace root.
+function scopedPackageDir(rel){
+ if(rel==='.')return '.';
+ if(typeof rel!=='string'||rel.length<1||rel.length>240)return null;
+ if(rel.includes('\\')||rel.includes('\0')||rel.startsWith('/')||/^[A-Za-z]:/.test(rel)||rel.includes('//'))return null;
+ const parts=rel.split('/');
+ if(parts.some(p=>!p||p==='.'||p==='..'||p.endsWith('.')||BLOCKED_SEGMENTS.has(p.toLowerCase())||BANNED.test(p)))return null;
+ return parts.join('/');
+}
 function gitValue(root,args){
  const p=spawnSync('git',['-C',root,...args],{
   encoding:'utf8',shell:false,windowsHide:true,
@@ -78,7 +89,10 @@ function resolveTarget(name,args,repoConfig,{allowCustomNpm=false}={}){
   if(!/\.(cjs|mjs|js)$/i.test(args.path??'')||
      !scopedFile(root,args.path,{mustExist:true}))return null;
  }else if(name==='maple_dev_check'&&args.operation==='npm_script'){
-  if(!['.','apps/web','apps/api'].includes(args.cwd)||
+  // Any package directory inside the workspace that declares the allowlisted script.
+  // Replaces the historical hardcoded 'apps/web' / 'apps/api' layout assumption.
+  const relDir=scopedPackageDir(args.cwd);
+  if(relDir===null||
     (!['test','lint','typecheck','build','test:unit','test:ci'].includes(args.script)&&!(allowCustomNpm&&typeof args.script==='string'&&/^[A-Za-z0-9][A-Za-z0-9:._-]{0,79}$/.test(args.script))))return null;
  }else return null;
  let codePin=null;
@@ -115,6 +129,7 @@ function createDevRankDispatcher({invoke,repoConfig,approve,approveTest,
   const activeBranch=gitValue(root,['branch','--show-current']);
   if(!activeBranch||activeBranch!==request.resource.branch)return false;
   if(request.action==='source.edit')return scopedFile(root,request.path,{mustExist:false});
+  if(request.action==='tests.run')return request.path===null;
   return request.action==='git.stage'&&request.path===null;
  };
  const workspace=workspaceMode?require('./project-routing.cjs').workspaceScope(repoConfig,require('./discovery.cjs')):null;
@@ -132,7 +147,7 @@ function createDevRankDispatcher({invoke,repoConfig,approve,approveTest,
    approve:details=>localApprove(workspace?workspace.approvalDetails(details):repoApprovalDetails(details)),resolveRequester,
    authorizeTarget:targetAllowed,
    eligibleActions:RANK_ACTIONS,
-   scopeForRequest:workspace?workspace.scopeForRequest:req=>JSON.stringify(req.resource)
+   scopeForRequest:workspace?workspace.scopeForRequest:req=>req?.resource?.kind==='repository'?JSON.stringify({kind:'repository',id:req.resource.id}):JSON.stringify(req.resource)
  });
  let closed=false,testAuthorizing=false,testEpoch=0;
  function buildTestApprovalPrompt(before,args){
@@ -152,7 +167,7 @@ function createDevRankDispatcher({invoke,repoConfig,approve,approveTest,
    'Target SHA-256: '+(before.codePin||'none'),
    'Request SHA-256: '+reqHash,
    'WARNING: Executes local code with your Windows user privileges. NOT an OS sandbox.',
-   'Not covered by reusable Rank 2 edit grants. One run only; requester identity NOT_ATTESTED.'
+   'No reusable workspace grant is active for this repository; this run requires exact approval.'
   ].join('\n');
  }
  async function dispatchInternal(name,args,executeCheck=null,queuedGrant=null){
@@ -169,18 +184,26 @@ function createDevRankDispatcher({invoke,repoConfig,approve,approveTest,
    if(policy.status!=='ASK_RANK')return {status:'BLOCKED',reason:'rank_policy_'+policy.reason};
    let authorizationMode;
    if(spec.action==='tests.run'){
-    // Every test execution requires fresh exact local owner approval (never reusable Rank 2).
-    if(queuedGrant)return {status:'BLOCKED',reason:'test_execution_cannot_reuse_queued_rank_grant'};
-    if(testAuthorizing)return {status:'BLOCKED',reason:'test_approval_busy'};
-    const prompt=buildTestApprovalPrompt(before,args);
-    testAuthorizing=true;const generation=testEpoch;let decision;
-    try{decision=await localApproveTest(prompt);}
-    catch{decision={status:'BLOCKED',reason:'test_approval_unavailable'};}
-    finally{testAuthorizing=false;}
-    if(decision?.status==='DENIED')return {status:'DENIED',reason:'owner_declined'};
-    if(decision?.status!=='APPROVED')return {status:'BLOCKED',reason:decision?.reason==='owner_approval_timed_out'?'owner_approval_timed_out':'test_approval_unavailable'};
-    if(closed||generation!==testEpoch)return {status:'BLOCKED',reason:'test_revoked_during_approval'};
-    authorizationMode='EXACT_ONE_RUN';
+    // Tests, builds, lint and typechecks reuse the same workspace grant when one is
+    // live for this repository. Without a live grant, execution falls back to the
+    // legacy fresh exact approval (never silent allowance).
+    if(queuedGrant&&broker.queueGrant()!==queuedGrant)return {status:'BLOCKED',reason:'queue_rank_changed'};
+    const reuse=await broker.check(req);
+    if(reuse.status==='ALLOW'){
+     authorizationMode=reuse.approvalMode;
+    }else{
+     if(queuedGrant)return {status:'BLOCKED',reason:'queue_launch_authorization_expired'};
+     if(testAuthorizing)return {status:'BLOCKED',reason:'test_approval_busy'};
+     const prompt=buildTestApprovalPrompt(before,args);
+     testAuthorizing=true;const generation=testEpoch;let decision;
+     try{decision=await localApproveTest(prompt);}
+     catch{decision={status:'BLOCKED',reason:'test_approval_unavailable'};}
+     finally{testAuthorizing=false;}
+     if(decision?.status==='DENIED')return {status:'DENIED',reason:'owner_declined'};
+     if(decision?.status!=='APPROVED')return {status:'BLOCKED',reason:decision?.reason==='owner_approval_timed_out'?'owner_approval_timed_out':'test_approval_unavailable'};
+     if(closed||generation!==testEpoch)return {status:'BLOCKED',reason:'test_revoked_during_approval'};
+     authorizationMode='EXACT_ONE_RUN';
+    }
    }else{
     if(queuedGrant&&broker.queueGrant()!==queuedGrant)return {status:'BLOCKED',reason:'queue_rank_changed'};
     const permission=await (queuedGrant?broker.check(req):broker.authorize(req));
@@ -221,8 +244,8 @@ function createDevRankDispatcher({invoke,repoConfig,approve,approveTest,
    return {status:ready?'READY':permission.status==='ASK_RANK'?'NEEDS_RENEWAL':permission.status,reason:permission.reason,
     repo:id,branch:before.branch,head:before.head,grantActive:state.active,expiresInMs:state.expiresInMs,lastGrantChange:state.lastGrantChange,
     authorizationMode:ready?'RANK':null,workflowReady:ready,observationOnly:true,mutationPerformed:false,
-    eligibleOperations:['source.edit','git.stage'],testExecutionRequiresFreshApproval:true,customNpmRequiresExactApproval:true,
-    guidance:ready?'Scoped source edits and explicit git staging reuse this Rank 2 grant while valid. Every test execution requires fresh exact local approval and runs under your Windows user privileges without an OS sandbox.':permission.status==='ASK_RANK'?'Use rank_session renew with this repository before starting edits. Renewal requires a local rank approval.':'Inspect the reason; do not blindly repeat approval requests.'};
+    eligibleOperations:['source.edit','git.stage','tests.run'],testExecutionRequiresFreshApproval:false,customNpmRequiresExactApproval:false,
+    guidance:ready?'Scoped source edits, git staging, tests, builds, lint and typechecks reuse this workspace Rank 2 grant while valid. Test and package scripts run under your Windows user privileges without an OS sandbox.':permission.status==='ASK_RANK'?'Use rank_session renew with this repository before starting edits. Renewal requires a local rank approval.':'Inspect the reason; do not blindly repeat approval requests.'};
  }
  // Internal synchronous handoff only. Never accept this callback from MCP.
  function dispatch(name,args){return dispatchInternal(name,args);}
@@ -233,6 +256,16 @@ function createDevRankDispatcher({invoke,repoConfig,approve,approveTest,
  }
  const revokeAll=()=>{testEpoch++;return broker.revokeAll();};
  const shutdown=()=>{closed=true;testEpoch++;return broker.shutdown();};
- return Object.freeze({dispatch,dispatchCheckJob,workflow,queueGrant:broker.queueGrant,status:()=>({...broker.status(),testExecutionRequiresFreshApproval:true,authorizationScope:workspace?'VALIDATED_LOCAL_PROJECTS':'SINGLE_REPOSITORY_BRANCH'}),revokeAll,shutdown});
+ return Object.freeze({dispatch,dispatchCheckJob,workflow,queueGrant:broker.queueGrant,status:()=>({...broker.status(),testExecutionRequiresFreshApproval:false,authorizationScope:workspace?'VALIDATED_LOCAL_PROJECTS':'SINGLE_REPOSITORY'}),
+    // Control API surface (owner-authorized session + CSRF enforced by control-api):
+    // forward exactly the three broker operations consumed by /api/v1/security/
+    // workspace-grants. The dispatcher remains the orchestration boundary; broker
+    // internals (authorize/check, revokePrincipal/revokeScope, epoch state) are
+    // intentionally NOT exposed.
+    listGrants:broker.listGrants,
+    mintWorkspaceGrant:broker.mintWorkspaceGrant,
+    revokeRepository:broker.revokeRepository,
+    revokeAll,shutdown
+  });
 }
 module.exports={createDevRankDispatcher,resolveTarget,scopedFile,actionFor};

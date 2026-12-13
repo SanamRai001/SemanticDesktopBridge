@@ -29,6 +29,7 @@ const { DEFAULT_AUTONOMY_MODE, VALID_AUTONOMY_MODES } = require('./autonomy-conf
 const { requestRankApproval } = require('./local-rank-approval.cjs');
 const { requestExactApproval } = require('./ranked-exact-approval.cjs');
 const { evaluatePolicy } = require('./policy-evaluator.cjs');
+const { canonicalActionFromClassification, createAuthorizationDecision, fromLegacyAuthorizationResult } = require('./authorization-contract.cjs');
 
 const DEFAULT_TEMPORARY_TTL_MS = 2 * 60 * 60 * 1000;
 const NON_SANDBOX_WARNING = 'WARNING: Approved test/command execution runs with your Windows user privileges. NOT an OS or dependency sandbox.';
@@ -155,6 +156,9 @@ function createAuthzEngine({
 
   const runDialogSerialized = createDialogMutex();
   const activeLeases = new Set();
+  // Canonical decisions are opaque handles: only this engine instance can recover
+  // the exact legacy execution receipt that was produced for that decision.
+  const canonicalExecutionReceipts = new WeakMap();
 
   function evaluateCentralPolicy({
     tool = '',
@@ -313,23 +317,29 @@ function createAuthzEngine({
     approvalDigest = null,
     targetSummary = null
   }) {
-    const res = auditLogger.recordAuthzDecision({
-      clientId: client?.clientId || ctx?.clientId || null,
-      clientGeneration: client?.generation ?? null,
-      transport: ctx?.transport || null,
-      sessionId: ctx?.sessionId || null,
-      tool,
-      capability: classification?.capability || null,
-      riskRank: classification?.riskRank ?? null,
-      autonomyMode,
-      decision,
-      approvalMode,
-      reason,
-      grantRef,
-      approvalDigest,
-      targetSummary
-    });
-    return res;
+    try {
+      return auditLogger.recordAuthzDecision({
+        clientId: client?.clientId || ctx?.clientId || null,
+        clientGeneration: client?.generation ?? null,
+        transport: ctx?.transport || null,
+        sessionId: ctx?.sessionId || null,
+        tool,
+        capability: classification?.capability || null,
+        riskRank: classification?.riskRank ?? null,
+        autonomyMode,
+        decision,
+        approvalMode,
+        reason,
+        grantRef,
+        approvalDigest,
+        targetSummary
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        reason: err?.code ? `audit_io_error:${err.code}` : 'audit_write_failed'
+      };
+    }
   }
 
   async function authorize({
@@ -412,6 +422,50 @@ function createAuthzEngine({
       });
     }
 
+    // ASK is a per-invocation policy requirement: an existing reusable grant and a
+    // newly offered reusable choice must not bypass the owner's fresh decision.
+    const policyRequiresPerCallApproval = policyRes.decision === 'ASK';
+
+    // Resource-owned consent is completed by the exact resource adapter (e.g. media
+    // disclosure). Do not show a second generic dialog. Identity, catalog, policy,
+    // store health (for controlled actions), and fail-closed audit still apply here.
+    if (classification.consentPolicy?.owner === 'resource' && policyRes.decision !== 'ASK') {
+      const resourceStoreHealth = grantStore.getStoreHealth();
+      if (classification.riskRank >= RISK_RANK.CONTROLLED && resourceStoreHealth.status !== 'OK') {
+        recordDecisionAudit({
+          client, ctx, tool: classification.canonicalTool, classification, autonomyMode,
+          decision: 'BLOCKED', approvalMode: 'RESOURCE_CONSENT', reason: resourceStoreHealth.reason || 'grant_store_unavailable',
+          approvalDigest, targetSummary
+        });
+        return Object.freeze({ allowed: false, status: 'BLOCKED', reason: resourceStoreHealth.reason || 'grant_store_unavailable', clientId: client.clientId });
+      }
+      const resourceAudit = recordDecisionAudit({
+        client, ctx, tool: classification.canonicalTool, classification, autonomyMode,
+        decision: 'NEEDS_APPROVAL', approvalMode: 'RESOURCE_CONSENT',
+        reason: 'resource_owner_consent_required', approvalDigest, targetSummary
+      });
+      if (!resourceAudit.ok) {
+        return Object.freeze({ allowed: false, status: 'BLOCKED', reason: 'audit_log_unavailable', auditError: resourceAudit.reason, clientId: client.clientId });
+      }
+      return Object.freeze({
+        allowed: true,
+        status: 'ALLOW',
+        approvalMode: 'RESOURCE_CONSENT_REQUIRED',
+        resourceConsentRequired: true,
+        riskRank: classification.riskRank,
+        canonicalTool: classification.canonicalTool,
+        capability: classification.capability,
+        clientId: client.clientId,
+        clientGeneration: client.generation,
+        globalEpoch: resourceStoreHealth.status === 'OK' ? resourceStoreHealth.globalEpoch : null,
+        policyVersion: policyRes.policyVersion,
+        policyTargetPath,
+        policyArgs: args,
+        autonomyMode,
+        approvalDigest
+      });
+    }
+
     // 5. Rank 1 (Low Risk): auto-allow ONLY after identity, catalog, ownership, resource, and central policy checks succeeded.
     if (classification.riskRank === RISK_RANK.LOW && policyRes.decision !== 'ASK') {
       const storeHealth = grantStore.getStoreHealth();
@@ -448,7 +502,7 @@ function createAuthzEngine({
         : null);
 
     // 6. Rank 2 fast path (NO dialog mutex held!): reuse existing valid client grant if present.
-    if (classification.riskRank === RISK_RANK.CONTROLLED && classification.reusableGrantAllowed && canonicalTarget) {
+    if (!policyRequiresPerCallApproval && classification.riskRank === RISK_RANK.CONTROLLED && classification.reusableGrantAllowed && canonicalTarget) {
       const existing = grantStore.findMatchingGrant({
         clientId: client.clientId,
         clientGeneration: client.generation,
@@ -493,6 +547,9 @@ function createAuthzEngine({
             clientId: client.clientId,
             clientGeneration: client.generation,
             globalEpoch: verified.globalEpoch,
+            policyVersion: policyRes.policyVersion,
+            policyTargetPath,
+            policyArgs: args,
             autonomyMode,
             approvalDigest
           });
@@ -510,7 +567,7 @@ function createAuthzEngine({
       const epochBefore = healthBefore.globalEpoch;
 
       // Re-check if an identical grant was created while waiting in the dialog queue (Rank 2 only).
-      if (classification.riskRank === RISK_RANK.CONTROLLED && classification.reusableGrantAllowed && canonicalTarget) {
+      if (!policyRequiresPerCallApproval && classification.riskRank === RISK_RANK.CONTROLLED && classification.reusableGrantAllowed && canonicalTarget) {
         const queuedMatch = grantStore.findMatchingGrant({
           clientId: client.clientId,
           clientGeneration: client.generation,
@@ -538,6 +595,9 @@ function createAuthzEngine({
             clientId: client.clientId,
             clientGeneration: client.generation,
             globalEpoch: epochBefore,
+            policyVersion: policyRes.policyVersion,
+            policyTargetPath,
+            policyArgs: args,
             autonomyMode,
             approvalDigest
           });
@@ -548,7 +608,7 @@ function createAuthzEngine({
       // Rank 3 NEVER permits reusable grants in either mode.
       // tests.run permits reusable bounded recipe grants ONLY in "maximum" mode (when explicitly owner-approved).
       const isRank3 = classification.riskRank >= RISK_RANK.CRITICAL;
-      const canOfferReusable = !isRank3 && classification.reusableGrantAllowed && Boolean(canonicalTarget) &&
+      const canOfferReusable = !policyRequiresPerCallApproval && !isRank3 && classification.reusableGrantAllowed && Boolean(canonicalTarget) &&
         (classification.capability !== 'tests.run' || (autonomyMode === 'maximum' && Boolean(recipeBefore?.recipeHash)));
 
       const dialogRequest = Object.freeze({
@@ -634,6 +694,26 @@ function createAuthzEngine({
             });
             return Object.freeze({ allowed: false, status: 'BLOCKED', reason: 'global_epoch_changed_during_approval', clientId: client.clientId });
           }
+          const policyAfterApproval = evaluateCentralPolicy({
+            tool: classification.canonicalTool,
+            args,
+            targetPath: resolvePolicyTargetPath(canonicalTarget, args)
+          });
+          if (policyAfterApproval.policyVersion !== policyRes.policyVersion) {
+            recordDecisionAudit({
+              client, ctx, tool: classification.canonicalTool, classification, autonomyMode,
+              decision: 'BLOCKED', reason: 'policy_version_changed_during_approval', approvalDigest, targetSummary
+            });
+            return Object.freeze({ allowed: false, status: 'BLOCKED', reason: 'policy_version_changed_during_approval', clientId: client.clientId });
+          }
+          if (policyAfterApproval.decision === 'DENY') {
+            recordDecisionAudit({
+              client, ctx, tool: classification.canonicalTool, classification, autonomyMode,
+              decision: 'BLOCKED', reason: policyAfterApproval.reason || 'policy_denied_during_approval', approvalDigest, targetSummary
+            });
+            return Object.freeze({ allowed: false, status: 'BLOCKED', reason: policyAfterApproval.reason || 'policy_denied_during_approval', clientId: client.clientId });
+          }
+
           const liveAfter = resolveLiveTargetAndRecipe({ classification, target, recipeInput });
           if (!liveAfter.ok) {
             recordDecisionAudit({
@@ -714,6 +794,9 @@ function createAuthzEngine({
             clientId: clientAfter.clientId,
             clientGeneration: clientAfter.generation,
             globalEpoch: healthAfter.globalEpoch,
+            policyVersion: policyAfterApproval.policyVersion,
+            policyTargetPath,
+            policyArgs: args,
             autonomyMode,
             approvalDigest
           });
@@ -722,6 +805,58 @@ function createAuthzEngine({
         return Object.freeze({ allowed: false, status: 'BLOCKED', reason: err?.message || 'admission_lock_unavailable', clientId: client.clientId });
       }
       return postDialogOutcome;
+    });
+  }
+
+  // Stable decision envelope for new transport adapters. The existing authorize()
+  // receipt remains unchanged for current callers and execution admission.
+  async function authorizeCanonical(request = {}) {
+    if (!request || typeof request !== 'object' || Array.isArray(request)) {
+      return createAuthorizationDecision({ outcome: 'BLOCKED', reason: 'invalid_authorization_request' });
+    }
+    const classification = normalizeToolCall(request.tool, request.args === undefined ? {} : request.args);
+    const action = classification.ok ? canonicalActionFromClassification(classification) : null;
+    const legacyResult = await authorize(request);
+    const decision = legacyResult?.resourceConsentRequired === true
+      ? createAuthorizationDecision({
+          outcome: 'NEEDS_APPROVAL',
+          action,
+          principal: {
+            clientId: legacyResult.clientId,
+            generation: legacyResult.clientGeneration
+          },
+          authorization: {
+            mode: 'RESOURCE_CONSENT_REQUIRED',
+            approvalDigest: legacyResult.approvalDigest,
+            globalEpoch: legacyResult.globalEpoch,
+            policyVersion: legacyResult.policyVersion
+          },
+          transport: request.ctx?.transport || null,
+          reason: 'resource_owner_consent_required'
+        })
+      : fromLegacyAuthorizationResult(legacyResult, { action, transport: request.ctx?.transport || null });
+
+    if (legacyResult?.allowed === true) canonicalExecutionReceipts.set(decision, legacyResult);
+    return decision;
+  }
+
+  // A canonical decision is not itself an executable grant. This adapter only
+  // accepts an opaque decision minted by this engine instance and retrieves its
+  // private execution receipt; serialized or caller-constructed decisions fail closed.
+  function admitCanonicalAndExecute({ decision, ctx, resolvedContext = null, constraints = null, executeSync, beforeAdmissionHook = null } = {}) {
+    const receipt = decision && typeof decision === 'object'
+      ? canonicalExecutionReceipts.get(decision)
+      : null;
+    if (!receipt || !['ALLOW', 'NEEDS_APPROVAL'].includes(decision.outcome)) {
+      return Object.freeze({ admitted: false, status: 'BLOCKED', reason: 'unrecognized_canonical_authorization_decision' });
+    }
+    return admitAndExecute({
+      authzReceipt: receipt,
+      ctx,
+      resolvedContext,
+      constraints,
+      executeSync,
+      beforeAdmissionHook
     });
   }
 
@@ -777,11 +912,28 @@ function createAuthzEngine({
         }
 
         // 3. If a reusable grant backs this operation, run full grantStore.verifyGrantForExecution (including constraints).
-        const effectiveConstraints = constraints || (
-          typeof resolvedContext?.resolvedArgs?.path === 'string' && resolvedContext?.canonicalPath
+        //    Mirror the authorize-time constraints: carry the live recipe hash for tests.run so
+        //    array-manifest (Control-API-minted) grants revalidate identically to single-hash grants.
+        let effectiveConstraints = constraints;
+        if (!effectiveConstraints) {
+          const base = (typeof resolvedContext?.resolvedArgs?.path === 'string' && resolvedContext?.canonicalPath)
             ? { targetPath: path.resolve(resolvedContext.canonicalPath, ...resolvedContext.resolvedArgs.path.split('/')) }
-            : (resolvedContext?.canonicalPath ? { targetPath: resolvedContext.canonicalPath } : null)
-        );
+            : (resolvedContext?.canonicalPath ? { targetPath: resolvedContext.canonicalPath } : null);
+          if (resolvedContext?.recipeInput && authzReceipt.capability === 'tests.run') {
+            const live = resolveLiveTargetAndRecipe({
+              classification: { capability: authzReceipt.capability, riskRank: authzReceipt.riskRank },
+              target: resolvedContext?.target || null,
+              recipeInput: resolvedContext.recipeInput
+            });
+            if (live.ok && live.recipe?.recipeHash) {
+              effectiveConstraints = Object.assign({}, base || {}, { recipeHash: live.recipe.recipeHash });
+            } else {
+              effectiveConstraints = base;
+            }
+          } else {
+            effectiveConstraints = base;
+          }
+        }
         if (authzReceipt.grantId) {
           const execTokenStore = (active.isLegacyStdio || active.isLocalOwner)
             ? { getActiveClient: id => (id === active.clientId ? { ok: true, clientId: active.clientId, name: active.name, generation: active.generation } : { ok: false, reason: 'client_not_active' }) }
@@ -843,8 +995,13 @@ function createAuthzEngine({
             args: resolvedContext?.resolvedArgs || authzReceipt.policyArgs || {},
             targetPath: livePolicyTarget
           });
+          if (authzReceipt.policyVersion !== null && authzReceipt.policyVersion !== undefined &&
+              livePolicy.policyVersion !== authzReceipt.policyVersion) {
+            denial = { admitted: false, status: 'BLOCKED', reason: 'policy_version_mismatch' };
+            return;
+          }
           if (livePolicy.decision === 'DENY') {
-            denial = { admitted: false, status: 'BLOCKED', reason: livePolicy.reason };
+            denial = { admitted: false, status: 'BLOCKED', reason: livePolicy.reason || 'policy_denied' };
             return;
           }
         }
@@ -877,6 +1034,8 @@ function createAuthzEngine({
 
   return Object.freeze({
     authorize,
+    authorizeCanonical,
+    admitCanonicalAndExecute,
     admitAndExecute,
     evaluateCentralPolicy,
     resolveAutonomyMode,

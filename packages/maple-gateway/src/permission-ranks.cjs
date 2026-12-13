@@ -1,6 +1,7 @@
 'use strict';
-// Rank classification is a SOURCE-ONLY policy decision, not a permission grant.
-// The host must supply scope from independently approved, locally stored state.
+// Legacy permission tiers are separate from canonical action risk ranks.
+// Classification is SOURCE-ONLY, not a permission grant; broker instances must
+// explicitly allowlist actions and the host must supply independently approved scope.
 // Never expose a remote tool that accepts a caller-supplied scope as authority.
 const {performance}=require('node:perf_hooks');
 
@@ -11,8 +12,10 @@ const CATALOG=Object.freeze({
  'source.edit':{rank:RANK.DEVELOP,kind:'repository',path:true},
  'tests.run':{rank:RANK.DEVELOP,kind:'repository'},
  'git.stage':{rank:RANK.DEVELOP,kind:'repository'},
- 'git.commit':{rank:RANK.DEVELOP,kind:'repository'},
- 'git.push_review':{rank:RANK.OPERATE,kind:'repository'},
+ // Publication is exact-approval-only in the canonical catalog. R4 prevents
+ // these actions from ever entering a reusable rank grant.
+ 'git.commit':{rank:RANK.CRITICAL,kind:'repository'},
+ 'git.push_review':{rank:RANK.CRITICAL,kind:'repository'},
  'process.start_owned':{rank:RANK.OPERATE,kind:'owned_process'},
  'process.stop_owned':{rank:RANK.OPERATE,kind:'owned_process'},
  // Exact foreground window only; action-granting remains host-owned.

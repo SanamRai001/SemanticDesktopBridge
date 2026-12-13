@@ -38,6 +38,8 @@ const BLOCK_FILES=/(^|[._-])(secret|credential|password|token|apikey|api-key|pri
 const decode=new TextDecoder('utf-8',{fatal:true});
 const grants=Object.freeze({write:false,test:false,commit:false,push:false});
 const {isAuthorized}=require('./rank-execution-context.cjs');
+const {ALLOWED_BOUNDED_NPM_SCRIPTS}=require('./authz-catalog.cjs');
+const ALLOWED_NPM_SCRIPT_SET=new Set(ALLOWED_BOUNDED_NPM_SCRIPTS);
 const receiptDir=path.join(process.env.LOCALAPPDATA||path.join(os.homedir(),'.local','share'),'Maple','dev-bridge');
 function keys(v,allowed,required=[]){return v!==null&&typeof v==='object'&&!Array.isArray(v)&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).every(k=>allowed.includes(k))&&required.every(k=>Object.hasOwn(v,k));}
 function blocked(reason){return {schema:SCHEMA,status:'BLOCKED',reason};}
@@ -57,6 +59,21 @@ function childEnvironment(){
  for(const k of Object.keys(env)){if(/(SECRET|PASSWORD|TOKEN|API_KEY|_PRIVATE_KEY|^MAPLE_DEV_.*APPROVED$)/i.test(k))delete env[k];}
  env.GIT_OPTIONAL_LOCKS='0';env.GIT_TERMINAL_PROMPT='0';env.GIT_PAGER='cat';
  return env;
+}
+/**
+ * Resolve a repository-relative package directory that declares package.json.
+ * Replaces the historical hardcoded 'apps/web' / 'apps/api' list, which made this
+ * function unusable for repositories with any other layout. Containment is enforced
+ * by the caller via validPath(); this only rejects unsafe *shapes*.
+ */
+function resolvePackageDir(rel){
+ if(rel==='.')return '.';
+ if(typeof rel!=='string'||rel.length<1||rel.length>240)return null;
+ if(rel.includes('\\')||rel.includes('\0')||rel.startsWith('/')||/^[A-Za-z]:/.test(rel)||rel.includes('//'))return null;
+ const parts=rel.split('/');
+ if(parts.some(p=>!p||p==='.'||p==='..'||p.endsWith('.')))return null;
+ if(parts.some(p=>BLOCK_SEGMENTS.has(p.toLowerCase())))return null;
+ return parts.join('/');
 }
 function run(root,command,args,timeoutMs=8000){
  const began=Date.now();
@@ -252,15 +269,16 @@ function check(args,ctx){
   exe=process.execPath;
  }else if(args.operation==='npm_script'){
   if(!isAuthorized('test'))return blocked('session_test_grant_missing');
-  if(typeof args.cwd!=='string'||!['.','apps/web','apps/api'].includes(args.cwd)||
-    typeof args.script!=='string'||!['test','lint','typecheck','build','test:unit','test:ci'].includes(args.script))return blocked('unsupported_script');
+  const relDir=resolvePackageDir(args.cwd);
+  if(!relDir||typeof args.script!=='string'||!ALLOWED_NPM_SCRIPT_SET.has(args.script))return blocked('unsupported_script');
   let abs;
-  if(args.cwd==='.')abs=ctx.root;
-  else abs=validPath(ctx.root,args.cwd+'/package.json');
-  if(!fs.existsSync(path.join(args.cwd==='.'?ctx.root:path.dirname(abs),'package.json')))return blocked('package_json_missing');
-  const pkg=JSON.parse(readUtf8(args.cwd==='.'?path.join(ctx.root,'package.json'):abs).text);
+  if(relDir==='.')abs=ctx.root;
+  else abs=validPath(ctx.root,relDir+'/package.json');
+  const pkgDir=relDir==='.'?ctx.root:path.dirname(abs);
+  if(!fs.existsSync(path.join(pkgDir,'package.json')))return blocked('package_json_missing');
+  const pkg=JSON.parse(readUtf8(path.join(pkgDir,'package.json')).text);
   if(!Object.hasOwn(pkg.scripts||{},args.script))return blocked('script_not_configured');
-  const wd=args.cwd==='.'?ctx.root:path.dirname(abs);
+  const wd=pkgDir;
   // No shell input; npm executes repository-defined script, which is trusted local code.
   const npmCli=path.join(path.dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
   if(process.platform==='win32'&&!fs.existsSync(npmCli))return blocked('npm_cli_missing');

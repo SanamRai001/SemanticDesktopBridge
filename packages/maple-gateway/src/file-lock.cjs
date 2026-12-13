@@ -17,12 +17,16 @@ const os = require('node:os');
 const path = require('node:path');
 
 const LOCK_RANK = Object.freeze({
+  // Rank 0 is the outermost process-lifetime admission lock. It must be acquired before any
+  // other Maple lock and is never taken by short-lived critical sections.
+  SUPERVISOR: 0,
   ADMISSION: 1,
   GRANT_STORE: 2,
   OAUTH_STORE: 3,
   POLICY_STORE: 4,
   PROVIDER_STORE: 5,
-  TASK_STORE: 6
+  TASK_STORE: 6,
+  RUNTIME_REGISTRY: 7
 });
 
 // Process-local held-lock tracker for lock-order enforcement and same-turn reentrancy.
@@ -52,6 +56,11 @@ function defaultCoordinationDir(env = process.env) {
 
 function admissionLockPathForDir(dir) {
   return path.join(dir, 'authz-admission.lock');
+}
+
+// Process-lifetime admission lock owned by the unified supervisor. One supervisor per state dir.
+function supervisorLockPathForDir(dir) {
+  return path.join(dir, 'supervisor.lock');
 }
 
 function lockKey(lockPath) {
@@ -354,14 +363,102 @@ function getHeldLockRanks() {
   return [...heldLocks.values()].map(v => v.rank);
 }
 
+// Acquires an exclusive, process-lifetime lock that stays held until release() is called.
+// Used for single-instance admission (the unified supervisor), not for critical sections.
+// - Never reclaims malformed/partial/symlink metadata (fails closed).
+// - Reclaims only complete metadata whose recorded PID is dead.
+// - Returns { ok, reason, pid, lockToken, release } instead of retrying/throwing on contention.
+function acquireLifetimeLock({
+  lockPath,
+  rank = LOCK_RANK.SUPERVISOR,
+  isPidDeadFn = isPidDead,
+  payloadExtra = null
+} = {}) {
+  if (typeof lockPath !== 'string' || !lockPath.trim()) {
+    throw new TypeError('lock_path_required');
+  }
+  const resolved = path.resolve(lockPath);
+  const key = lockKey(resolved);
+  if (heldLocks.has(key)) {
+    return { ok: false, reason: 'already_held_by_this_process', pid: process.pid, lockToken: null, release: () => ({ released: true, reason: 'already_released' }) };
+  }
+  for (const [, held] of heldLocks) {
+    if (held.rank > rank) {
+      throw new Error('lock_order_violation');
+    }
+  }
+
+  assertLockDirectorySafe(resolved);
+
+  const lockToken = crypto.randomBytes(16).toString('hex');
+  const payload = {
+    ...(payloadExtra && typeof payloadExtra === 'object' ? payloadExtra : {}),
+    lockToken,
+    pid: process.pid,
+    createdAt: Date.now()
+  };
+  const create = () => tryCreateLockFile(resolved, payload);
+
+  if (!create()) {
+    const existing = readLockInfo(resolved);
+    if (existing.reason === 'symlink') {
+      throw new Error('symlink_lock_path_rejected');
+    }
+    if (!existing.ok) {
+      // Ambiguous metadata is never reclaimed: a human must inspect the lock file.
+      return { ok: false, reason: `existing_lock_${existing.reason || 'unreadable'}`, pid: null, lockToken: null, release: () => ({ released: true, reason: 'already_released' }) };
+    }
+    if (!isPidDeadFn(existing.info.pid)) {
+      return { ok: false, reason: 'already_running', pid: existing.info.pid, lockToken: null, release: () => ({ released: true, reason: 'already_released' }) };
+    }
+    const recovered = withFileLock({
+      lockPath: `${resolved}.recover`,
+      rank,
+      lockTimeoutMs: 2000
+    }, () => {
+      const again = readLockInfo(resolved);
+      if (again.reason === 'missing') return create();
+      if (!again.ok) return false;
+      if (!isPidDeadFn(again.info.pid)) return false;
+      try { fs.unlinkSync(resolved); } catch { return false; }
+      return create();
+    });
+    if (recovered !== true) {
+      const after = readLockInfo(resolved);
+      return {
+        ok: false,
+        reason: after.ok ? 'already_running' : `lock_recovery_failed_${after.reason || 'unknown'}`,
+        pid: after.ok ? after.info.pid : null,
+        lockToken: null,
+        release: () => ({ released: true, reason: 'already_released' })
+      };
+    }
+  }
+
+  heldLocks.set(key, { rank, depth: 1, lockToken, releaseFailed: false });
+  let released = false;
+  const release = () => {
+    if (released) return { released: true, reason: 'already_released' };
+    const rel = releaseLockIfOwned(resolved, lockToken);
+    if (rel.released) {
+      released = true;
+      heldLocks.delete(key);
+    }
+    return rel;
+  };
+  return { ok: true, reason: null, pid: process.pid, lockToken, release };
+}
+
 module.exports = {
   LOCK_RANK,
   isPidDead,
   defaultCoordinationDir,
   admissionLockPathForDir,
+  supervisorLockPathForDir,
   readLockInfo,
   releaseLockIfOwned,
   getHeldLockState,
+  acquireLifetimeLock,
   withFileLock,
   getHeldLockRanks
 };

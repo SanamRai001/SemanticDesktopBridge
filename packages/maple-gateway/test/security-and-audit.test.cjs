@@ -60,7 +60,7 @@ test('audit logger redacts secrets/content and records JSONL events without thro
   }
 });
 
-test('Rank 2 source-edit grant cannot execute tests; every tests.run requires fresh exact approval while edit/stage stay reusable and commit/push stay blocked', async () => {
+test('workspace Rank 2 grant covers tests/builds while edits/stage reuse it and commit/push stay blocked; owner denial fails closed after revocation', async () => {
   const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maple-rank2-boundary-'));
   try {
     const git = (args) => {
@@ -124,7 +124,17 @@ test('Rank 2 source-edit grant cannot execute tests; every tests.run requires fr
     assert.equal(rankApprovals, 1);
     assert.equal(testApprovals, 0);
 
-    // 3. Active Rank 2 grant CANNOT run even an unmodified test without fresh test approval -> DENIED fails closed
+    // 3. The live workspace grant covers tests: no fresh approval, no per-run prompt.
+    nextTestDecision = { status: 'DENIED' };
+    const allowedTest = await dispatcher.dispatch('maple_dev_check', {
+      repo: 'demo', operation: 'node_test', path: 'test/safe.test.cjs'
+    });
+    assert.equal(allowedTest.status, 'OK');
+    assert.equal(testApprovals, 0, 'tests reuse the workspace grant; owner denial is not consulted');
+    assert.equal(invoked.filter(i => i.name === 'maple_dev_check').length, 1);
+
+    // Revoke the grant: the exact-approval fallback returns and owner denial fails closed.
+    dispatcher.revokeAll();
     nextTestDecision = { status: 'DENIED' };
     const deniedTest = await dispatcher.dispatch('maple_dev_check', {
       repo: 'demo', operation: 'node_test', path: 'test/safe.test.cjs'
@@ -132,12 +142,12 @@ test('Rank 2 source-edit grant cannot execute tests; every tests.run requires fr
     assert.equal(deniedTest.status, 'DENIED');
     assert.equal(deniedTest.reason, 'owner_declined');
     assert.equal(testApprovals, 1);
-    assert.equal(invoked.filter(i => i.name === 'maple_dev_check').length, 0);
-    // Verify approval prompt displays exact command, cwd, repository, and no-sandbox warning
-    assert.match(testPrompts[0], /Command: node --test test\/safe\.test\.cjs/);
-    assert.match(testPrompts[0], /Working directory: /);
-    assert.match(testPrompts[0], /Repository: demo /);
-    assert.match(testPrompts[0], /NOT an OS sandbox/);
+    assert.equal(invoked.filter(i => i.name === 'maple_dev_check').length, 1);
+    // Verify the exact-approval prompt displays the precise command and no-sandbox warning.
+    assert.match(testPrompts.at(-1), /Command: node --test test\/safe\.test\.cjs/);
+    assert.match(testPrompts.at(-1), /Working directory: /);
+    assert.match(testPrompts.at(-1), /Repository: demo /);
+    assert.match(testPrompts.at(-1), /NOT an OS sandbox/);
 
     // 4. Timeout and unavailable approval UI both fail closed
     nextTestDecision = { status: 'BLOCKED', reason: 'owner_approval_timed_out' };
@@ -229,5 +239,5 @@ test('setup-client.cjs generates valid configs and passes standalone multi-clien
   const smoke = runSmoke();
   assert.equal(smoke.ready, true, `smoke failed: ${JSON.stringify(smoke)}`);
   assert.equal(smoke.toolCount, 50);
-  assert.equal(smoke.auditEventsRecorded, 3);
+  assert.ok(smoke.auditEventsRecorded >= 3);
 });

@@ -8,7 +8,57 @@ const test = require('node:test');
 
 const { normalizeRank2Launch } = require('../src/rank2-cli-routing.cjs');
 const { createDevRankDispatcher } = require('../src/dev-rank-dispatcher.cjs');
+const { createRankWideBroker } = require('../src/rank-wide-broker.cjs');
+const { createRankPolicy, RANK } = require('../src/permission-ranks.cjs');
 const { stagePin } = require('../src/git-stage-scope.cjs');
+
+test('permission tiers keep Git publication exact-only and rank brokers require explicit action sets', async () => {
+  const policy = createRankPolicy();
+  for (const action of ['git.commit', 'git.push_review']) {
+    const decision = policy.evaluate({
+      action,
+      resource: { kind: 'repository', id: 'demo', branch: 'feat/demo' },
+      path: null
+    }, null);
+    assert.equal(decision.status, 'ASK_CRITICAL', action);
+    assert.equal(decision.requiredRank, RANK.CRITICAL, action);
+    assert.throws(() => createRankWideBroker({
+      approve: async () => ({ status: 'ALLOW_RANK' }),
+      authorizeTarget: () => true,
+      eligibleActions: [action]
+    }), /trusted_host_callbacks_required/, action);
+  }
+});
+
+test('rank-wide brokers require an explicit action set and do not inherit publication or host actions', async () => {
+  const dependencies = {
+    approve: async () => ({ status: 'ALLOW_RANK' }),
+    authorizeTarget: () => true
+  };
+  assert.throws(() => createRankWideBroker(dependencies), /trusted_host_callbacks_required/);
+
+  const broker = createRankWideBroker({ ...dependencies, eligibleActions: ['source.edit'] });
+  try {
+    const requests = [
+      { action: 'git.commit', resource: { kind: 'repository', id: 'demo', branch: 'feat/demo' } },
+      { action: 'git.push_review', resource: { kind: 'repository', id: 'demo', branch: 'feat/demo' } },
+      { action: 'process.start_owned', resource: { kind: 'owned_process', id: 'proc1' } },
+      { action: 'desktop.toggle_checkbox', resource: { kind: 'desktop_window', id: 'window1' } }
+    ];
+    for (const request of requests) {
+      const result = await broker.check({ ...request, path: null });
+      if (['git.commit', 'git.push_review'].includes(request.action)) {
+        assert.equal(result.status, 'ASK_CRITICAL', request.action);
+        assert.equal(result.reason, 'exact_action_approval_required', request.action);
+      } else {
+        assert.equal(result.status, 'DENY', request.action);
+        assert.equal(result.reason, 'feature_not_integrated', request.action);
+      }
+    }
+  } finally {
+    broker.shutdown();
+  }
+});
 
 test('Rank 2 CLI routing normalizes canonical node --test and rejects arbitrary node -e', () => {
   const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maple-r2-cli-'));

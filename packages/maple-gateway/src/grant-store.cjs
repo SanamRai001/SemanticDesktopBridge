@@ -31,7 +31,7 @@ const {
   withFileLock
 } = require('./file-lock.cjs');
 const volumePolicy = require('./volume-policy.cjs');
-const { computeTestRecipeHash, RISK_RANK } = require('./authz-catalog.cjs');
+const { computeTestRecipeHash, RISK_RANK, ALLOWED_BOUNDED_NPM_SCRIPTS } = require('./authz-catalog.cjs');
 
 const SCHEMA = 'maple.grants/1';
 const MAX_STORE_BYTES = 512 * 1024;
@@ -170,12 +170,63 @@ function validateGrantRecord(g) {
   if (typeof g.capability !== 'string' || !g.capability.trim() || g.capability.length > 80) return false;
   if (!validateTarget(g.target)) return false;
   if (g.constraints !== null && !isPlainObject(g.constraints)) return false;
+  if (g.constraints?.recipeManifestHash !== undefined && !Array.isArray(g.constraints.recipeHashes)) return false;
+  if (Array.isArray(g.constraints?.recipeHashes)) {
+    const hashes = g.constraints.recipeHashes;
+    const sortedHashes = [...hashes].sort();
+    if (g.capability !== 'tests.run' || g.constraints.recipeManifestVersion !== 1 ||
+        g.constraints.recipeHash !== undefined || hashes.length < 1 || hashes.length > 256 ||
+        !hashes.every(hash => typeof hash === 'string' && /^[a-f0-9]{64}$/i.test(hash)) ||
+        new Set(hashes).size !== hashes.length ||
+        hashes.some((hash, index) => hash !== sortedHashes[index]) ||
+        typeof g.constraints.recipeManifestHash !== 'string' ||
+        !/^[a-f0-9]{64}$/i.test(g.constraints.recipeManifestHash) ||
+        crypto.createHash('sha256').update(hashes.join('|'), 'utf8').digest('hex') !== g.constraints.recipeManifestHash ||
+        g.constraints.recipeCount !== hashes.length ||
+        !Array.isArray(g.constraints.allowedTestOps) || g.constraints.allowedTestOps.length < 1 ||
+        !g.constraints.allowedTestOps.every(op => ['node_test', 'npm_script'].includes(op)) ||
+        new Set(g.constraints.allowedTestOps).size !== g.constraints.allowedTestOps.length ||
+        !Array.isArray(g.constraints.allowedNpmScripts) ||
+        !g.constraints.allowedNpmScripts.every(script => ALLOWED_BOUNDED_NPM_SCRIPTS.includes(script)) ||
+        new Set(g.constraints.allowedNpmScripts).size !== g.constraints.allowedNpmScripts.length ||
+        g.constraints.allowedTestOps.includes('npm_script') !== (g.constraints.allowedNpmScripts.length > 0)) return false;
+  }
   if (!VALID_LIFETIMES.has(g.lifetime)) return false;
   if (typeof g.createdAt !== 'string') return false;
   if (g.expiresAt !== null && typeof g.expiresAt !== 'string') return false;
   if (g.maxUses !== null && (!Number.isInteger(g.maxUses) || g.maxUses < 1)) return false;
   if (g.usesRemaining !== null && (!Number.isInteger(g.usesRemaining) || g.usesRemaining < 0)) return false;
   if (g.revokedAt !== null && typeof g.revokedAt !== 'string') return false;
+  return true;
+}
+
+function sameGrantTargetIdentity(a, b) {
+  if (!isPlainObject(a) || !isPlainObject(b) || a.kind !== b.kind) return false;
+  if (a.kind === 'repository') {
+    return sameCanonicalPath(a.canonicalPath, b.canonicalPath) && a.branch === b.branch;
+  }
+  if (a.kind === 'directory' || a.kind === 'file') {
+    return sameCanonicalPath(a.canonicalPath, b.canonicalPath);
+  }
+  return a.id === b.id;
+}
+
+function sameGrantConstraintsIdentity(a, b) {
+  const na = a ? { ...a } : null;
+  const nb = b ? { ...b } : null;
+  if (na === nb) return true;
+  if (!na || !nb) return false;
+  // For tests.run, the exact recipe or bounded repository recipe manifest is the definitive identity.
+  if (na.recipeManifestHash !== undefined || nb.recipeManifestHash !== undefined) {
+    return na.recipeManifestHash === nb.recipeManifestHash;
+  }
+  if (na.recipeHash !== undefined || nb.recipeHash !== undefined) {
+    return na.recipeHash === nb.recipeHash;
+  }
+  const keys = new Set([...Object.keys(na), ...Object.keys(nb)]);
+  for (const k of keys) {
+    if (JSON.stringify(na[k]) !== JSON.stringify(nb[k])) return false;
+  }
   return true;
 }
 
@@ -294,112 +345,130 @@ function createGrantStore({
     });
   }
 
-  function addGrant({
-    clientId,
-    clientGeneration,
-    rank,
-    capability,
-    target,
-    constraints = null,
-    lifetime = 'temporary',
-    ttlMs = 2 * 60 * 60 * 1000,
-    maxUses = null,
-    createdBy = 'owner_dialog',
-    approvalDigest = null,
-    expectedGlobalEpoch = null,
-    expectedClientGeneration = null,
-    tokenStore = null
-  } = {}) {
-    if (!Number.isInteger(rank) || rank < RISK_RANK.LOW || rank >= RISK_RANK.CRITICAL) {
-      throw new Error('rank3_never_reusable');
-    }
-    if (typeof clientId !== 'string' || !CLIENT_ID_RE.test(clientId)) {
-      throw new Error('invalid_client_id');
-    }
-    if (!Number.isInteger(clientGeneration) || clientGeneration < 1) {
-      throw new Error('invalid_client_generation');
-    }
-    if (typeof capability !== 'string' || !capability.trim()) {
-      throw new Error('invalid_capability');
-    }
-    if (!validateTarget(target)) {
-      throw new Error('invalid_grant_target');
-    }
-    if (!VALID_LIFETIMES.has(lifetime)) {
-      throw new Error('invalid_grant_lifetime');
-    }
-    if (lifetime === 'temporary' && (!Number.isInteger(ttlMs) || ttlMs < 1000)) {
-      throw new Error('invalid_grant_ttl');
-    }
-    if (maxUses !== null && (!Number.isInteger(maxUses) || maxUses < 1)) {
-      throw new Error('invalid_grant_max_uses');
-    }
-    if (expectedGlobalEpoch !== null && (!Number.isInteger(expectedGlobalEpoch) || expectedGlobalEpoch < 1)) {
-      throw new Error('invalid_expected_global_epoch');
-    }
-    if (expectedClientGeneration !== null && (!Number.isInteger(expectedClientGeneration) || expectedClientGeneration < 1)) {
-      throw new Error('invalid_expected_client_generation');
-    }
-
+  function normalizeGrantInput(input = {}) {
+    if (!isPlainObject(input)) throw new Error('invalid_grant_input');
+    const {
+      clientId, clientGeneration, rank, capability, target, constraints = null,
+      lifetime = 'temporary', ttlMs = 2 * 60 * 60 * 1000, maxUses = null,
+      createdBy = 'owner_dialog', approvalDigest = null,
+      expectedGlobalEpoch = null, expectedClientGeneration = null,
+      tokenStore = null, dedupe = false
+    } = input;
+    if (!Number.isInteger(rank) || rank < RISK_RANK.LOW || rank >= RISK_RANK.CRITICAL) throw new Error('rank3_never_reusable');
+    if (typeof clientId !== 'string' || !CLIENT_ID_RE.test(clientId)) throw new Error('invalid_client_id');
+    if (!Number.isInteger(clientGeneration) || clientGeneration < 1) throw new Error('invalid_client_generation');
+    if (typeof capability !== 'string' || !capability.trim()) throw new Error('invalid_capability');
+    if (!validateTarget(target)) throw new Error('invalid_grant_target');
+    if (!VALID_LIFETIMES.has(lifetime)) throw new Error('invalid_grant_lifetime');
+    if (lifetime === 'temporary' && (!Number.isInteger(ttlMs) || ttlMs < 1000)) throw new Error('invalid_grant_ttl');
+    if (maxUses !== null && (!Number.isInteger(maxUses) || maxUses < 1)) throw new Error('invalid_grant_max_uses');
+    if (expectedGlobalEpoch !== null && (!Number.isInteger(expectedGlobalEpoch) || expectedGlobalEpoch < 1)) throw new Error('invalid_expected_global_epoch');
+    if (expectedClientGeneration !== null && (!Number.isInteger(expectedClientGeneration) || expectedClientGeneration < 1)) throw new Error('invalid_expected_client_generation');
     const normalizedTarget = target.canonicalPath
       ? { ...target, canonicalPath: normalizeNativePath(target.canonicalPath) }
       : { ...target };
+    return {
+      clientId, clientGeneration, rank, capability, target: normalizedTarget,
+      constraints, lifetime, ttlMs, maxUses, createdBy, approvalDigest,
+      expectedGlobalEpoch, expectedClientGeneration, tokenStore, dedupe: dedupe === true
+    };
+  }
 
-    // HIGH-1: Serialize grant persistence under ADMISSION -> GRANT_STORE lock hierarchy
-    // and validate expectedGlobalEpoch / active client generation atomically.
+  // Persist a group of related grants in one atomic store replacement. This is used
+  // by owner profiles so a failed second capability can never leave a partial grant.
+  function addGrants(inputs = []) {
+    if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > 16) {
+      throw new Error('invalid_grant_batch_size');
+    }
+    const normalizedInputs = inputs.map(normalizeGrantInput);
     return withAdmissionLock(() => withStoreLock(() => {
       const current = readStoreAuthoritative();
-      if (!current.ok) {
-        throw new Error(current.reason);
-      }
-      if (expectedGlobalEpoch !== null && current.store.globalEpoch !== expectedGlobalEpoch) {
-        throw new Error('global_epoch_changed_during_approval');
-      }
-      if (expectedClientGeneration !== null && clientGeneration !== expectedClientGeneration) {
-        throw new Error('revoked_during_approval');
-      }
-      if (tokenStore && typeof tokenStore.getActiveClient === 'function') {
-        const active = tokenStore.getActiveClient(clientId);
-        if (!active.ok || active.generation !== clientGeneration) {
+      if (!current.ok) throw new Error(current.reason);
+      let grants = [...current.store.grants];
+      const results = [];
+
+      for (const item of normalizedInputs) {
+        const {
+          clientId, clientGeneration, rank, capability, target, constraints,
+          lifetime, ttlMs, maxUses, createdBy, approvalDigest,
+          expectedGlobalEpoch, expectedClientGeneration, tokenStore, dedupe
+        } = item;
+        if (expectedGlobalEpoch !== null && current.store.globalEpoch !== expectedGlobalEpoch) {
+          throw new Error('global_epoch_changed_during_approval');
+        }
+        if (expectedClientGeneration !== null && clientGeneration !== expectedClientGeneration) {
           throw new Error('revoked_during_approval');
         }
+        if (tokenStore && typeof tokenStore.getActiveClient === 'function') {
+          const active = tokenStore.getActiveClient(clientId);
+          if (!active.ok || active.generation !== clientGeneration) throw new Error('revoked_during_approval');
+        }
+
+        const nowMs = Date.now();
+        let result = null;
+        if (dedupe) {
+          const index = grants.findIndex(g => g && g.revokedAt === null &&
+            g.clientId === clientId && g.clientGeneration === clientGeneration &&
+            g.globalEpoch === current.store.globalEpoch && g.capability === capability &&
+            sameGrantTargetIdentity(g.target, target) && sameGrantConstraintsIdentity(g.constraints, constraints));
+          if (index >= 0) {
+            const existing = grants[index];
+            const updated = {
+              ...existing,
+              lifetime,
+              expiresAt: lifetime === 'temporary' ? new Date(nowMs + ttlMs).toISOString() : null,
+              maxUses,
+              usesRemaining: maxUses !== null ? maxUses : existing.usesRemaining,
+              constraints: constraints ? { ...constraints } : existing.constraints,
+              createdBy: typeof createdBy === 'string' ? createdBy : existing.createdBy,
+              approvalDigest: typeof approvalDigest === 'string' ? approvalDigest : existing.approvalDigest
+            };
+            if (!validateGrantRecord(updated)) throw new Error('invalid_grant_record');
+            grants[index] = updated;
+            result = { refreshed: true, grant: updated };
+          }
+        }
+
+        if (!result) {
+          const record = {
+            grantId: `grt_${crypto.randomBytes(16).toString('hex')}`,
+            clientId,
+            clientGeneration,
+            globalEpoch: current.store.globalEpoch,
+            rank,
+            capability,
+            target,
+            constraints: constraints ? { ...constraints } : null,
+            lifetime,
+            createdAt: new Date(nowMs).toISOString(),
+            expiresAt: lifetime === 'temporary' ? new Date(nowMs + ttlMs).toISOString() : null,
+            maxUses,
+            usesRemaining: maxUses,
+            revokedAt: null,
+            revokedReason: null,
+            createdBy: typeof createdBy === 'string' ? createdBy : 'owner_dialog',
+            approvalDigest: typeof approvalDigest === 'string' ? approvalDigest : null
+          };
+          if (!validateGrantRecord(record)) throw new Error('invalid_grant_record');
+          grants.push(record);
+          result = { refreshed: false, grant: record };
+        }
+        results.push(result);
       }
-      const nowMs = Date.now();
-      const record = {
-        grantId: `grt_${crypto.randomBytes(16).toString('hex')}`,
-        clientId,
-        clientGeneration,
-        // Global epoch originates exclusively from validated grant-store state.
-        globalEpoch: current.store.globalEpoch,
-        rank,
-        capability,
-        target: normalizedTarget,
-        constraints: constraints ? { ...constraints } : null,
-        lifetime,
-        createdAt: new Date(nowMs).toISOString(),
-        expiresAt: lifetime === 'temporary' ? new Date(nowMs + ttlMs).toISOString() : null,
-        maxUses,
-        usesRemaining: maxUses,
-        revokedAt: null,
-        revokedReason: null,
-        createdBy: typeof createdBy === 'string' ? createdBy : 'owner_dialog',
-        approvalDigest: typeof approvalDigest === 'string' ? approvalDigest : null
-      };
-      if (!validateGrantRecord(record)) {
-        throw new Error('invalid_grant_record');
-      }
-      const nextStore = writeStoreLocked({
-        ...current.store,
-        grants: [...current.store.grants, record]
-      });
-      return Object.freeze({
-        grant: Object.freeze(record),
+
+      const nextStore = writeStoreLocked({ ...current.store, grants });
+      return results.map(result => Object.freeze({
+        refreshed: result.refreshed,
+        grant: Object.freeze(result.grant),
         storeVersion: nextStore.storeVersion,
         globalEpoch: nextStore.globalEpoch
-      });
+      }));
     }));
   }
 
+  function addGrant(input = {}) {
+    return addGrants([input])[0];
+  }
   function grantMatchesRequest(g, storeEpoch, { clientId, clientGeneration, capability, target, constraints = null, now = Date.now() }) {
     if (!validateGrantRecord(g)) return false;
     if (g.rank >= RISK_RANK.CRITICAL) return false;
@@ -428,7 +497,10 @@ function createGrantStore({
       const gc = g.constraints;
       const rc = constraints;
       if (!isPlainObject(gc) || !isPlainObject(rc)) return false;
-      if (typeof gc.recipeHash !== 'string' || !gc.recipeHash || gc.recipeHash !== rc.recipeHash) return false;
+      const recipeAllowed = Array.isArray(gc.recipeHashes)
+        ? gc.recipeHashes.includes(rc.recipeHash)
+        : (typeof gc.recipeHash === 'string' && gc.recipeHash === rc.recipeHash);
+      if (!recipeAllowed) return false;
       if (Array.isArray(gc.allowedTestOps) && gc.allowedTestOps.length > 0 && !gc.allowedTestOps.includes(rc.testOp)) return false;
       if (rc.testOp === 'npm_script' && Array.isArray(gc.allowedNpmScripts) && !gc.allowedNpmScripts.includes(rc.script)) return false;
     } else if (isPlainObject(g.constraints) && Array.isArray(g.constraints.pathPrefixes) && g.constraints.pathPrefixes.length > 0) {
@@ -646,7 +718,11 @@ function createGrantStore({
       } catch (err) {
         return Object.freeze({ allowed: false, reason: err?.message || 'recipe_hash_failed' });
       }
-      if (!grant.constraints?.recipeHash || liveRecipe.recipeHash !== grant.constraints.recipeHash) {
+      if (Array.isArray(grant.constraints?.recipeHashes)) {
+        if (!grant.constraints.recipeHashes.includes(liveRecipe.recipeHash) || constraints?.recipeHash !== liveRecipe.recipeHash) {
+          return Object.freeze({ allowed: false, reason: 'recipe_changed_or_not_in_approved_manifest' });
+        }
+      } else if (!grant.constraints?.recipeHash || liveRecipe.recipeHash !== grant.constraints.recipeHash) {
         return Object.freeze({ allowed: false, reason: 'recipe_changed' });
       }
     }
@@ -679,6 +755,7 @@ function createGrantStore({
     withStoreLock,
     getStoreHealth,
     addGrant,
+    addGrants,
     findMatchingGrant,
     revokeGrant,
     revokeClientGrants,

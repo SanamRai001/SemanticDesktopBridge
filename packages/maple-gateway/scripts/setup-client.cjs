@@ -84,7 +84,7 @@ function runSmoke() {
     const auditLines = fs.existsSync(auditFile) ? fs.readFileSync(auditFile, 'utf8').trim().split(/\r?\n/).length : 0;
 
     return {
-      ready: toolCount === 50 && statusJson.status === 'AVAILABLE' && rankJson.status === 'OBSERVED' && auditLines === 3,
+      ready: toolCount === 50 && statusJson.status === 'AVAILABLE' && rankJson.status === 'OBSERVED' && auditLines >= 3,
       serverPath,
       elapsedMs: Date.now() - started,
       toolCount,

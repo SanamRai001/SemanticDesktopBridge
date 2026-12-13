@@ -130,7 +130,7 @@ test('authz-catalog: aliases, mixed actions, malformed args, unknown ops, and Ra
   assert.equal(aliasEdit.riskRank, catalog.RISK_RANK.CONTROLLED);
   assert.equal(aliasEdit.reusableGrantAllowed, true);
 
-  // Rank 3 boundaries: arbitrary host commands, custom scripts, git commit/push, desktop invoke, external browser, terminal
+  // Critical boundaries: arbitrary host commands, custom scripts, git commit/push, desktop invoke, terminal
   const rank3Cases = [
     ['maple_host_command', { action: 'run', program: 'cmd.exe' }],
     ['maple_host_job', { action: 'start', program: 'node.exe' }],
@@ -141,10 +141,7 @@ test('authz-catalog: aliases, mixed actions, malformed args, unknown ops, and Ra
     ['maple_dev_git_commit', { paths: ['a.js'], message: 'msg' }],
     ['maple_project_git_push_review', { reviewBranch: 'review/x' }],
     ['maple_desktop', { action: 'invoke', elementRef: 'a'.repeat(32) }],
-    ['maple_browser', { action: 'existing_begin', existingOrigins: ['https://example.com'] }],
-    ['maple_browser', { action: 'existing_step', existingStep: { op: 'tab_open', url: 'https://example.com' } }],
     ['maple_demo_workflow', { workflow: 'preview_health', after: 'shutdown_pc' }],
-    ['maple_dc_submit', { task: 'x' }],
     ['maple_terminal', { action: 'open' }]
   ];
   for (const [tool, args] of rank3Cases) {
@@ -153,6 +150,35 @@ test('authz-catalog: aliases, mixed actions, malformed args, unknown ops, and Ra
     assert.equal(r.riskRank, catalog.RISK_RANK.CRITICAL, `${tool} ${JSON.stringify(args)} must be Rank 3`);
     assert.equal(r.reusableGrantAllowed, false, `Rank 3 ${tool} must NEVER be reusable`);
     assert.equal(r.sensitiveAuditRequired, true);
+  }
+
+  // Desktop Commander submit is a bounded read-only sidecar operation, not shell execution.
+  const dcRead = catalog.normalizeToolCall('maple_dc_submit', {
+    operation: 'read', path: 'C:\\Maple\\third-party\\local-desktop-commander\\local-dc-home\\README.md'
+  });
+  assert.equal(dcRead.ok, true);
+  assert.equal(dcRead.capability, 'dc.read_submit');
+  assert.equal(dcRead.riskRank, catalog.RISK_RANK.CONTROLLED);
+  assert.equal(dcRead.reusableGrantAllowed, false);
+  assert.equal(dcRead.consentPolicy.owner, 'central');
+  assert.equal(catalog.normalizeToolCall('maple_dc_submit', { operation: 'shell' }).ok, false);
+
+  // Existing-browser operations are controlled because the paired resource
+  // broker is restricted to one approved origin list and Maple-created tabs.
+  const pairedBrowserCases = [
+    ['maple_browser', { action: 'existing_begin', existingOrigins: ['https://example.com'] }],
+    ['maple_browser', { action: 'existing_step', existingStep: { op: 'tabs' } }],
+    ['maple_browser', { action: 'existing_step', existingStep: { op: 'tab_select', tabRef: 'a'.repeat(32) } }],
+    ['maple_browser', { action: 'existing_step', existingStep: { op: 'tab_open', url: 'https://example.com' } }],
+    ['maple_browser', { action: 'existing_step', existingStep: { op: 'tab_close', tabRef: 'a'.repeat(32) } }]
+  ];
+  for (const [tool, args] of pairedBrowserCases) {
+    const r = catalog.normalizeToolCall(tool, args);
+    assert.equal(r.ok, true, `expected valid paired-browser classification for ${JSON.stringify(args)}`);
+    assert.equal(r.riskRank, catalog.RISK_RANK.CONTROLLED);
+    assert.equal(r.reusableGrantAllowed, true);
+    assert.equal(r.consentPolicy.owner, 'resource');
+    assert.equal(r.consentPolicy.mode, 'resource_approval');
   }
 
   // Bounded Rank 2 test recipes vs Rank 1 checks
@@ -616,6 +642,104 @@ test('grant-store: verifyGrantForExecution revalidates generation, epoch, branch
     assert.equal(afterReact.reason, 'client_generation_mismatch');
   } finally {
     try { fs.rmdirSync(junctionDir); } catch {}
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('grant-store: one repository test manifest reuses approval across exact discovered recipes and rejects additions', () => {
+  const dir = makeSafeDir('test-repository-recipe-manifest');
+  const repoDir = path.join(dir, 'RepoManifest');
+  fs.mkdirSync(repoDir, { recursive: true });
+  const driveRoot = process.platform === 'win32' ? path.win32.parse(path.resolve(dir)).root : '/';
+  const mockDrives = () => [{ root: driveRoot, driveType: volumePolicy.DRIVE_TYPE.FIXED, isReady: true }];
+
+  try {
+    initGitRepo(repoDir, 'feat/manifest');
+    const tokenStore = createHubTokenStore({ storePath: path.join(dir, 'hub-clients.json') });
+    const grantStore = createGrantStore({ storePath: path.join(dir, 'grants.json') });
+    const client = tokenStore.provisionClient({ clientId: 'manifest-client', name: 'Manifest Client' });
+    const secondPath = path.join(repoDir, 'test', 'second.test.cjs');
+    const addedPath = path.join(repoDir, 'test', 'added-later.test.cjs');
+    fs.writeFileSync(secondPath, 'module.exports = 2;\n');
+
+    const makeRecipeInput = relPath => ({
+      executable: process.execPath,
+      args: ['--test', relPath],
+      cwd: repoDir,
+      repoPath: repoDir,
+      branch: 'feat/manifest',
+      packageJsonPath: null,
+      testFilePath: path.join(repoDir, ...relPath.split('/'))
+    });
+    const recipeA = catalog.computeTestRecipeHash(makeRecipeInput('test/sample.test.cjs'));
+    const recipeB = catalog.computeTestRecipeHash(makeRecipeInput('test/second.test.cjs'));
+    const recipeHashes = [recipeA.recipeHash, recipeB.recipeHash].sort();
+    const manifestHash = require('node:crypto').createHash('sha256').update(recipeHashes.join('|'), 'utf8').digest('hex');
+    const added = grantStore.addGrant({
+      clientId: 'manifest-client',
+      clientGeneration: client.generation,
+      rank: 2,
+      capability: 'tests.run',
+      target: { kind: 'repository', canonicalPath: repoDir, branch: 'feat/manifest' },
+      constraints: {
+        recipeManifestVersion: 1,
+        recipeHashes,
+        recipeManifestHash: manifestHash,
+        allowedTestOps: ['node_test'],
+        allowedNpmScripts: [],
+        recipeCount: recipeHashes.length
+      },
+      lifetime: 'temporary',
+      ttlMs: 120000
+    });
+
+    // A newly added test file is not covered by the already-approved manifest.
+    fs.writeFileSync(addedPath, 'module.exports = 3;\n');
+    const recipeNotGranted = catalog.computeTestRecipeHash(makeRecipeInput('test/added-later.test.cjs'));
+
+    for (const recipe of [recipeA, recipeB]) {
+      const constraints = { recipeHash: recipe.recipeHash, testOp: 'node_test', script: null };
+      assert.ok(grantStore.findMatchingGrant({
+        clientId: 'manifest-client',
+        clientGeneration: client.generation,
+        capability: 'tests.run',
+        target: { kind: 'repository', canonicalPath: repoDir, branch: 'feat/manifest' },
+        constraints
+      }));
+      const verified = grantStore.verifyGrantForExecution({
+        grantId: added.grant.grantId,
+        clientId: 'manifest-client',
+        capability: 'tests.run',
+        target: { kind: 'repository', canonicalPath: repoDir, branch: 'feat/manifest' },
+        constraints,
+        tokenStore,
+        driveProbe: mockDrives,
+        recipeInput: makeRecipeInput(recipe === recipeA ? 'test/sample.test.cjs' : 'test/second.test.cjs')
+      });
+      assert.equal(verified.allowed, true, JSON.stringify(verified));
+    }
+
+    const unapprovedConstraints = { recipeHash: recipeNotGranted.recipeHash, testOp: 'node_test', script: null };
+    assert.equal(grantStore.findMatchingGrant({
+      clientId: 'manifest-client',
+      clientGeneration: client.generation,
+      capability: 'tests.run',
+      target: { kind: 'repository', canonicalPath: repoDir, branch: 'feat/manifest' },
+      constraints: unapprovedConstraints
+    }), null);
+    const rejected = grantStore.verifyGrantForExecution({
+      grantId: added.grant.grantId,
+      clientId: 'manifest-client',
+      capability: 'tests.run',
+      target: { kind: 'repository', canonicalPath: repoDir, branch: 'feat/manifest' },
+      constraints: unapprovedConstraints,
+      tokenStore,
+      driveProbe: mockDrives,
+      recipeInput: makeRecipeInput('test/added-later.test.cjs')
+    });
+    assert.equal(rejected.allowed, false);
+    assert.equal(rejected.reason, 'recipe_changed_or_not_in_approved_manifest');
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
@@ -1627,15 +1751,18 @@ test('Milestone 2.3 Remediation (HIGH-3, MEDIUM-1, MEDIUM-2, MEDIUM-5, LOW-2): H
       const sidC = (await postBal(cClaude.token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } })).headers['mcp-session-id'];
       const sidG = (await postBal(cGemini.token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } })).headers['mcp-session-id'];
 
-      // LOW-2: maple_status reflects actual Tier B enabled policy & maple_rank_session preflight returns explicit BLOCKED reason
+      // LOW-2: maple_status reflects actual Tier B policy & HTTP Rank 2 preflight is observation-only
       const stBody = JSON.parse(JSON.parse((await postBal(cClaude.token, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'maple_status', arguments: {} } }, sidC)).body).result.content[0].text);
       assert.equal(stBody.authenticatedClient.httpDevWritesEnabled, true);
       assert.equal(stBody.authenticatedClient.httpPolicy, 'PHASE2_TIER_B_DEV_WRITES_ENABLED');
       assert.equal(stBody.authenticatedClient.phase1Policy, undefined);
 
-      const preflightBody = JSON.parse(JSON.parse((await postBal(cClaude.token, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'maple_rank_session', arguments: { action: 'preflight' } } }, sidC)).body).result.content[0].text);
-      assert.equal(preflightBody.status, 'BLOCKED');
-      assert.equal(preflightBody.reason, 'http_rank_preflight_not_supported');
+      const preflightBody = JSON.parse(JSON.parse((await postBal(cClaude.token, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'maple_rank_session', arguments: { action: 'preflight', repo: repoDir } } }, sidC)).body).result.content[0].text);
+      assert.equal(preflightBody.status, 'NEEDS_RENEWAL');
+      assert.equal(preflightBody.workflowReady, false);
+      assert.equal(preflightBody.observationOnly, true);
+      assert.equal(preflightBody.mutationPerformed, false);
+      assert.ok(preflightBody.eligibleOperations.includes('source.edit'));
 
       // Select repo for claude
       const selC = JSON.parse(JSON.parse((await postBal(cClaude.token, { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'maple_dev_repos', arguments: { action: 'select', path: repoDir } } }, sidC)).body).result.content[0].text);

@@ -24,6 +24,11 @@ const ALLOWED_NPM_SCRIPT_SET = new Set(ALLOWED_BOUNDED_NPM_SCRIPTS);
 const ALLOWED_PROJECT_SERVICE_SCRIPTS = Object.freeze(['dev', 'start']);
 const ALLOWED_PROJECT_SERVICE_SCRIPT_SET = new Set(ALLOWED_PROJECT_SERVICE_SCRIPTS);
 
+// Capabilities an owner may grant via the Control API / grant store.
+// Single source of truth for owner grantable capabilities (used by authz-profiles
+// and control-api). Rank 3 capabilities are NEVER grantable.
+const OWNER_GRANTABLE_CAPABILITIES = Object.freeze(['source.edit', 'tests.run', 'git.stage']);
+
 const PROJECT_ALIASES = Object.freeze({
   maple_project_git: 'maple_dev_git',
   maple_project_search: 'maple_dev_search',
@@ -98,7 +103,7 @@ const ALL_CATALOG_TOOL_NAMES = Object.freeze([
   ...OPTIONAL_TOOL_NAMES
 ]);
 
-// Private lookup Set — never exported (Object.freeze(new Set()) does not prevent .add/.delete).
+// Private lookup Set 窶・never exported (Object.freeze(new Set()) does not prevent .add/.delete).
 const PRIVATE_CATALOG_SET = new Set(ALL_CATALOG_TOOL_NAMES);
 
 const MAX_PACKAGE_JSON_BYTES = 256 * 1024;
@@ -117,22 +122,67 @@ function canonicalToolName(rawName) {
   return Object.hasOwn(PROJECT_ALIASES, rawName) ? PROJECT_ALIASES[rawName] : rawName;
 }
 
+function riskName(riskRank) {
+  switch (riskRank) {
+    case RISK_RANK.LOW: return 'low';
+    case RISK_RANK.CONTROLLED: return 'controlled';
+    case RISK_RANK.CRITICAL: return 'critical';
+    default: return 'unknown';
+  }
+}
+
 function ok(canonicalTool, capability, riskRank, {
   targetKind = 'host',
   targetSpec = null,
   constraints = null,
   reusableGrantAllowed = riskRank === RISK_RANK.CONTROLLED,
-  callerOwnershipRequired = false
+  callerOwnershipRequired = false,
+  consentOwner = null,
+  operationKey = null,
+  httpAvailability = 'unavailable',
+  httpUnavailableReason = 'http_privileged_action_requires_phase2_client_scoping'
 } = {}) {
   const effectiveReusable = riskRank >= RISK_RANK.CRITICAL ? false : Boolean(reusableGrantAllowed);
+  const normalizedOperationKey = typeof operationKey === 'string' && /^[a-z0-9_]+$/.test(operationKey)
+    ? operationKey
+    : null;
+  const effectiveHttpAvailability = ['always', 'feature_gated'].includes(httpAvailability)
+    ? httpAvailability
+    : 'unavailable';
+  const effectiveConsentOwner = consentOwner || (
+    capability === 'media.share' || capability === 'media.audio_share' ? 'resource' : 'central'
+  );
+  const consentMode = riskRank >= RISK_RANK.CRITICAL
+    ? 'exact_approval'
+    : effectiveConsentOwner === 'resource'
+      ? 'resource_approval'
+      : riskRank === RISK_RANK.LOW
+        ? 'none'
+        : effectiveReusable ? 'reusable_or_approval' : 'approval';
   return Object.freeze({
     ok: true,
+    actionId: `maple.action.${canonicalTool}.${capability}${normalizedOperationKey ? `.${normalizedOperationKey}` : ''}`,
+    operationKey: normalizedOperationKey,
     canonicalTool,
     capability,
     riskRank,
+    risk: riskName(riskRank),
     targetKind,
+    targetPolicy: Object.freeze({ kind: targetKind, resolution: targetSpec ? 'required' : targetKind === 'host' ? 'not_applicable' : 'handler_resolved' }),
     targetSpec: targetSpec ? Object.freeze({ ...targetSpec }) : null,
     constraints: constraints ? Object.freeze({ ...constraints }) : null,
+    grantPolicy: Object.freeze({ mode: effectiveReusable ? 'reusable' : 'none' }),
+    consentPolicy: Object.freeze({ owner: effectiveConsentOwner, mode: consentMode }),
+    transportPolicy: Object.freeze({
+      stdio: 'available',
+      internalAgent: 'available',
+      http: Object.freeze({
+        availability: effectiveHttpAvailability,
+        featureFlag: effectiveHttpAvailability === 'feature_gated' ? 'httpDevWritesEnabled' : null,
+        unavailableReason: httpUnavailableReason
+      }),
+      ownerApi: 'not_mcp'
+    }),
     reusableGrantAllowed: effectiveReusable,
     sensitiveAuditRequired: riskRank >= RISK_RANK.CONTROLLED,
     callerOwnershipRequired: Boolean(callerOwnershipRequired)
@@ -143,7 +193,7 @@ function fail(reason) {
   return Object.freeze({ ok: false, reason });
 }
 
-function classifyDevCheckOperation(canonical, checkArgs) {
+function classifyDevCheckOperation(canonical, checkArgs, { resourceConsent = false } = {}) {
   if (!isPlainObject(checkArgs) || typeof checkArgs.operation !== 'string') {
     return fail('invalid_arguments');
   }
@@ -154,7 +204,9 @@ function classifyDevCheckOperation(canonical, checkArgs) {
       return ok(canonical, 'repo.check', RISK_RANK.LOW, {
         targetKind: 'repository',
         targetSpec: { repo, path: typeof checkArgs.path === 'string' ? checkArgs.path : null },
-        reusableGrantAllowed: false
+        reusableGrantAllowed: false,
+        operationKey: checkArgs.operation,
+        httpAvailability: 'always'
       });
     case 'node_test':
       if (typeof checkArgs.path !== 'string' || !checkArgs.path.trim()) {
@@ -164,7 +216,10 @@ function classifyDevCheckOperation(canonical, checkArgs) {
         targetKind: 'repository',
         targetSpec: { repo, path: checkArgs.path },
         constraints: { testOp: 'node_test', testPath: checkArgs.path, cwd: '.' },
-        reusableGrantAllowed: true
+        reusableGrantAllowed: true,
+        operationKey: checkArgs.operation,
+        httpAvailability: 'feature_gated',
+        ...(resourceConsent ? { consentOwner: 'resource' } : {})
       });
     case 'npm_script':
       if (typeof checkArgs.script !== 'string' || !checkArgs.script.trim()) {
@@ -175,14 +230,19 @@ function classifyDevCheckOperation(canonical, checkArgs) {
         return ok(canonical, 'command.exec', RISK_RANK.CRITICAL, {
           targetKind: 'repository',
           targetSpec: { repo, script: checkArgs.script, cwd: typeof checkArgs.cwd === 'string' ? checkArgs.cwd : '.' },
-          reusableGrantAllowed: false
+          reusableGrantAllowed: false,
+          operationKey: checkArgs.operation,
+          ...(resourceConsent ? { consentOwner: 'resource' } : {})
         });
       }
       return ok(canonical, 'tests.run', RISK_RANK.CONTROLLED, {
         targetKind: 'repository',
         targetSpec: { repo, script: checkArgs.script, cwd: typeof checkArgs.cwd === 'string' ? checkArgs.cwd : '.' },
         constraints: { testOp: 'npm_script', script: checkArgs.script, cwd: typeof checkArgs.cwd === 'string' ? checkArgs.cwd : '.' },
-        reusableGrantAllowed: true
+        reusableGrantAllowed: true,
+        operationKey: checkArgs.operation,
+        httpAvailability: 'feature_gated',
+        ...(resourceConsent ? { consentOwner: 'resource' } : {})
       });
     default:
       return fail('unclassified_operation');
@@ -204,16 +264,16 @@ function normalizeToolCall(rawToolName, rawArgs = {}) {
   switch (canonical) {
     // --- Child Read-Only Diagnostics & Fixtures ---
     case 'maple_status':
-      return ok(canonical, 'host.status', RISK_RANK.LOW, { targetKind: 'host', reusableGrantAllowed: false });
+      return ok(canonical, 'host.status', RISK_RANK.LOW, { targetKind: 'host', reusableGrantAllowed: false, httpAvailability: 'always' });
     case 'maple_repo_status':
-      return ok(canonical, 'repo.status', RISK_RANK.LOW, { targetKind: 'repository', reusableGrantAllowed: false });
+      return ok(canonical, 'repo.status', RISK_RANK.LOW, { targetKind: 'repository', reusableGrantAllowed: false, httpAvailability: 'always' });
     case 'maple_windows_diagnostic':
       if (typeof args.check !== 'string' || !args.check) return fail('invalid_arguments');
-      return ok(canonical, 'host.diagnostic', RISK_RANK.LOW, { targetKind: 'host', targetSpec: { check: args.check }, reusableGrantAllowed: false });
+      return ok(canonical, 'host.diagnostic', RISK_RANK.LOW, { targetKind: 'host', targetSpec: { check: args.check }, reusableGrantAllowed: false, httpAvailability: 'always' });
     case 'maple_media_status':
-      return ok(canonical, 'media.status', RISK_RANK.LOW, { targetKind: 'host', reusableGrantAllowed: false });
+      return ok(canonical, 'media.status', RISK_RANK.LOW, { targetKind: 'host', reusableGrantAllowed: false, httpAvailability: 'always' });
     case 'maple_playwright_preflight':
-      return ok(canonical, 'repo.preflight', RISK_RANK.LOW, { targetKind: 'repository', reusableGrantAllowed: false });
+      return ok(canonical, 'repo.preflight', RISK_RANK.LOW, { targetKind: 'repository', reusableGrantAllowed: false, httpAvailability: 'always' });
     case 'maple_foreground_app_status':
     case 'maple_window_inspect':
       return ok(canonical, 'desktop.observe', RISK_RANK.LOW, { targetKind: 'desktop_window', reusableGrantAllowed: false });
@@ -254,10 +314,10 @@ function normalizeToolCall(rawToolName, rawArgs = {}) {
     // --- Child Permissions & External File/Dir Reads ---
     case 'maple_command_permissions':
       if (action === 'status') {
-        return ok(canonical, 'authz.status', RISK_RANK.LOW, { targetKind: 'authz', callerOwnershipRequired: true, reusableGrantAllowed: false });
+        return ok(canonical, 'authz.status', RISK_RANK.LOW, { targetKind: 'authz', callerOwnershipRequired: true, reusableGrantAllowed: false, operationKey: action, httpAvailability: 'always' });
       }
       if (action === 'revoke_all') {
-        return ok(canonical, 'authz.revoke_self', RISK_RANK.LOW, { targetKind: 'authz', callerOwnershipRequired: true, reusableGrantAllowed: false });
+        return ok(canonical, 'authz.revoke_self', RISK_RANK.LOW, { targetKind: 'authz', callerOwnershipRequired: true, reusableGrantAllowed: false, operationKey: action, httpAvailability: 'always' });
       }
       return fail('unclassified_operation');
     case 'maple_task_read_grant':
@@ -315,7 +375,9 @@ function normalizeToolCall(rawToolName, rawArgs = {}) {
         return ok(canonical, 'repo.discover', RISK_RANK.LOW, {
           targetKind: 'repository',
           targetSpec: { path: typeof args.path === 'string' ? args.path : null, query: typeof args.query === 'string' ? args.query : null },
-          reusableGrantAllowed: false
+          reusableGrantAllowed: false,
+          operationKey: action || 'list',
+          httpAvailability: 'always'
         });
       }
       if (action === 'select') {
@@ -324,7 +386,9 @@ function normalizeToolCall(rawToolName, rawArgs = {}) {
           targetKind: 'repository',
           targetSpec: { path: args.path },
           callerOwnershipRequired: true,
-          reusableGrantAllowed: false
+          reusableGrantAllowed: false,
+          operationKey: action,
+          httpAvailability: 'always'
         });
       }
       return fail('unclassified_operation');
@@ -335,7 +399,9 @@ function normalizeToolCall(rawToolName, rawArgs = {}) {
       return ok(canonical, 'repo.read', RISK_RANK.LOW, {
         targetKind: 'repository',
         targetSpec: { repo: typeof args.repo === 'string' ? args.repo : null, operation: args.operation },
-        reusableGrantAllowed: false
+        reusableGrantAllowed: false,
+        operationKey: args.operation,
+        httpAvailability: 'always'
       });
     case 'maple_dev_search':
       if (!['files', 'text'].includes(args.operation) || typeof args.query !== 'string') {
@@ -344,14 +410,18 @@ function normalizeToolCall(rawToolName, rawArgs = {}) {
       return ok(canonical, 'repo.search', RISK_RANK.LOW, {
         targetKind: 'repository',
         targetSpec: { repo: typeof args.repo === 'string' ? args.repo : null, operation: args.operation },
-        reusableGrantAllowed: false
+        reusableGrantAllowed: false,
+        operationKey: args.operation,
+        httpAvailability: 'always'
       });
     case 'maple_dev_read_file':
       if (typeof args.path !== 'string' || !args.path) return fail('invalid_arguments');
       return ok(canonical, 'source.read', RISK_RANK.LOW, {
         targetKind: 'repository',
         targetSpec: { repo: typeof args.repo === 'string' ? args.repo : null, path: args.path },
-        reusableGrantAllowed: false
+        reusableGrantAllowed: false,
+        operationKey: 'read',
+        httpAvailability: 'always'
       });
     case 'maple_dev_replace_text':
     case 'maple_dev_create_file':
@@ -359,7 +429,9 @@ function normalizeToolCall(rawToolName, rawArgs = {}) {
       return ok(canonical, 'source.edit', RISK_RANK.CONTROLLED, {
         targetKind: 'repository',
         targetSpec: { repo: typeof args.repo === 'string' ? args.repo : null, path: args.path },
-        reusableGrantAllowed: true
+        reusableGrantAllowed: true,
+        operationKey: canonical === 'maple_dev_create_file' ? 'create' : 'replace',
+        httpAvailability: 'feature_gated'
       });
     case 'maple_dev_check':
       return classifyDevCheckOperation(canonical, args);
@@ -368,7 +440,9 @@ function normalizeToolCall(rawToolName, rawArgs = {}) {
       return ok(canonical, 'git.stage', RISK_RANK.CONTROLLED, {
         targetKind: 'repository',
         targetSpec: { repo: typeof args.repo === 'string' ? args.repo : null, branch: typeof args.expectedBranch === 'string' ? args.expectedBranch : null },
-        reusableGrantAllowed: true
+        reusableGrantAllowed: true,
+        operationKey: 'stage',
+        httpAvailability: 'feature_gated'
       });
     case 'maple_dev_git_commit':
       if (!Array.isArray(args.paths) || args.paths.length < 1 || typeof args.message !== 'string') return fail('invalid_arguments');
@@ -395,17 +469,18 @@ function normalizeToolCall(rawToolName, rawArgs = {}) {
     // --- Rank Session ---
     case 'maple_rank_session':
       if (action === 'status' || action === 'preflight') {
-        return ok(canonical, 'authz.session.observe', RISK_RANK.LOW, { targetKind: 'authz', callerOwnershipRequired: true, reusableGrantAllowed: false });
+        return ok(canonical, 'authz.session.observe', RISK_RANK.LOW, { targetKind: 'authz', callerOwnershipRequired: true, reusableGrantAllowed: false, operationKey: action, httpAvailability: 'always' });
       }
       if (action === 'revoke_all') {
-        return ok(canonical, 'authz.revoke_self', RISK_RANK.LOW, { targetKind: 'authz', callerOwnershipRequired: true, reusableGrantAllowed: false });
+        return ok(canonical, 'authz.revoke_self', RISK_RANK.LOW, { targetKind: 'authz', callerOwnershipRequired: true, reusableGrantAllowed: false, operationKey: action, httpAvailability: 'always' });
       }
       if (action === 'renew') {
         return ok(canonical, 'authz.session.renew', RISK_RANK.CONTROLLED, {
           targetKind: 'repository',
           targetSpec: { repo: typeof args.repo === 'string' ? args.repo : null },
           callerOwnershipRequired: true,
-          reusableGrantAllowed: false
+          reusableGrantAllowed: false,
+          consentOwner: 'resource'
         });
       }
       return fail('unclassified_operation');
@@ -413,35 +488,38 @@ function normalizeToolCall(rawToolName, rawArgs = {}) {
     // --- Host Jobs ---
     case 'maple_host_job':
       if (action === 'list') {
-        return ok(canonical, 'job.list', RISK_RANK.LOW, { targetKind: 'job', callerOwnershipRequired: true, reusableGrantAllowed: false });
+        return ok(canonical, 'job.list', RISK_RANK.LOW, { targetKind: 'job', callerOwnershipRequired: true, reusableGrantAllowed: false, operationKey: action, httpAvailability: 'always' });
       }
       if (['status', 'output', 'cancel'].includes(action)) {
         return ok(canonical, 'job.manage', RISK_RANK.CONTROLLED, {
           targetKind: 'job',
           targetSpec: { jobId: typeof args.jobId === 'string' ? args.jobId : null },
-          callerOwnershipRequired: true
+          callerOwnershipRequired: true,
+          consentOwner: 'resource'
         });
       }
       if (action === 'start_dev') {
-        return classifyDevCheckOperation(canonical, args.check);
+        return classifyDevCheckOperation(canonical, args.check, { resourceConsent: true });
       }
       if (action === 'start_dev_batch') {
         if (!Array.isArray(args.jobs) || args.jobs.length !== 2) return fail('invalid_arguments');
-        const c1 = classifyDevCheckOperation(canonical, args.jobs[0]?.check);
-        const c2 = classifyDevCheckOperation(canonical, args.jobs[1]?.check);
+        const c1 = classifyDevCheckOperation(canonical, args.jobs[0]?.check, { resourceConsent: true });
+        const c2 = classifyDevCheckOperation(canonical, args.jobs[1]?.check, { resourceConsent: true });
         if (!c1.ok) return c1;
         if (!c2.ok) return c2;
         const maxRank = Math.max(c1.riskRank, c2.riskRank);
         return ok(canonical, maxRank >= RISK_RANK.CRITICAL ? 'command.exec' : 'tests.run', maxRank, {
           targetKind: 'repository',
-          reusableGrantAllowed: maxRank === RISK_RANK.CONTROLLED
+          reusableGrantAllowed: maxRank === RISK_RANK.CONTROLLED,
+          ...(maxRank >= RISK_RANK.CONTROLLED ? { consentOwner: 'resource' } : {})
         });
       }
       if (action === 'start' || action === 'recover') {
         return ok(canonical, 'command.exec', RISK_RANK.CRITICAL, {
           targetKind: 'host',
           targetSpec: { program: typeof args.program === 'string' ? args.program : null, cwd: typeof args.cwd === 'string' ? args.cwd : null },
-          reusableGrantAllowed: false
+          reusableGrantAllowed: false,
+          consentOwner: 'resource'
         });
       }
       return fail('unclassified_operation');
@@ -449,19 +527,21 @@ function normalizeToolCall(rawToolName, rawArgs = {}) {
     // --- Managed Processes ---
     case 'maple_managed_process':
       if (action === 'list' || action === 'list_reviewed') {
-        return ok(canonical, 'service.list', RISK_RANK.LOW, { targetKind: 'service', callerOwnershipRequired: true, reusableGrantAllowed: false });
+        return ok(canonical, 'service.list', RISK_RANK.LOW, { targetKind: 'service', callerOwnershipRequired: true, reusableGrantAllowed: false, operationKey: action, httpAvailability: 'always' });
       }
       if (['status', 'output', 'stop'].includes(action)) {
         return ok(canonical, 'service.manage', RISK_RANK.CONTROLLED, {
           targetKind: 'service',
           targetSpec: { jobId: typeof args.jobId === 'string' ? args.jobId : null },
-          callerOwnershipRequired: true
+          callerOwnershipRequired: true,
+          consentOwner: 'resource'
         });
       }
       if (action === 'start_reviewed') {
         return ok(canonical, 'service.start_reviewed', RISK_RANK.CONTROLLED, {
           targetKind: 'service',
-          targetSpec: { name: typeof args.name === 'string' ? args.name : null }
+          targetSpec: { name: typeof args.name === 'string' ? args.name : null },
+          consentOwner: 'resource'
         });
       }
       if (action === 'start_project') {
@@ -470,14 +550,16 @@ function normalizeToolCall(rawToolName, rawArgs = {}) {
         }
         return ok(canonical, 'service.start_project', RISK_RANK.CONTROLLED, {
           targetKind: 'repository',
-          targetSpec: { repo: typeof args.repo === 'string' ? args.repo : null, script: args.script, cwd: typeof args.projectCwd === 'string' ? args.projectCwd : '.' }
+          targetSpec: { repo: typeof args.repo === 'string' ? args.repo : null, script: args.script, cwd: typeof args.projectCwd === 'string' ? args.projectCwd : '.' },
+          consentOwner: 'resource'
         });
       }
       if (action === 'start' || action === 'recover') {
         return ok(canonical, 'command.exec', RISK_RANK.CRITICAL, {
           targetKind: 'host',
           targetSpec: { program: typeof args.program === 'string' ? args.program : null, cwd: typeof args.cwd === 'string' ? args.cwd : null },
-          reusableGrantAllowed: false
+          reusableGrantAllowed: false,
+          consentOwner: 'resource'
         });
       }
       return fail('unclassified_operation');
@@ -485,23 +567,27 @@ function normalizeToolCall(rawToolName, rawArgs = {}) {
     // --- Browser ---
     case 'maple_browser':
       if (['status', 'existing_status', 'revoke', 'existing_revoke'].includes(action)) {
-        return ok(canonical, 'browser.status', RISK_RANK.LOW, { targetKind: 'browser_session', callerOwnershipRequired: true, reusableGrantAllowed: false });
+        return ok(canonical, 'browser.status', RISK_RANK.LOW, { targetKind: 'browser_session', callerOwnershipRequired: true, reusableGrantAllowed: false, operationKey: action, httpAvailability: ['status', 'existing_status'].includes(action) ? 'always' : 'unavailable' });
       }
       if (['open', 'step'].includes(action)) {
-        return ok(canonical, 'browser.operate', RISK_RANK.CONTROLLED, { targetKind: 'browser_session', callerOwnershipRequired: true });
+        return ok(canonical, 'browser.operate', RISK_RANK.CONTROLLED, { targetKind: 'browser_session', callerOwnershipRequired: true, consentOwner: 'resource' });
       }
       if (action === 'existing_step') {
         const op = args.existingStep?.op;
         if (op === 'tabs' || op === 'tab_select') {
-          return ok(canonical, 'browser.existing.observe', RISK_RANK.CONTROLLED, { targetKind: 'browser_session', callerOwnershipRequired: true });
+          return ok(canonical, 'browser.existing.observe', RISK_RANK.CONTROLLED, { targetKind: 'browser_session', callerOwnershipRequired: true, consentOwner: 'resource' });
         }
         if (op === 'tab_open' || op === 'tab_close') {
-          return ok(canonical, 'browser.external_side_effect', RISK_RANK.CRITICAL, { targetKind: 'browser_session', reusableGrantAllowed: false });
+          // The local paired-session broker limits these to approved origins and
+          // Maple-created tabs; its scoped R3 grant is a controlled resource consent.
+          return ok(canonical, 'browser.existing.manage', RISK_RANK.CONTROLLED, { targetKind: 'browser_session', consentOwner: 'resource' });
         }
         return fail('unclassified_operation');
       }
       if (action === 'existing_begin') {
-        return ok(canonical, 'browser.external_side_effect', RISK_RANK.CRITICAL, { targetKind: 'browser_session', reusableGrantAllowed: false });
+        // The owner approves an exact origin list and the extension pairs one
+        // selected window; the resulting broker grant is limited to that session.
+        return ok(canonical, 'browser.existing.manage', RISK_RANK.CONTROLLED, { targetKind: 'browser_session', consentOwner: 'resource' });
       }
       return fail('unclassified_operation');
 
@@ -511,54 +597,148 @@ function normalizeToolCall(rawToolName, rawArgs = {}) {
         return ok(canonical, 'desktop.observe', RISK_RANK.LOW, {
           targetKind: 'desktop_window',
           callerOwnershipRequired: action !== 'list',
-          reusableGrantAllowed: false
+          reusableGrantAllowed: false,
+          operationKey: action,
+          httpAvailability: action === 'list' ? 'always' : 'unavailable'
         });
       }
       if (['select', 'act', 'set_text'].includes(action)) {
-        return ok(canonical, 'desktop.operate', RISK_RANK.CONTROLLED, { targetKind: 'desktop_window', callerOwnershipRequired: true });
+        return ok(canonical, 'desktop.operate', RISK_RANK.CONTROLLED, { targetKind: 'desktop_window', callerOwnershipRequired: true, consentOwner: 'resource' });
       }
       if (action === 'invoke') {
-        return ok(canonical, 'desktop.critical_invoke', RISK_RANK.CRITICAL, { targetKind: 'desktop_window', reusableGrantAllowed: false });
+        return ok(canonical, 'desktop.critical_invoke', RISK_RANK.CRITICAL, { targetKind: 'desktop_window', reusableGrantAllowed: false, consentOwner: 'resource' });
       }
       return fail('unclassified_operation');
 
     // --- Feedback ---
     case 'maple_feedback':
-      if (action === 'status') {
-        return ok(canonical, 'feedback.status', RISK_RANK.LOW, { targetKind: 'host', reusableGrantAllowed: false });
+      // Reports are sanitized, append-only and owner-feature-gated; they do not
+      // open a per-report approval dialog. Inbox reads/reviews retain handler-owned
+      // shared-read opt-in or exact local approval.
+      if (action === 'report') {
+        if (!isPlainObject(args.report)) return fail('invalid_arguments');
+        return ok(canonical, 'feedback.report', RISK_RANK.LOW, {
+          targetKind: 'host', reusableGrantAllowed: false, operationKey: action
+        });
       }
-      if (action === 'submit' || action === 'read') {
-        return ok(canonical, `feedback.${action}`, RISK_RANK.CONTROLLED, { targetKind: 'host', reusableGrantAllowed: false });
+      if (['list', 'get', 'summary', 'note', 'update', 'review'].includes(action)) {
+        return ok(canonical, `feedback.${action}`, RISK_RANK.CONTROLLED, {
+          targetKind: 'host', reusableGrantAllowed: false, consentOwner: 'resource',
+          operationKey: action
+        });
       }
       return fail('unclassified_operation');
 
     // --- Media, Audio & DC Bridges ---
     case 'maple_media_review_catalog':
-      return ok(canonical, 'media.review_catalog', RISK_RANK.LOW, { targetKind: 'filesystem', reusableGrantAllowed: false });
+      return ok(canonical, 'media.review_catalog', RISK_RANK.LOW, { targetKind: 'filesystem', reusableGrantAllowed: false, consentOwner: 'resource' });
     case 'maple_media_review_frames':
-      return ok(canonical, 'media.share', RISK_RANK.CONTROLLED, { targetKind: 'filesystem', reusableGrantAllowed: false });
+      return ok(canonical, 'media.share', RISK_RANK.CONTROLLED, { targetKind: 'filesystem', reusableGrantAllowed: false, consentOwner: 'resource' });
     case 'maple_media_audio_context':
-      return ok(canonical, 'media.audio_share', RISK_RANK.CONTROLLED, { targetKind: 'filesystem', reusableGrantAllowed: false });
+      return ok(canonical, 'media.audio_share', RISK_RANK.CONTROLLED, { targetKind: 'filesystem', reusableGrantAllowed: false, consentOwner: 'resource' });
     case 'maple_dc_status':
       return ok(canonical, 'dc.status', RISK_RANK.LOW, { targetKind: 'host', reusableGrantAllowed: false });
     case 'maple_dc_poll':
       return ok(canonical, 'dc.poll', RISK_RANK.CONTROLLED, { targetKind: 'job', callerOwnershipRequired: true });
     case 'maple_dc_submit':
-      return ok(canonical, 'dc.submit', RISK_RANK.CRITICAL, { targetKind: 'host', reusableGrantAllowed: false });
+      // The sidecar accepts only bounded read operations beneath its isolated
+      // home; keep central one-shot approval, but do not label it critical shell access.
+      if (!['list', 'info', 'read'].includes(args.operation) ||
+          (args.path !== undefined && (typeof args.path !== 'string' || args.path.length > 320))) {
+        return fail('invalid_arguments');
+      }
+      return ok(canonical, 'dc.read_submit', RISK_RANK.CONTROLLED, {
+        targetKind: 'host', reusableGrantAllowed: false, operationKey: args.operation
+      });
 
     // --- Opt-in 51st Tool: Terminal ---
+    // The terminal's one exact local approval authorizes a bounded interactive
+    // session. Subsequent I/O is admitted by that session binding, not a second
+    // generic dialog for every write/resize/interrupt.
     case 'maple_terminal':
-      if (action === 'status') {
-        return ok(canonical, 'terminal.status', RISK_RANK.LOW, { targetKind: 'host', callerOwnershipRequired: true, reusableGrantAllowed: false });
+      if (['status', 'read'].includes(action)) {
+        return ok(canonical, 'terminal.observe', RISK_RANK.LOW, {
+          targetKind: 'host', callerOwnershipRequired: true, reusableGrantAllowed: false,
+          operationKey: action
+        });
       }
-      if (['open', 'send', 'close'].includes(action)) {
-        return ok(canonical, 'terminal.exec', RISK_RANK.CRITICAL, { targetKind: 'host', reusableGrantAllowed: false });
+      if (action === 'open') {
+        return ok(canonical, 'terminal.session.open', RISK_RANK.CRITICAL, {
+          targetKind: 'host', reusableGrantAllowed: false, consentOwner: 'resource',
+          operationKey: action
+        });
+      }
+      if (['write', 'interrupt'].includes(action)) {
+        return ok(canonical, 'terminal.session.input', RISK_RANK.CRITICAL, {
+          targetKind: 'host', reusableGrantAllowed: false, consentOwner: 'resource',
+          operationKey: action
+        });
+      }
+      if (['resize', 'close'].includes(action)) {
+        return ok(canonical, 'terminal.session.manage', RISK_RANK.CONTROLLED, {
+          targetKind: 'host', reusableGrantAllowed: false, consentOwner: 'resource',
+          operationKey: action
+        });
       }
       return fail('unclassified_operation');
 
     default:
       return fail('unclassified_operation');
   }
+}
+
+const HTTP_DISCOVERY_PROBES = Object.freeze({
+  maple_status: [{}],
+  maple_repo_status: [{}],
+  maple_windows_diagnostic: [{ check: 'node_version' }],
+  maple_media_status: [{}],
+  maple_playwright_preflight: [{}],
+  maple_read_project_file: [{ file: 'README.md' }],
+  maple_dev_repos: [{}, { action: 'find' }, { action: 'lookup' }, { action: 'select', path: 'probe' }],
+  maple_dev_git: ['status', 'head', 'branches', 'worktrees', 'log', 'diff', 'staged_diff'].map(operation => ({ operation })),
+  maple_dev_search: ['files', 'text'].map(operation => ({ operation, query: 'probe' })),
+  maple_dev_read_file: [{ path: 'probe' }],
+  maple_dev_replace_text: [{ path: 'probe' }],
+  maple_dev_create_file: [{ path: 'probe' }],
+  maple_dev_git_stage: [{ paths: ['probe'] }],
+  maple_dev_check: [
+    { operation: 'git_diff_check' },
+    { operation: 'node_syntax' },
+    { operation: 'node_test', path: 'probe.test.cjs' },
+    { operation: 'npm_script', script: 'test' }
+  ],
+  maple_rank_session: ['status', 'revoke_all', 'preflight'].map(action => ({ action })),
+  maple_command_permissions: ['status', 'revoke_all'].map(action => ({ action })),
+  maple_host_job: [{ action: 'list' }],
+  maple_managed_process: [{ action: 'list' }, { action: 'list_reviewed' }],
+  maple_desktop: [{ action: 'list' }],
+  maple_browser: [{ action: 'status' }, { action: 'existing_status' }],
+  maple_feedback: [{ action: 'report' }]
+});
+
+function getHttpToolExposure(rawToolName, { httpDevWritesEnabled = false } = {}) {
+  const canonical = canonicalToolName(rawToolName);
+  const probes = canonical ? HTTP_DISCOVERY_PROBES[canonical] : null;
+  if (!Array.isArray(probes)) return Object.freeze({ available: false, operations: Object.freeze([]) });
+
+  const operations = [];
+  for (const args of probes) {
+    const classification = normalizeToolCall(rawToolName, args);
+    if (!classification.ok) continue;
+    const policy = classification.transportPolicy?.http;
+    if (!policy || policy.availability === 'unavailable') continue;
+    if (policy.availability === 'feature_gated' && httpDevWritesEnabled !== true) continue;
+    operations.push(Object.freeze({
+      action: Object.hasOwn(args, 'action') ? args.action : null,
+      operation: Object.hasOwn(args, 'operation') ? args.operation : null,
+      operationKey: classification.operationKey,
+      actionId: classification.actionId,
+      tier: policy.availability === 'feature_gated' ? 'B' : 'A',
+      allowedScripts: args.operation === 'npm_script' ? ALLOWED_BOUNDED_NPM_SCRIPTS : Object.freeze([])
+    }));
+  }
+
+  return Object.freeze({ available: operations.length > 0, operations: Object.freeze(operations) });
 }
 
 function canonicalNativePath(rawPath) {
@@ -665,6 +845,7 @@ module.exports = {
   RISK_RANK,
   ALLOWED_BOUNDED_NPM_SCRIPTS,
   ALLOWED_PROJECT_SERVICE_SCRIPTS,
+  OWNER_GRANTABLE_CAPABILITIES,
   PROJECT_ALIASES,
   DEFAULT_REGISTERED_TOOL_NAMES,
   OPTIONAL_TOOL_NAMES,
@@ -672,6 +853,7 @@ module.exports = {
   isCatalogedTool,
   canonicalToolName,
   normalizeToolCall,
+  getHttpToolExposure,
   readNormalizedPackageScripts,
   computeTestRecipeHash
 };

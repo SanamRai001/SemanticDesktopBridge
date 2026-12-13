@@ -323,7 +323,7 @@ test('Phase 1 Cross-Transport Enforcement: centralized policy applies consistent
       executeSync: () => { executed = true; return 'SHOULD_NOT_RUN'; }
     });
     assert.equal(admitted.admitted, false, 'execution-time revalidation must block execution when policy changes mid-flight');
-    assert.equal(admitted.reason, 'blocked_path');
+    assert.equal(admitted.reason, 'policy_version_mismatch', 'a stale authorization receipt must be rejected before dispatch');
     assert.equal(executed, false);
     policyStore.removeBlockedResource(lateBlock.block.id);
 
