@@ -1,6 +1,59 @@
-# SDB feature catalog v2 — accepted scope
+# Maple capability catalog v4 — Windows-first CLI extension
 
-**Updated:** 2026-10-30 | **Status:** canonical feature inventory. `Done` means working in the inspected repository; `Planned` is not implemented.
+**Current browser-tool inventory (2026-11-02):** installed Microsoft Playwright **SDK + CLI 1.64.1**; local CLI help **VERIFIED** (no installation needed). The existing managed-browser session reader is read-only and owned-browser-only; isolated SDK fixtures and FMS mocked-API frontend runs were tested, and a **dedicated test-only Playwright CLI named-session harness** has **10/10 fresh owned sessions and 280/280 checks PASS** (unique button, exact active tab, index-reuse/stale/ambiguity denial, ten independent local POST effects, scoped cleanup). [B2.1 evidence](evidence/MAPLE_B21_SERIAL_SESSION_RELIABILITY_20261102.md). However a **general CLI action adapter, CLI dashboard, robust cross-tab/stale-ref enforcement, page-media verifier, and independent task-result state machine remain NOT RELEASED/NOT VERIFIED**. [B2 trial](evidence/MAPLE_B2_PLAYWRIGHT_CLI_OWNED_TRIAL_20261102.md). A proposed task-result receipt is **not** the existing `maple.safe-entry/0.1` schema. Do not mislabel `Start-Process`/URL navigation as media playback. See [browser decision, exact gates and priorities](BROWSER_ADAPTER_DECISION_AND_PLAN_20261102.md) and [canonical live state](PROJECT_STATE.md). General `act` remains DENY ALL.
+
+**ACTIVE, 2026-10-31:** Prior v3 Android-first plan and SDB inventory are preserved below as history. Current reality is SDB's read-only UIA observer plus Maple P1's bounded read-only WinApp CLI facade; no input-enabled Maple operation exists.
+
+| Capability | Status | Gate |
+|---|---|---|
+| Scoped Windows UIA `inspect` through `observe-ui.ps1` | **Implemented, M1-B partial** | Existing M1-A tests; finish M1-B positive fixtures |
+| Semantic `find` through pinned WinApp CLI, exact role/label with ambiguity and bounded scope | **P1 READ-ONLY IMPLEMENTED; candidate-only, not action authority** | P1 synthetic tests |
+| Action proposal `plan` + dry-run policy simulation | **P1B IMPLEMENTED, REVIEW-ONLY**; no trusted approval or action | [P1B evidence](evidence/P1B_PLAN_POLICY_20261031.md) |
+| `act` / non-mutating `dry-run` | **Only DENY-ALL dry-run implemented**; real action and grant issuer **NOT IMPLEMENTED** | P1/P2 |
+| Local owner-review prompt | **P1C REVIEW-ONLY IMPLEMENTED**, expiry/cancel, no grant or authenticated user-presence | [P1C evidence](evidence/P1C_LOCAL_REVIEW_20261031.md) |
+| Broker boundary and one-time grant lifecycle | **P1D TEST-ONLY STATE MODEL**; no running broker or grant | [P1D evidence](evidence/P1D_BROKER_BOUNDARY_20261031.md) |
+| Fixture-only TogglePattern action + independently observed state | **P2 CONTROLLED PILOT VERIFIED**: 20/20 cycles, 40/40 postconditions; executable ONLY as dedicated disposable WPF test script, no general action API | [P2 evidence](evidence/P2A_WPF_TOGGLE_20261031.md) |
+| Read-only postcondition `verify` | NOT IMPLEMENTED | P1/P2 |
+| Bound `stop` / takeover / state receipt | NOT IMPLEMENTED | P1/P2 |
+| Microsoft WinApp CLI v0.7.1 read-only inspection facade | **INSTALLED + P1 READ-ONLY IMPLEMENTED**; action adapter NOT IMPLEMENTED | [P0B](evidence/P0B_WINAPP_COMPARISON_20261031.md) / P1 |
+| Managed Playwright browser adapter | **P3 FIXTURE-ONLY VERIFIED:** owned loopback form, isolated Chromium, 20/20 runs; now pinned Playwright 1.64.1 for dev tests; no arbitrary URL/site or Firefox session control | [P3 evidence](evidence/P3_ISOLATED_BROWSER_20261031.md) / [tools](evidence/TOOLCHAIN_INSTALL_20261031.md) |
+| P4 failure and uncertainty guard test harness | **PARTIAL:** browser 10 cases/30 checks ×3; inert native WPF read-only 29/29 ×2; locked desktop, real DPI/provider crash and general action release remain HOLD | [Browser](evidence/P4_RESILIENCE_PROGRESS_20261031.md) / [native](evidence/P4_NATIVE_READONLY_20261031.md) |
+| Firefox personal active-tab DOM adapter | UNKNOWN, NOT MVP | Separate consented WebExtension feasibility |
+| Photoshop UXP and CapCut adapters | RESEARCHED, NOT INTEGRATED | P5 |
+| Screenshot-region visual fallback | NOT IMPLEMENTED | After measured structured-accessibility gap |
+| Android/native cross-device extensions | DEFERRED, not rejected | New separate gate after Windows proof |
+
+---
+
+# Historical proposal: Maple feature catalog v3 — two-device native assistant (superseded)
+
+
+
+**Updated:** 2026-10-31 | **Status:** future Maple scope. Only SDB Windows read-only UIA is implemented; see [PROJECT_STATE](PROJECT_STATE.md). Historical SDB inventory preserved below; its old M-phases are NOT active Maple delivery priorities.
+
+## Active Maple capability inventory
+
+| ID | Capability | Phase | Status |
+|---|---|---|---|
+| MAP-01 | Android installed-app native launch | P1 | Planned |
+| MAP-02 | Android ACTION_DIAL handoff, consented contact selection | P1 | Planned |
+| MAP-03 | Windows narrow RAM/status read with typed args | P1 | Planned |
+| MAP-04 | Shared task IDs, target grants, per-device policy and receipt | P1 | Planned |
+| MAP-05 | Authenticated Android -> Windows same-WiFi request | P1 | Planned |
+| MAP-06 | Permitted Windows -> Android app/status with foreground constraints | P2 | Planned |
+| MAP-07 | Actual mobile-data cross-network verification | P2 | Planned |
+| MAP-08 | One text+push-to-talk Maple UI on both; approvals, stop, log | P3 | Planned |
+| MAP-09 | Supported OpenAI model API for nontrivial reasoning, spending cap | P3 | Planned |
+| MAP-10 | Local Desktop Commander MCP or hosted MCP integration gated by independent client proof | P0–P3 | Evaluation, NOT VERIFIED |
+| MAP-11 | Scoped Windows UIA adapter from existing SDB observer | P4 | Prototype read-only only; action NOT implemented |
+| MAP-12 | Optional Android AccessibilityService app-specific UI control | P4+ | Deferred |
+| MAP-13 | Shizuku, wake word, generic agent workflows, relay/cloud | P6+ | Deferred |
+
+**Priority correction:** Android native actions AND Android->Windows authenticated action must both appear in the first working slice. Existing SDB F-01..F-24 inventory below is historical traceability, not Maple's release checklist.
+
+---
+
+## Historical SDB v2 inventory (preserved verbatim below)
 
 ## Desired user capabilities
 
@@ -28,7 +81,7 @@
 | F-04 | Representative fixture workflows + baseline metrics | M0.5 | **Done, limited** | [Measured disposable fixture](evidence/M05_BASELINE.md); future actions only defined |
 | F-05 | Isolated UIA process deadline + structured errors | M1 | **Done (M1-A, limited)** | [8/8 synthetic and desktop checks](evidence/M1A_RESULTS.md); parent crash not tested |
 | F-06 | Scoped observation/consent tiers + redaction | M1 | Planned | Unrelated secrets not exposed |
-| F-07 | App/window/session identification + supported patterns | M1 | Planned | Metadata sufficient to resolve test targets |
+| F-07 | App/window/session identification + supported patterns | M1 | **Partial** | Foreground identity/pattern hints coded; [M1-B scope negatives pass, live duplicate fixture pending](evidence/M1B_PROGRESS.md) |
 | F-08 | Re-resolved unique semantic target + dry run | M2 | Planned | Wrong/stale/ambiguous target denied |
 | F-09 | Local policy and task-bound authorization | M2 | Planned | No unauthorized execute paths |
 | F-10 | Human takeover/session-state gate | M2–M3 | Planned | Locked/focus-stolen/user-active safely stops |

@@ -1,0 +1,11 @@
+{
+  "name": "maple-mcp-v01",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local read-only MCP adapter for Maple",
+  "scripts": {
+    "test": "node --test test/*.test.cjs",
+    "check": "node --check server.cjs && node --check lib/operations.cjs"
+  },
+  "engines": { "node": ">=22" }
+}

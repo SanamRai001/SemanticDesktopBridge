@@ -1,14 +1,14 @@
-# SDB developer runbook
+# Maple / SDB developer runbook — current v4 and historical observer
 
 ## Active phase and engineering order
 
-The **accepted v2 plan** is [Delivery plan](DELIVERY_PLAN.md); [M0.5 execution](M0_5_EXECUTION.md) is completed with limitations; [M1-A bounded observation](evidence/M1A_RESULTS.md) passed 8/8 fault/contract tests; **M1-B app identity and affordances is next**. The upstream feasibility decision is recorded at [M0.5](evidence/M05_DECISION.md). Do not implement real GUI input before M2 authorization and dry-run tests. First end-to-end single-action ChatGPT Web demo is gated at M3; bounded workflow MVP at M4.
+**Current v4 engineering order (2026-11-02):** [Canonical state](PROJECT_STATE.md) first, [delivery plan](DELIVERY_PLAN.md) and [roadmap](ROADMAP.md) P0–P6 next. For browser workflows the [Playwright CLI B0–B7 plan](BROWSER_ADAPTER_DECISION_AND_PLAN_20261102.md) is the active scoped path: document/inspect installed CLI → controlled named-session localhost fixture → SDK-vs-CLI reliability and outcome receipt proof → optional media experiment → **R2/P4 independent host/consent gate before general real-app actions**. Playwright CLI help and **10/10 fresh owned sessions, 280/280 fixture checks** are verified, including stale numeric tab-index refusal and independent server-side postconditions. [B2.1 evidence](evidence/MAPLE_B21_SERIAL_SESSION_RELIABILITY_20261102.md). Next run B3 SDK-vs-CLI parity/latency; immutable cross-restart tab identity, host restriction and real-app action release remain unverified. Reuse the installed CLI/SDK; don't add servers/packages by default. Historical SDB M0.5/M1-A/M1-B evidence remains valid for *those early tests*, but the old v2/M3/M4 phase language is **not** the current Maple build order.
 
 ## Repository and ownership
 
 - Remote: `https://github.com/SanamRai001/SemanticDesktopBridge` (private, personal).
 - Local: `E:\Projects\SemanticDesktopBridge`.
-- Canonical branch: `main`.
+- Main integration target: `main` (verify remotely before any release). **Actual inspected local development branch on 2026-11-02:** `feat/m1b-semantic-identity-20261030` at committed base `9557fc6`, with substantial preserved uncommitted Phase 2/fingerprint work. Never assume the checkout is clean or reset it.
 - Orbit is a distinct private collaborator repository; do not copy its code or change its branches as part of SDB.
 - Neither Windows-MCP nor Microsoft UFO must be forked for initial development.
 
@@ -71,4 +71,4 @@ For meaningful features, use a focused feature branch and a pull request. Do not
 
 ## Documentation index
 
-[PRD](PRODUCT_REQUIREMENTS.md) · [Architecture](ARCHITECTURE.md) · [Protocol](PROTOCOL.md) · [Security](SECURITY.md) · [Tests](TEST_PLAN.md) · [ADRs](DECISIONS.md) · [Roadmap](ROADMAP.md) · [Orbit study](ORBIT_REUSE.md).
+[PRD](PRODUCT_REQUIREMENTS.md) · [Architecture](ARCHITECTURE.md) · [Protocol](PROTOCOL.md) · [Security](SECURITY.md) · [Tests](TEST_PLAN.md) · [ADRs](DECISIONS.md) · [Roadmap](ROADMAP.md) · [Browser adapter B0–B7 plan](BROWSER_ADAPTER_DECISION_AND_PLAN_20261102.md) · [Canonical state](PROJECT_STATE.md) · [Orbit study](ORBIT_REUSE.md).

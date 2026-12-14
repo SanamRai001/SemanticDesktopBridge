@@ -1,109 +1,45 @@
-# SDB test strategy and acceptance gates
+# Maple MVP test strategy — task-first (2026-11-05)
 
-**Status:** planned validation plus existing smoke-test evidence. Tests described here are **not automatically passed**. The [accepted v2 delivery plan](DELIVERY_PLAN.md) adds M0.5 reuse feasibility and an early verified ChatGPT→desktop action at M3.
+## Phase 4.1–4.2B integration verification (2026-12-02)
 
-## Principles
+The integration worktree `feat/maple-phase4-2b-integration` was validated separately from the canonical source checkout. Recorded local results: Gateway serial suite **89/89 PASS**, Gateway smoke **PASS**, and Control Center production build **PASS**. These results establish only the executed local checks; they do not establish live provider connectivity, detached-worker lifecycle behavior, standalone Hub boot, production deployment, or ChatGPT delegation.
 
-- Prefer deterministic and non-destructive tests.
-- Validate **actual** response fields rather than documentation claims.
-- Run UI tests on a disposable test window where practical; don't read other users' foreground applications.
-- Distinguish static syntax, unit/contract, Windows integration, application integration, and end-to-end workflow tests.
-- Never assert performance gains without a measured baseline.
+Before treating this phase as release-ready, retain these distinct gates:
 
-## Verified baseline (2026-10-30)
+1. Re-run focused provider, task-engine, Control API, agent-loop and authorization tests after subsequent source changes.
+2. Run the complete Gateway serial suite and smoke check from the exact candidate worktree; record command, exit code and test totals.
+3. Build the Control Center from its own package and record the build exit code.
+4. Exercise live local-provider calls only in an explicitly isolated test environment; verify credential redaction and confirm no paid-provider fallback or usage.
+5. Verify detached worker start, polling, cancellation and active-step timeout with disposable jobs; uncertain side effects must remain `UNKNOWN`, never blindly retried.
+6. Verify standalone Hub/child-process startup and restart recovery before claiming independent runtime readiness.
+7. Keep production rollout, tunnel changes, OAuth changes and external ChatGPT delegation as separate owner-approved gates.
 
-The original Phase 1 smoke test was run on the connected Windows 11 laptop using `scripts/smoke-test.ps1`. It returned `status=PASS`, schema `0.1.0`, `40` nodes, `0` skipped nodes, approximately `5115` JSON bytes, `screenshotUsed=false`, `valuesRead=false`. The 40-node capture was `truncated=true` after the collector's limit fix. A single-node budget test returned exactly one node and `truncated=true`.
 
-These results establish only a read-only one-shot snapshot. They **do not** establish safe UI action execution, application coverage, full redaction, reliable timeout behavior, or general desktop autonomy.
 
-## M0.5 — Early feasibility and reuse gate (PASS WITH LIMITATIONS; see [evidence](evidence/M05_DECISION.md))
+> **Active policy (2026-11-05):** Test real productivity tasks on the existing Maple Power bridge, including independent outcome and side effects. Preserve native MCP tests for later independence work, but do not let them block app task development. [ROADMAP](ROADMAP.md) is the only active sequence and [PROJECT_STATE](PROJECT_STATE.md) is the sole status source.
 
-- Define three disposable proof scenarios, including one intentionally changed window or unexpected dialog.
-- Re-run SDB read-only smoke test against approved fixture and record wall time, bytes and node coverage.
-- Inspect a pinned Windows-MCP version, its install/security boundary, and whether its tools are callable through existing Desktop Commander (do not assume direct ChatGPT exposure).
-- If feasible, compare a **read-only** Windows-MCP snapshot and SDB on the same window; record missing/extra controls, payload bytes and elapsed time.
-- Verify one normal ChatGPT Web → Desktop Commander → SDB inspect round trip. No input events allowed in this phase.
-- Choose `WRAP_UPSTREAM`, `NATIVE_GAP`, `HYBRID` or `STOP` with evidence and write an ADR before implementing more automation.
+Do not implement a parallel test-driven roadmap. Test the **current [ROADMAP](ROADMAP.md) journey** at the correct boundary and record evidence in [PROJECT_STATE](PROJECT_STATE.md).
 
-**Gate:** [M0.5 execution checklist](M0_5_EXECUTION.md); original M1–M8 checks are subordinate to the accepted [Delivery plan v2](DELIVERY_PLAN.md).
+## For each journey
 
-## M1-A worker reliability evidence (PASS WITH LIMITATIONS)
+1. **Static/unit:** schemas, allowlists, sanitizer, redaction, input-size limits, invalid/missing parameters, stale clock and wrong-target guard.
+2. **Local native:** exact MCP initialize/list/call and separate-client tests; real Windows UIA/Playwright/media readback on a disposable owned fixture where needed. Desktop Commander may invoke tests but must not be part of the tested native executable.
+3. **External entry:** actual ChatGPT plugin/Voice tool invocation separately; do not infer transport from local stdio. Compare before/after tunnel metrics; 409 counters without request IDs do not prove an individual failure.
+4. **Negative behavior:** no wrong-target effects; denied/replayed/ambiguous/stale calls never dispatch. After uncertain effect return UNKNOWN and independently reconcile without blind repeat.
+5. **Performance:** warm/cold local worker, native MCP, remote tool-wall, full ChatGPT/Voice task, bytes; five matched performance runs and at least 10 independent successful sessions per released journey, with failures included.
 
-[Real Windows test report](evidence/M1A_RESULTS.md) recorded **8/8** cases: normal read-only observation, single-node/depth-zero, forced timeout with child exit, child crash, malformed JSON, invalid parent reference, privacy-flag rejection, and oversized output. All worker PIDs had exited when checked. This is not a claim that inaccessible/locked Windows sessions or COM provider deadlocks are all covered.
-
-## Core Phase 1 contract tests
-
-| ID | Test | Expected result |
-|---|---|---|
-| OBS-01 | Run inspector with default parameters | Single valid JSON object with expected fields |
-| OBS-02 | MaxNodes=1 and depth>=1 in a populated window | Exactly one element; `truncated=true` when children exist |
-| OBS-03 | MaxNodes=40 | `nodeCount <= 40`, unique `id` values |
-| OBS-04 | Depth=0 | Root only; no child nodes |
-| OBS-05 | Parent linkage | Every non-root `parentId` references an emitted node |
-| OBS-06 | Password-text field | No value and no secret label emitted |
-| OBS-07 | Textboxes/content | Never return values or document contents |
-| OBS-08 | Action-control label | Omitted unless supported role; clipped to <=80 characters |
-| OBS-09 | UIA inaccessible/closed window | Structured, non-sensitive failure; no app mutation (future implementation) |
-| OBS-10 | UIA provider never returns | Kill isolated worker by deadline; process cleanup (not implemented) |
-| OBS-11 | Repeated observations | Snapshot IDs differ; never assume persistent `nX` identity |
-| OBS-12 | No network listener/service | Verify no new listener/startup task created |
-
-## App coverage matrix
-
-| App class | Example | Observation | Dry-run action | Actual action |
-|---|---|---|---|---|
-| Native Win32/UWP | Notepad, File Explorer | Pending manual verification | Phase 2 | Phase 3 |
-| Browser DOM | Isolated Chrome/Edge or Firefox test page | Pending | M5 | M5 |
-| Electron | VS Code disposable window | Pending | M2–M5 as supported | M3+ only after target approval |
-| Custom canvas | Blank/disposable media-editor fixture | Pending | M6 opt-in fallback | M6 only if demonstrated safe |
-
-Application coverage should report: app/version, Windows session, permission state, controls available, missing/virtualized controls, elapsed time, result bytes, and unexpected data exposure. Do **not** inspect sensitive contents merely to build a benchmark.
-
-## Target-resolution tests (Phase 2)
-
-- TR-01: process/window mismatch is rejected without interaction.
-- TR-02: stale snapshot ID is rejected.
-- TR-03: duplicate ambiguous labels fail safely.
-- TR-04: disabled/offscreen/unsupported target refuses action.
-- TR-05: a fabricated element ID or malicious label cannot trigger shell commands.
-- TR-06: dry-run reports a decision with no input events and no application mutations.
-
-## Early end-to-end proof (M3, not yet run)
-
-- From **regular ChatGPT Web** invoke Desktop Commander → SDB → one narrowly authorized harmless action in a disposable app.
-- Revalidate window/session/target before input, and verify an actual postcondition after.
-- Simulate focus change, stale node, duplicate label and stop/takeover; each must fail safely.
-- Count actual remote tool calls, bytes and task time. A one-shot PowerShell script is **not** proof of ChatGPT desktop integration without the full tool path.
-- Observe `verified`, `blocked` and `unknown` distinctly; do not retry uncertain side effects.
-
-## Execution tests (Phase 3+)
-
-- EX-01: approved harmless action on disposable app changes only intended state.
-- EX-02: missing/expired approval fails closed.
-- EX-03: exactly-once policy for externally visible/irreversible actions (or explicit no-retry).
-- EX-04: postcondition failure stops local batch; no misleading success.
-- EX-05: process crash/hang returns a bounded error and does not leave an uncontrolled worker.
-- EX-06: kill switch and cancellation stop future actions.
-- EX-07: injected UI text claiming to be developer/system instructions has no effect.
-
-## Benchmark protocol
-
-Choose at least three task types: native UI navigation, browser form interaction on a local test page, and custom-canvas inspection. Compare (a) screenshot-per-click baseline, (b) Windows-MCP or equivalent established tool, and (c) SDB semantic workflow.
-
-Record: success/failure, completed steps, wrong-target actions, median and p95 wall time, bytes sent, tool round trips, number of model decisions, fallback rate, timeout/repair rate, and sensitive-data exposure. Use same app state and task, >=5 repeated trials per scenario when practical. Report environmental limitations.
-
-A **go decision** requires no wrong-target actions in controlled tests and either clear efficiency improvements or a justified accessibility/privacy gain; don't hard-code an unmeasured percent improvement.
-
-## Local commands
+## Current runnable checks
 
 ```powershell
-cd E:\Projects\SemanticDesktopBridge
-powershell.exe -NoProfile -File .\scripts\smoke-test.ps1
-powershell.exe -NoProfile -File .\scripts\inspect-ui.ps1 -MaxDepth 2 -MaxNodes 40
+cd E:ProjectsSemanticDesktopBridge
+node --test --test-concurrency=1 .	oolsmaple-mcp	est*.test.cjs
+node .	oolsmaple-mcpclient.cjs status
+node .	oolsmaple-mcpclient.cjs foreground
+node --test .scripts	est-maple-m1b-boundary-preflight.cjs
 ```
 
-The smoke script checks the schema and selected structural requirements; it is not a full security audit.
+`foreground` must return only a supported app identity/time or an explicit BLOCKED/UNKNOWN reason; it never authorizes UI input or reveals window content. The live WPF/WinForms fixture tests may change focus; run only during a controlled manual test session and verify cleanup.
 
-## Recording results
+---
 
-Write non-sensitive dated evidence under a local **ignored** `artifacts/` directory. Keep repository docs factual. Summarize test environment, input parameters, outcomes, regressions, and remaining risks. Never commit screenshots or raw UI trees from private applications.
+> Historical/conflicting plans are preserved in the [non-authoritative planning archive](evidence/MAPLE_PRE_RECONCILIATION_PLANNING_20261105.md). That archive is historical evidence only; the active criteria above govern this document.

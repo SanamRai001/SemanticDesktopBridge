@@ -1,142 +1,234 @@
-# SDB semantic observation protocol
+# SDB observation protocol
 
-**Version:** raw snapshot `0.1.0` (implemented), isolated wrapper envelope `0.2.0-m1a` (implemented), and further `0.2` target/action features below are design proposals only. See [M1-A verification](evidence/M1A_RESULTS.md). **Accepted architecture direction:** [Delivery plan v2](DELIVERY_PLAN.md) and [M0.5 execution](M0_5_EXECUTION.md). No action endpoint is implemented.
+**Active development version:** snapshot `0.2.0`, bounded wrapper `0.2.0-m1b` (M1-B partial)
+**Previous contract:** snapshot `0.1.0`, wrapper `0.2.0-m1a`. The new snapshot version is breaking; consumers must check versions.
+**No general Maple UI input capability exists.** Fixture-only Playwright/WinApp acceptance does not change that.
 
-## 1. Purpose and transport
+**Current 2026-11-02 protocol reconciliation:** The actual `maple-safe-entry/0.1` development gateway supports only `capabilities`, `route`, `repo_status`, `verify_policy`, `run_checks`, `project_health`, `target_preflight` (fixed FMS worktree, optionally `expectedFingerprint`), and `media_status`. Each has a strict request shape; none permits arbitrary browser actions or general host control. A proposed **`maple.task-result/0.1-proposal`** with separate `lifecycle`, `actionState`, `outcome`, `sideEffect`, `retryDisposition`, `reasonCode` and `postcondition/evidence` is in the [browser plan](BROWSER_ADAPTER_DECISION_AND_PLAN_20261102.md); **it has not been implemented or substituted for existing receipt schemas**. HTTP response codes must not be overloaded as task success. Playwright CLI 1.64.1 local help is verified; **ten dedicated owned-loopback CLI test-only sessions passed 280/280**, including index-reuse refusal and independent fixture postconditions, but **no general browser-action API** exists and immutable page identity, restart and host gates remain NOT RUN. [B2.1 proof](evidence/MAPLE_B21_SERIAL_SESSION_RELIABILITY_20261102.md). [Canonical state](PROJECT_STATE.md).
 
-SDB presents a task-relevant, parent-linked *n-ary* UIA Control View snapshot to an external planner. Desktop Commander invokes the local one-shot inspector and returns the JSON through the existing connected-tool channel. There is **no HTTP API**, action endpoint, daemon or live event stream yet.
 
-The first version uses a flat `elements` array to avoid deep JSON nesting. Every element's `parentId` points to another element in **the same snapshot**; `n0` is the foreground window.
+## Maple safe-entry development protocol — non-executing / read-only (2026-11-01)
 
-## 2. Original raw snapshot command (internal primitive)
+The separate `scripts/maple-safe-entry.cjs` helper accepts a single bounded JSON object **only from stdin**, version 1. No arbitrary command, file path, user-app target or model-provided approval field is accepted. Its `capabilities` response also lists **contract-only** browser/window/media session shapes (`contractOnly:true`, `liveDiscovery:false`, `actions:false`). These are synthetic data contracts, not actual device/browser attachment and not permission to act. [Session contract](SESSION_CAPABILITY_LAYER.md).
 
-```powershell
-powershell.exe -NoProfile -File .\scripts\inspect-ui.ps1 -MaxDepth 2 -MaxNodes 40
+```json
+{"version":1,"operation":"repo_status"}
 ```
 
-The raw worker retains `MaxDepth` 0–5 and `MaxNodes` 1–200 (defaults 3 and 80). **Do not invoke this raw command for remote operation:** it has no wall-clock timeout. The supported bounded entry point is described immediately below.
+Implemented `operation` values: `capabilities`, `route` (known task classifications only), `repo_status`, `verify_policy` (only `P1B`/`P1D`), `run_checks` (four reviewed Maple synthetic/mock suites), `project_health` (same four suites + Git-status-only before/after digest), `target_preflight` (registered **FMS only**, requires exact checkout/branch/HEAD for selection; optional reviewed-files `expectedFingerprint`; no tests executed), and `media_status` (fixed read-only Windows GSMTC Firefox session count/state; no title, URL, tab, media control or playback proof). These commands require exact request keys, bounded input/output and timeouts; `maple.safe-entry/0.1` responses always carry `trustedGrant:false` and `generalActEnabled:false`. The Git-status-only project-health digest does **not** inherit FMS's reviewed-source fingerprint coverage. The route operation classifies risk but cannot grant it. No arbitrary paths, shell command, browser input, cookie access, authorization or broad host action is accepted.
 
-## 2A. Implemented bounded-observer envelope (`0.2.0-m1a`)
+This helper does **not** provide a host-enforced connector boundary or protect against other Desktop Commander functions available to the same ChatGPT session. See [P4/P5 research and auto-routing evidence](evidence/MAPLE_SAFE_ROUTING_20261101.md). Production Maple `act` remains denied.
 
-The supported entry point for connected ChatGPT/remote-tool invocations is now:
+## Transport and safety
+
+A normal ChatGPT Web conversation invokes a local PowerShell CLI through Desktop Commander. The supported `scripts/observe-ui.ps1` wrapper starts a separate read-only UIA process, checks its schema, limits its runtime, and returns a sanitized JSON result. There is no web listener, unattended background agent or LLM API.
 
 ```powershell
-powershell.exe -NoProfile -File .\scripts\observe-ui.ps1 -MaxDepth 2 -MaxNodes 40 -TimeoutMs 8000
+cd E:\Projects\SemanticDesktopBridge
+.\scripts\observe-ui.ps1 -MaxDepth 2 -MaxNodes 40 -TimeoutMs 8000
 ```
 
-Parameters: `MaxDepth=0..5`, `MaxNodes=1..200`, `TimeoutMs=250..60000`. The private `InternalTestCase` argument selects bundled synthetic fault cases only; it is for QA, **not** an agent action capability.
+The raw `scripts/inspect-ui.ps1` is for internal use only; it has no hard wall-clock deadline.
 
-The wrapper starts the existing read-only inspector as an isolated Windows PowerShell subprocess. A hard deadline stops the child; stdout and stderr are asynchronously drained in memory without logging UI data. The wrapper returns **one JSON object**, even when the child exits unexpectedly, times out, produces malformed JSON, or violates the snapshot/privacy contract.
-
-**Success shape:**
+## Response envelope
 
 ```json
 {
-  "contractVersion": "0.2.0-m1a",
+  "contractVersion": "0.2.0-m1b",
   "ok": true,
   "status": "ok",
-  "elapsedMs": 2029,
+  "elapsedMs": 2590,
   "worker": { "pid": 1234, "exited": true },
-  "observation": { "schemaVersion": "0.1.0", "snapshotId": "example", "elements": [] },
+  "observation": {
+    "schemaVersion": "0.2.0",
+    "snapshotId": "new-opaque-id-per-observation",
+    "source": "windows-uia-control-view",
+    "window": {
+      "processName": "example",
+      "processId": 100,
+      "handle": 200,
+      "processStartUtcTicks": 638000000000000000,
+      "scopeApplied": false,
+      "scopeMatched": null
+    },
+    "privacy": {
+      "screenshotsCaptured": false,
+      "fieldValuesRead": false,
+      "controlNames": "action-controls-only",
+      "passwordFieldsRedacted": true,
+      "automationIdsRead": false
+    },
+    "limits": { "maxDepth": 2, "maxNodes": 40 },
+    "stats": {
+      "nodeCount": 1,
+      "skippedNodes": 0,
+      "truncated": false,
+      "depthLimited": true
+    },
+    "elements": [
+      {
+        "id": "n0", "parentId": null, "depth": 0,
+        "siblingIndex": 0, "role": "Window", "label": null,
+        "enabled": true, "focused": false, "offscreen": false,
+        "password": false, "patterns": [],
+        "sameParentRoleLabelCount": 1, "ambiguous": false
+      }
+    ]
+  },
   "error": null
 }
 ```
 
-The success example is schematic: a real `observation` contains the entire validated 0.1.0 structure, including at least one root node. A `worker.pid` is diagnostic metadata, not an action target.
+This JSON is illustrative, not a captured Windows state. The actual response also includes `observedAtUtc`. A `scopeApplied=false` observation is **not evidence of an authorization grant**.
 
-**Failure shape:**
+## Explicit foreground scope
+
+Observations default to the **foreground window only**, with no arbitrary background-window collection. To require the same window identity on a later read, send **all three** parameters observed previously:
+
+```powershell
+.\scripts\observe-ui.ps1 -ExpectedProcessId 100 -ExpectedWindowHandle 200 -ExpectedStartUtcTicks 638000000000000000
+```
+
+These sample values are placeholders, not functional IDs. A missing scope field or mismatched process, HWND or process start time produces `status=blocked`, `error.code=window_scope_mismatch`. A foreground switch during sampling yields `window_changed`. No process or window handle is a permanent identifier, and checking identity still does **not** authorize an input action.
+
+A later exact-match read is not guaranteed to succeed: normal Windows focus changes are allowed to invalidate the scope. Caller should stop and re-evaluate, not fall back to a different foreground target.
+
+## Semantic metadata
+
+Each node has a snapshot-scoped `nX` ID, parent ID, depth, sibling index, type/role, enabled/focused/offscreen states, and a limited label for Button/MenuItem/TabItem/CheckBox/RadioButton only (up to 80 chars). Textbox values, document content, list item names, screenshots, and automation IDs are not read.
+
+`patterns` lists discovered UIA **capability hints** for supported roles (Invoke, Toggle, ExpandCollapse, SelectionItem, Value); it is not an executable command list. Availability may vary across UI providers, and no pattern value is fetched.
+
+`sameParentRoleLabelCount` and `ambiguous` flag repeated labeled controls of the same role under the same captured parent. This is only a **local, partial-tree ambiguity signal**. `ambiguous=false` is NOT proof of a safe, unique target.
+
+`truncated` covers the node budget; `depthLimited` indicates the requested depth limit may omit descendants. Some providers virtualize/hide elements. `skippedNodes` counts provider/metadata exceptions. No field can guarantee complete UI coverage.
+
+## Failure semantics
+
+The wrapper returns `status=ok` and `observation` on success, `status=blocked` for window identity mismatch/change, or `status=error` for an inaccessible window and worker errors. Errors include `window_scope_mismatch`, `window_changed`, `window_unavailable`, `worker_timeout`, `worker_stream_timeout`, `worker_failed`, `worker_no_output`, `output_limit_exceeded`, `invalid_json`, `invalid_observation`, `worker_start_failed`, `worker_cleanup_failed`. Child stderr is not sent to ChatGPT.
+
+The parent enforces a time limit and rejects more than 98,304 UTF-8 bytes, though stdout is temporarily buffered in memory. Windows Job Object process-tree cleanup and forced parent termination are not fully tested.
+
+## Future action protocol — NOT IMPLEMENTED
+
+A future M2/M3 action must require a task-specific approval, app/window grant, fresh re-resolution, operation allowlist, timeout, and testable postcondition. A snapshot node ID, matching HWND or advertised UIA pattern alone **never** authorizes an action. No click/type/SetValue APIs exist yet.
+
+## Evidence and status
+
+[M1-A tests](evidence/M1A_RESULTS.md) are 8/8 passing after the schema upgrade. [M1-B partial evidence](evidence/M1B_PROGRESS.md) documents four negative-scope passes and unverified foreground-retry/duplicate-field integration.
+
+---
+
+# Maple local CLI contract v4 — P1 READ-ONLY IMPLEMENTED
+
+**Implementation:** `scripts/maple-cli.ps1` uses the already installed Microsoft WinApp CLI v0.7.1 through a bounded subprocess; `maple.cli/0.1` is the output schema. The path is ordinary ChatGPT Web -> existing Desktop Commander Remote -> this local PowerShell process. No OpenAI API, Codex, MCP service or new chatbot. The existing SDB `0.2.0-m1b` observer above is unchanged. **No approval-grant backend or action executor is implemented.**
 
 ```json
 {
-  "contractVersion": "0.2.0-m1a",
-  "ok": false,
-  "status": "error",
-  "elapsedMs": 779,
-  "worker": { "pid": 1234, "exited": true },
-  "observation": null,
-  "error": { "code": "worker_timeout", "message": "The UI observation exceeded the deadline." }
+  "schemaVersion": "maple.cli/0.1-draft",
+  "taskId": "example-task",
+  "operation": "inspect",
+  "target": {"expectedProcessId": 123, "expectedWindowHandle": 456, "expectedStartUtcTicks": 638000000000000000},
+  "scope": {"maxNodes": 40, "maxDepth": 2, "timeoutMs": 8000},
+  "grant": null
 }
 ```
 
-Implemented error codes: `worker_timeout`, `worker_stream_timeout`, `worker_failed`, `worker_no_output`, `output_limit_exceeded`, `invalid_json`, `invalid_observation`, `worker_start_failed`, and `worker_cleanup_failed`. A `temporary_cleanup_failed` message remains in the implementation's code table but is not emitted by the current in-memory capture path. Output-stream draining has bounded waits; a descendant that keeps a pipe open is reported as an error, not waited on indefinitely. Error text is deliberately generic; child stderr is **never forwarded** to the model.
+**The JSON request above is a conceptual contract, not the CLI input format.** The implemented P1 entry point accepts PowerShell parameters: `-Operation inspect|find|act`, required `-ExpectedProcessId`, `-ExpectedWindowHandle`, `-ExpectedStartUtcTicks`, `-Role` and `-Label` for find/dry-run, optional `-IncludeLabels`, and `-MaxDepth 1..3`, `-MaxNodes 1..60`, `-TimeoutMs 500..15000`. Defaults: depth 3, nodes 40, deadline 8000 ms. Foreground exact identity is rechecked before, after and following parsed observation. P1 `act` without `-DryRun` is BLOCKED before any WinApp invocation; `act -DryRun` only searches and returns `DRY_RUN_BLOCKED` with no granted authority and no effect. `verify` and `stop` do not exist yet. User-supplied UI text or a cached snapshot ID never authorizes input.
 
-Safety constraints: wrapper enforces a 98,304-byte UTF-8 response limit **after** reading stdout, which is currently buffered in memory; the worker can still emit more bytes temporarily. No action methods, user-approval system, window targeting or task execution exist yet. Child cleanup has tests; unexpected termination of the parent process and some COM edge cases remain untested. A raw invocation of `inspect-ui.ps1` bypasses this deadline.
+**P1B advisory plan (implemented 2026-10-31):** `-Operation plan -TaskId <UUID> -ActionKind Toggle|Select|Invoke -ExpectedOutcome <typed-outcome> -Role <role> -Label <exact-label>` plus full target scope. The read-only WinApp snapshot is checked for one candidate, age at most 5000ms, matching target identity, no node truncation and a compatible role/action/expected-outcome pair. Pure evaluator: `scripts/maple-plan-policy.ps1`. Valid preview returns `status=REVIEW_REQUIRED`, `authorization=NOT_AVAILABLE`, `execution=NONE` and a 10-second **advisory** `planId`. A plan ID, target fingerprint or task ID is NEVER an approval. Incomplete and ambiguous results are blocked. The simulated stop/takeover/dialog/replay flags in the offline policy tests are **not connected to live OS signals**. No grant issuer, postcondition verifier or action execution exists. See [P1B evidence](evidence/P1B_PLAN_POLICY_20261031.md).
 
-## 3. Implemented snapshot schema (illustrative sample)
+**Implemented P1 output:** `schemaVersion, operation, status, errorCode, snapshotId, observedAtUtc, source, target, coverage, elements, matchCount, ambiguous, authorization, execution, elapsedMs`. Only action-control roles are serialized (Button/MenuItem/TabItem/CheckBox/RadioButton), with per-node `id, role, label, depth, parentId`; labels are **null by default** and `-IncludeLabels` must be explicitly requested. There is no textbox value, window title, screenshot, browser content, arbitrary WinApp field, raw stderr or document text in P1 output. Allowed statuses: `OBSERVED`, `CANDIDATE_ONLY`, `AMBIGUOUS`, `NOT_FOUND_IN_SCOPE`, `INCOMPLETE`, `DRY_RUN_BLOCKED`, `BLOCKED`. `contentsComplete=false` always, even if the bounded tree was not truncated; `CANDIDATE_ONLY` never proves global uniqueness or consent. Snapshot IDs and `nX` references are ephemeral and untrusted for future actions. Raw WinApp stdout is size-capped at 192 KiB; sanitized result at 16 KiB, and output/operation deadlines are bounded. No action terminal status `VERIFIED` is possible in P1.
+
+Browser scope is per managed profile/origin. Playwright-managed Firefox is possible; attachment to a random existing personal Firefox tab is not guaranteed. Version mismatches, privacy violations, wrong focus, stale snapshots, duplicate controls and unexpected modal dialogs fail closed. No universal shell or arbitrary canvas coordinate action is part of this draft.
+
+## P3 browser test receipt — isolated loopback only
+
+`scripts/test-maple-p3-browser.cjs` implements only a disposable **fixture-only** managed Chromium proof. Options: `--mode probe|submit` (defaults to probe), and `--permit-fixture-submit` (required for the fixed synthetic submit operation). The browser is launched with an empty nonpersistent profile and permissionless context. A loopback-only ephemeral server provides `/form` and `/api/drafts`; requests outside its exact dynamic origin/path are aborted before reaching any website. This is **not** an OS network sandbox.
+
+Both modes return short JSON: `suite, mode, status, errorCode, attemptedSubmission, postconditionVerified, fixtureSavedCount, originScope, blockedExternalRequests, usedPersonalBrowserProfile, checksPassed, checksFailed`. `FIXTURE_VERIFIED` is returned only after verifying the *fixture server state* independently of DOM status, with no blind retry. On uncertain post-submit failure, the status is `UNKNOWN_AFTER_POSSIBLE_SUBMIT` and the caller must not assume the action did not occur. No raw DOM, screenshots, sessions or credentials are emitted.
+
+**Verified gate:** 20/20 independent synthetic form trials, 400/400 checks; duplicate/stale target rejection, external-request abort and idempotency 409. P3 neither modifies the existing disabled Maple `act` command nor supports personal Firefox-tab attachment, real websites or generic URL navigation. [P3 evidence](evidence/P3_ISOLATED_BROWSER_20261031.md).
+
+## P2 fixture-only TogglePattern test receipt
+
+The **only** executable Windows action in P2 lives in `scripts/test-maple-p2-fixture-toggle.ps1`, a non-production test runner that launches and verifies its own fixed WPF fixture. It accepts `-Mode Probe|Toggle`, `-Trials 1..20`, `-PermitFixtureToggle` and an optional `-PermitOwnedFixtureActivation`. It takes **no user-supplied HWND, PID, application path or control selector**. The general `maple.cli/0.1 act` operation is still disabled.
+
+The test response includes `status=PROBE_VERIFIED|FIXTURE_VERIFIED|BLOCKED|UNKNOWN_AFTER_POSSIBLE_INPUT`, `requestedTrials`, `completedTrials`, `postconditionsVerified`, attempted fixture UIA operations and owned-fixture focus attempts. Never interpret `FIXTURE_VERIFIED` as authorization for arbitrary Windows applications. Unknown effects are not retried. [P2 evidence](evidence/P2A_WPF_TOGGLE_20261031.md).
+
+## P1D test-only broker state contract
+
+`tests/broker-state-model.ps1` and `scripts/test-maple-broker-model.ps1` define an **offline** `maple.broker-test/0.1` simulation. It is deliberately not callable through `maple-cli.ps1`, Desktop Commander as a live approval issuer, or a listening service. Synthetic intents carry `taskId, planId, PID, HWND, processStartUtcTicks, selector.role, labelFingerprint, proposedAction, expectedOutcome, snapshotId, previewExpiresAtUtc`. In-memory registration binds these fields; simulated review and reservation can happen only once. Simulated terminal states distinguish outcome match, mismatch and UNKNOWN, but none reflect actual OS input.
+
+Every result states `authorization=SIMULATED_ONLY`, `execution=NONE` and `capabilityIssued=false`. This is **not** a token, credential or durable ledger. Four concurrent in-process test claims are serialized; cross-process/restart guarantees are NOT established. See [P1D results](evidence/P1D_BROKER_BOUNDARY_20261031.md).
+
+## P1C local review receipt — no approval authority
+
+`scripts/maple-local-review.ps1` accepts `-Mode Validate|Prompt` and requires the P1B plan parameters (task UUID, exact target PID/HWND/process start, role, label, action, expected outcome). It internally runs the existing scoped `plan` before returning or showing its own local review window. The response schema `maple.review/0.1` exposes `status`, `errorCode`, `mode`, `taskId`/`planId` if validated, `expiresAtUtc`, `elapsedMs` and these immutable denial-of-authority fields:
+
+```json
+{"authorization":"NOT_ISSUED","execution":"NONE","reviewIsExecutionGrant":false}
+```
+
+The only positive statuses are `PREVIEW_VALIDATED` (no dialog) and `REVIEW_NOTED` (local review button activated, **not authenticated human consent**). `EXPIRED`, `CANCELLED` and `BLOCKED` do not create grants. No action path consumes this receipt. This is not sufficient for P2: future post-dialog target revalidation, trusted issuer, cancellation and verification are still missing. [P1C evidence](evidence/P1C_LOCAL_REVIEW_20261031.md).
+
+---
+
+# Historical v3 cross-device task protocol (NOT IMPLEMENTED)
+
+
+
+**Draft:** `maple.task/0.1-draft` as of 2026-10-31. This is a distinct **logical task contract** from SDB's implemented Windows-only UIA snapshot `0.2.0` / wrapper `0.2.0-m1b` above. No Maple HTTP server, MCP client, agent, device keys or action endpoint exists.
+
+## Logical request (illustrative, not a callable endpoint)
 
 ```json
 {
-  "schemaVersion": "0.1.0",
-  "snapshotId": "example-single-snapshot-id",
-  "observedAtUtc": "2026-10-30T00:00:00.0000000Z",
-  "source": "windows-uia-control-view",
-  "window": { "processName": "notepad", "processId": 1234 },
-  "privacy": {
-    "screenshotsCaptured": false,
-    "fieldValuesRead": false,
-    "controlNames": "action-controls-only",
-    "passwordFieldsRedacted": true
-  },
-  "limits": { "maxDepth": 2, "maxNodes": 40 },
-  "stats": { "nodeCount": 2, "skippedNodes": 0, "truncated": false },
-  "elements": [
-    { "id": "n0", "parentId": null, "depth": 0, "role": "Window", "label": null, "enabled": true, "focused": false, "offscreen": false },
-    { "id": "n1", "parentId": "n0", "depth": 1, "role": "Button", "label": "Close", "enabled": true, "focused": false, "offscreen": false }
-  ]
+  "protocolVersion": "maple.task/0.1-draft",
+  "taskId": "task-demo-001",
+  "actionId": "action-demo-001",
+  "idempotencyKey": "demo-idempotency-key",
+  "originDeviceId": "paired-android-id",
+  "targetDeviceId": "paired-windows-id",
+  "capability": "windows.system.memory.read",
+  "capabilityVersion": 1,
+  "arguments": {},
+  "issuedAtUtc": "2026-10-31T06:00:00Z",
+  "expiresAtUtc": "2026-10-31T06:01:00Z",
+  "grantRef": "target-verified-grant-reference"
 }
 ```
 
-The above is a *shape example*, not a captured state or guaranteed Notepad control layout.
+These strings are **placeholders** and neither secret nor credentials. Actual transport-layer authenticated device identity/signature, canonical parameter binding, deduplication ledger and capability authorization must be specified and tested before action implementation. Do not trust a self-declared `grantRef`; the target verifies its own grants. Action IDs are not proof of permission or execution.
 
-### Field meanings
+## Minimum typed capability catalog (proposed)
 
-- `schemaVersion`: immutable contract identifier for parsers.
-- `snapshotId`: new random opaque identifier for each inspection; not an authentication token.
-- `observedAtUtc`: observation timestamp, not proof that the window remains unchanged.
-- `window`: owning foreground process name and PID (PID alone is not a stable identity).
-- `privacy`: declared sampling policy, not a substitute for auditing.
-- `limits`: requested maximum traversal depth and node budget.
-- `stats`: emitted node count, skipped inaccessible nodes, and whether traversal was cut short by node budget.
-- `elements[]`: snapshot-local `id`, `parentId`, depth, UIA role, optional short label, enabled/focus/offscreen flags.
+| Capability | Typed data | Executor and verification |
+|---|---|---|
+| `android.app.launch` | approved package/intent identifier, not arbitrary executable | Android native intent; report verified package foreground only if observable, otherwise HANDOFF |
+| `android.phone.dial.prepare` | explicit selected number/contact reference, not bulk contacts | Android ACTION_DIAL; result HANDOFF to dialer, NEVER connected-call claim |
+| `android.status.read` | enumerated non-sensitive status keys | Device OS API result with source/units/time or UNSUPPORTED |
+| `windows.system.memory.read` | allowed metric enum only | Windows native API or constrained adapter; validated source/units/timestamp |
+| `windows.app.launch` | approved app identity and fixed arguments | Safe native launch, postcondition or HANDOFF/UNKNOWN |
+| `windows.media.play` | restricted playback target/mode | OS/browser media adapter; verify session playing if available |
+| `ui.inspect` | target app/session and bounded scope | Platform-specific UIA/Accessibility; no raw secret values by default |
+| `ui.action` | adapter-specific verified target + allowlisted action | **NOT MVP**, requires fresh scoped resolution and UI safety gates |
 
-Only the following roles may currently carry a label: `Button`, `MenuItem`, `TabItem`, `CheckBox`, `RadioButton`; label is limited to 80 characters and omitted for password controls. **Do not assume labels are safe**: even an action label can contain private information. Textbox values and content-item names are not read.
+Never expose `shell.execute`, raw PowerShell, generic file access, `adb shell`, unrestricted MCP command or browser DevTools CDP as a default AI-proposed capability.
 
-### Known limitations
+## Result and lifecycle semantics (proposed)
 
-- `truncated=false` does not mean all invisible/virtual controls were discovered; depth caps and provider failures can omit content.
-- Elements can become stale immediately after sampling. ID `n7` in snapshot A is unrelated to `n7` in B.
-- A `role` alone does not imply any action is supported; the implemented snapshot contains **no action affordance list**.
-- The raw inspector can still throw an exception instead of returning JSON. The supported `observe-ui.ps1` wrapper converts worker errors into the structured 0.2.0-m1a error envelope.
+- Task transitions: `RECEIVED -> AUTHORIZED/NEEDS_APPROVAL -> DISPATCHED -> RUNNING -> VERIFYING -> terminal`.
+- Terminal: `VERIFIED | HANDOFF | BLOCKED | UNSUPPORTED | FAILED | UNKNOWN | CANCELED | EXPIRED`. No `VERIFIED` merely on HTTP 200, process exit 0 or return from startActivity.
+- Target returns task/action IDs, terminal/transition status, bounded duration, matched capability/version, verifier kind, sanitized evidence/limitations, and typed error code. Retain short redacted receipt locally; never persist full app UI/clipboard by default.
+- All decisions that affect device state happen after target-side check of pairing, grant, target ID, expiry, nonce and idempotency before execution. Authorization is not supplied by the model.
+- A durable target task ledger reconciles reconnects; `UNKNOWN` after possible side effect must not lead to blind retry. Idempotent status reads may retry with a bounded backoff.
+- User confirmation for sensitive actions binds the precise action, device, parameters and short expiry; user cancellation prevents new steps and attempts safe interruption but cannot reverse finished external actions.
+- Device offline: local native capabilities still work. Remote commands expire or require explicit resubmit; no deferred surprise call/app launch. Android background-launch restrictions may require notification tap.
+- UI adapter observations include scope, target package/process, freshness and provenance. SDB `nX` snapshot IDs are ephemeral; always re-resolve and verify intended target before later input. No stable UI reference guaranteed across app redraws.
 
-## 4. Candidate v0.2 extension — NOT IMPLEMENTED
+## Compatibility and test requirements
 
-Proposed additions after security and target tests: `windowInstance` with a short-lived identity, `capabilities` for proven UIA patterns, explicit `appScope`, `error` codes, `snapshotRevision` and local timeouts. A future state delta must state which snapshot it depends on and fall back to a complete resync if an event is lost.
+Version negotiation rejects unknown mandatory capability and incompatible schema; additive optional fields are allowed only with explicit compatibility tests. The same logical request can use local invocation, a LAN private channel, a supported hosted MCP route or later outbound relay, but the target enforces identical policy across all.
 
-### Proposed dry-run request (not an existing endpoint)
-
-```json
-{
-  "protocolVersion": "0.2-draft",
-  "kind": "resolveTarget",
-  "taskId": "test-task",
-  "expectedSnapshotId": "snapshot-from-current-inspection",
-  "target": { "nodeId": "n4", "expectedRole": "Button", "expectedLabel": "Open" },
-  "mode": "dry-run"
-}
-```
-
-`nodeId` alone must never authorize an action. Resolver rules: verify app/window, recapture or re-resolve target, check ambiguity and enabled state, and refuse if stale or mismatched.
-
-### Proposed execution envelope (Phase 3+, not implemented)
-
-A permission-bound instruction must include an approved task, action ID, app scope, target expectation, allowed operation, finite timeout, and postcondition; actions must be idempotent when feasible, and fail closed on ambiguity. Separate authorization is required for deleting, overwriting, sending, payment, credentials and system modifications.
-
-## 5. Protocol evolution rules
-
-- Changes to existing fields or semantics require a new version and contract tests.
-- Additive optional fields can be supported only with backwards-compatible parsers.
-- Use structural IDs, not absolute pixel positions, for supported semantic actions.
-- Never embed screenshots, raw clipboard contents, field values, secrets, network tokens or full document contents in default snapshots.
-- Instrument local size/latency and avoid optimization by assumption.
-
-See [Security](SECURITY.md) and [Test plan](TEST_PLAN.md).
+First real tests: Android installed-app native launch/dialer HANDOFF and authenticated Android->Windows RAM read; later Windows->Android and independently mobile-data cross-network. Negative tests for replay, revoked device, expired approval, wrong target, lost transport, unexpected foreground and user stop are mandatory. See [ROADMAP](ROADMAP.md) and [RELEASE_GATES](RELEASE_GATES.md).

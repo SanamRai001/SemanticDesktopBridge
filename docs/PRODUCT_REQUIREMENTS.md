@@ -1,83 +1,35 @@
-# SDB product requirements (PRD)
+# Maple MVP product requirements — productivity first (2026-11-05)
 
-**Status:** baseline specification (not a claim of implementation)
-**Owner:** SanamRai001 personal project
-**Working repository:** `E:\Projects\SemanticDesktopBridge`
-**Updated:** 2026-10-30
+> **November 21 update.** The dated outcomes below preserve the original product brief. The personal-agent target now includes owner-controlled memory, Windows CLI and desktop operation, selected-browser control and verified visual feedback. The [roadmap](ROADMAP.md) owns delivery order, the [architecture](ARCHITECTURE.md) owns runtime choices and [project state](PROJECT_STATE.md) records evidence. Desktop Commander is a transitional adapter.
 
-## The problem
+## Promise
 
-A regular ChatGPT Web conversation can reason about desktop tasks using a connected tool, but taking and transferring screenshots after every action is costly, repetitive and privacy-sensitive. Windows applications expose some task-relevant information through accessibility APIs, native APIs and browser DOMs. SDB will convert that information into compact, safe, actionable observations.
+The owner gives Maple a goal in a ChatGPT conversation. Maple can recall the requested project, choose a supported interface, perform the task on Windows, and verify the result. Coverage grows by verified tasks across PowerShell, files and Git, browser sessions, desktop controls and selected-screen observation. A known job can continue under its local worker. Independent reasoning after the chat closes and Android voice are later decisions.
 
-## Product goal
+## Seven MVP user outcomes and acceptance
 
-Enable a user to ask **this normal ChatGPT Web conversation** to perform approved Windows workflows using Desktop Commander as the existing transport and a local executor for deterministic steps. The local executor must not silently become an unrestricted remote-control service.
+1. **Applications:** Discover a requested installed/running app and establish its real supported interface; inspect/select exact window, perform one task-scoped approved operation and verify the effect. App presence is not control proof.
+2. **Developer workflows:** Inspect Git and relevant code, diagnose a concrete fault, make authorized scoped edits and verify with appropriate checks. Never auto-commit/push/deploy.
+3. **Browser:** Navigate, fill and submit a permitted workflow using supported API/Playwright or site interface with exact origin and independent persisted result.
+4. **Visual:** Explain a permitted selected window/region using real transferred screenshot only when structured data is insufficient; avoid unnecessary private data.
+5. **Music:** Identify the requested media, play/pause/resume and verify player source/state, not guessed audio audibility.
+6. **Multi-step tasks:** Coordinate bounded app/browser/developer steps with stop, checkpoints and accurate VERIFIED/PARTIAL/BLOCKED/FAILED/UNKNOWN receipts, including failed and uncertain effects.
+7. **Android Voice (conditional):** Verify real phone-to-Windows tool invocation and spoken response when reliable; do not block text-first productivity on unsupported or slow Voice.
 
-## Primary users and use cases
+**Safety is cross-cutting, not postponed:** scope each request and preserve unrelated work; consequential actions require approval; Power's broad execution access is not a secure host boundary. App API > supported browser DOM > UIA/WinApp > specially approved visual interaction. Never bypass UAC, passwords, account authentication, protected applications or anti-automation controls. Native independence and hardened multi-user packaging are post-MVP goals.
 
-- The device owner: inspect the current application, find a relevant control, request a safe and verified action.
-- Files: locate a user-authorized document or project using metadata, then open it after the appropriate permission check.
-- Applications: navigate File Explorer, a browser, a developer tool, or a media editor through the best available adapter.
-- Repetitive work: execute approved, bounded action sequences locally, with a concise result and escalation on ambiguity.
-- Research: measure whether semantic observation is more efficient than screenshot-first automation.
+## Quality and UX invariants
 
-## Essential requirements
+- State transitions: BLOCKED (denied before effect), VERIFIED (independent postcondition), PARTIAL, FAILED, UNKNOWN or NOT_VERIFIED. Give user-visible target, uncertainty, proof and elapsed time. One request yields one bounded receipt.
+- Never claim a user-app task complete from an HTTP 200, process launch, UI toast, fixture PASS or screenshot alone.
+- Keep API/commands narrowly typed, client payloads small, secrets redacted, timeouts/cancellation bounded. Avoid arbitrary shell/paths, credentials, unlimited screenshots, silent retry and privileged desktop bypass.
+- Release requires real task completion across at least three distinct application surfaces, truthful negative cases and independently verified postconditions. Measure end-to-end task success/latency and only run repeated benchmarks when risk or instability warrants them.
+- No separate Android app, local LLM, new backend, always-on microphone, broad unattended controller, Photoshop/CapCut editing framework or second permanent plugin without a demonstrated need and explicit decision.
 
-| ID | Requirement | Priority | First planned phase |
-|---|---|---|---|
-| R-01 | Read-only inspection of foreground application in bounded JSON | Must | 1 (prototype implemented) |
-| R-02 | No screenshot or text-field value needed for semantic controls | Must | 1 (basic implementation) |
-| R-03 | Stable schema version and snapshot-scoped element references | Must | 1 / 2 |
-| R-04 | Explicit app/session scope, consent, and minimization before wider access | Must | 2 |
-| R-05 | Dry-run target resolution with stale-target and ambiguous-target rejection | Must | 2 |
-| R-06 | Approved semantic UI actions with pre/postconditions | Must | 3 |
-| R-07 | Timeout and cancellation of potentially hung UIA workers | Must | 1 (pending) |
-| R-08 | Privacy-aware logs and redaction of sensitive UI information | Must | 2 |
-| R-09 | Browser DOM/native API integration where it improves reliability | Should | 4 |
-| R-10 | Optional targeted visual fallback for inaccessible custom UI | Should | 4 |
-| R-11 | Locally batched, bounded workflows with escalation | Should | 4 |
-| R-12 | Benchmarking against screenshots and existing automation libraries | Must | 1–4 |
+**Execution sequence:** [ROADMAP](ROADMAP.md). **Current evidence:** [PROJECT_STATE](PROJECT_STATE.md). **Hard release criteria:** [RELEASE_GATES](RELEASE_GATES.md).
 
-## Non-goals
+---
 
-- Replacing ChatGPT, maintaining a second reasoning model, or assuming a Plus subscription provides an LLM API.
-- Circumventing Windows login, UAC secure desktop, application protection, or consent.
-- Unrestricted remote shell access from an untrusted UI instruction.
-- Guaranteed operation of every Windows application.
-- Full desktop streaming, hidden persistence, or unsupervised startup.
-- Copying Orbit's private implementation without permission.
+---
 
-## Project milestones
-
-**Note:** The **canonical accepted v2 delivery plan** is [Delivery plan](DELIVERY_PLAN.md), starting with new **M0.5** early reuse/feasibility testing, then M1–M4 for the MVP and M5–M8 for bounded V1. This section is an earlier high-level MVP summary; the detailed v2 gates and scope take precedence. See [Feature catalog](FEATURE_CATALOG.md), [M0.5 checklist](M0_5_EXECUTION.md) and [Release gates](RELEASE_GATES.md).
-
-**M0 (done):** private GitHub repository, isolated Windows checkout, architecture notes, first observer and smoke test.
-
-**M0.5 (complete, limited):** compared SDB's small native fixture snapshot against commit-pinned Windows-MCP in read-only stdio mode; selected NATIVE_GAP for scoped observation. See [evidence and decision](evidence/M05_DECISION.md).
-
-**M1 (planned):** harden read-only observation, worker timeout, scoped identities and action affordances; the first real desktop action remains blocked until M2 authorization gates pass.
-
-**M2:** safe target-resolution-only API, explicit scope policies, revalidation and negative tests. No clicks.
-
-**M3:** prove one harmless, approved, verified GUI action from **regular ChatGPT Web** via Desktop Commander and SDB on a disposable test application; enforce human takeover and safe unknown results.
-
-**M4 (MVP):** locally verified bounded multi-step execution for at least two supported workflows at fewer remote round trips and no lower success than a click-by-click baseline. **M5–M8 (V1):** restricted browser/native adapters, optional targeted visual fallback, operational hardening and comparative final evaluation.
-
-Each milestone requires a recorded test result. A feature is not complete because a file exists or code compiles.
-
-## Success and failure criteria
-
-- A supported test app yields valid, bounded JSON without a required screenshot.
-- An invalid, ambiguous or stale target is **rejected**, never guessed.
-- The user explicitly authorizes sensitive or irreversible actions.
-- A hung UI provider or unsupported app fails safely within a configured wall-clock deadline.
-- Median/p95 latency, bytes per observation, remote round trips, task success and wrong-target count are recorded.
-- If SDB is not materially better than Windows-MCP or native tools, prefer integration over duplication.
-
-## Constraints
-
-Use existing connected Desktop Commander on Windows 11. Keep working files on E:. Use free native APIs/OSS when practical. No public network listener or automatically installed background daemon in early phases. Document why any new dependency, fork or elevated privilege is necessary.
-
-## Related documents
-
-[Architecture](ARCHITECTURE.md) · [Protocol](PROTOCOL.md) · [Security](SECURITY.md) · [Test plan](TEST_PLAN.md) · [Roadmap](ROADMAP.md).
+> Historical/conflicting plans were moved to [the non-authoritative planning archive](evidence/MAPLE_PRE_RECONCILIATION_PLANNING_20261105.md). The sections above are the only active contract for this document.
