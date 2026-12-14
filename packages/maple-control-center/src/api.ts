@@ -1,5 +1,15 @@
 // Typed client for Maple's loopback-only Phase 2 Permission Management API.
 // Never stores bootstrap tokens in localStorage; uses HttpOnly SameSite=Strict cookie + X-Maple-Csrf.
+import type {
+  ConfigAiResponse,
+  ConfigEnvelopeResponse,
+  ConfigMcpInboundResponse,
+  ConfigMcpOutboundResponse,
+  ConfigRuntimeResponse,
+  ConfigSecretsResponse,
+  ConfigTunnelsResponse,
+  ConfigWorkspacesResponse
+} from './configContracts';
 
 export type CapabilityDecision = 'allow' | 'ask' | 'deny';
 export type FolderCapability = 'read' | 'write' | 'create' | 'delete' | 'execute' | 'list';
@@ -447,6 +457,41 @@ export class ControlApiClient {
   }
 
   getRuntimeStatus() { return this.request<RuntimeStatusResponse>('GET', '/api/v1/runtime'); }
+
+  // Existing configuration domains. Read-only contracts for now; mutations stay with the
+  // feature that can apply them safely (for example client revocation on the MCP page).
+  getConfig() {
+    return this.request<ConfigEnvelopeResponse>('GET', '/api/v1/config');
+  }
+
+  getConfigRuntime() {
+    return this.request<ConfigRuntimeResponse>('GET', '/api/v1/config/runtime');
+  }
+
+  getAiConfig() {
+    return this.request<ConfigAiResponse>('GET', '/api/v1/config/ai');
+  }
+
+  getTunnelConfig() {
+    return this.request<ConfigTunnelsResponse>('GET', '/api/v1/config/tunnels');
+  }
+
+  listWorkspaces() {
+    return this.request<ConfigWorkspacesResponse>('GET', '/api/v1/config/workspaces');
+  }
+
+  listMcpInboundLinks() {
+    return this.request<ConfigMcpInboundResponse>('GET', '/api/v1/config/mcp/inbound');
+  }
+
+  listMcpOutboundServers() {
+    return this.request<ConfigMcpOutboundResponse>('GET', '/api/v1/config/mcp/outbound');
+  }
+
+  listSecrets(namespace?: string) {
+    const query = namespace ? `?namespace=${encodeURIComponent(namespace)}` : '';
+    return this.request<ConfigSecretsResponse>('GET', `/api/v1/config/secrets${query}`);
+  }
 
   listFolders() {
     return this.request<{

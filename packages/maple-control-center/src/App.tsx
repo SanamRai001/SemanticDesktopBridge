@@ -27,19 +27,9 @@ import {
 import { ProvidersView } from './views/ProvidersView';
 import { RuntimeStatusView } from './views/RuntimeStatusView';
 import { LifecycleControls } from './LifecycleControls';
+import { McpView } from './features/mcp/McpView';
 import { groupGrants, lifetimeLabel, workspaceGrantRemainingLabel, workspaceGrantViewState } from './grantPresentation.ts';
-
-type TabId =
-  | 'runtime'
-  | 'effective'
-  | 'folders'
-  | 'blocks'
-  | 'features'
-  | 'autonomy'
-  | 'grants'
-  | 'tasks'
-  | 'providers'
-  | 'activity';
+import { ADVANCED_NAV_ITEMS, PRIMARY_NAV_ITEMS, type TabId } from './navigation.ts';
 
 interface ConfirmDialogState {
   title: string;
@@ -52,22 +42,6 @@ const CAPABILITIES: FolderCapability[] = ['read', 'write', 'create', 'delete', '
 const BLOCK_KINDS: BlockKind[] = ['path', 'app', 'command', 'domain', 'tool'];
 const FEATURE_STATES: FeatureState[] = ['enabled', 'ask_only', 'disabled'];
 const AUTONOMY_PROFILES: AutonomyProfile[] = ['strict', 'balanced', 'maximum'];
-
-const PRIMARY_NAV_ITEMS: Array<{ id: TabId; label: string }> = [
-  { id: 'runtime', label: 'Overview' },
-  { id: 'tasks', label: 'Tasks' },
-  { id: 'providers', label: 'AI Providers' },
-  { id: 'activity', label: 'Activity' }
-];
-
-const ADVANCED_NAV_ITEMS: Array<{ id: TabId; label: string }> = [
-  { id: 'effective', label: 'Effective Inspector' },
-  { id: 'folders', label: 'Folder Permissions' },
-  { id: 'blocks', label: 'Blocked Resources' },
-  { id: 'features', label: 'Feature Permissions' },
-  { id: 'autonomy', label: 'Autonomy Profiles' },
-  { id: 'grants', label: 'Grants & Clients' }
-];
 
 function decisionBadgeClass(value: string | null | undefined): string {
   const v = String(value || '').toLowerCase();
@@ -297,6 +271,9 @@ export function App() {
             requestConfirm={setConfirmDialog}
             onSessionInvalidated={handleSessionInvalidated}
           />
+        )}
+        {tab === 'mcp' && (
+          <McpView onInfo={showInfo} requestConfirm={setConfirmDialog} />
         )}
         {tab === 'effective' && <EffectiveView onError={showError} />}
         {tab === 'folders' && <FoldersView onError={showError} onInfo={showInfo} requestConfirm={setConfirmDialog} />}
