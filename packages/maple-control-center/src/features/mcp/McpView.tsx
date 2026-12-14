@@ -1,353 +1,703 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, type ClientRecord } from '../../api';
-import { supervisorApi, type SupervisorLifecycleState } from '../../supervisorApi';
-import type { ConfigRuntime, McpInboundLink, McpOutboundServer } from '../../configContracts';
-import { EmptyState, LoadingState, StatusBadge, UnavailableState } from '../../components/AsyncState';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  api,
+  type ClientRecord,
+  type OutboundMcpRuntimeStatus
+} from '../../api';
+import type {
+  ConfigRuntime,
+  McpClientType,
+  McpInboundLink,
+  McpInboundTransport,
+  McpOutboundServer,
+  McpOutboundTransport,
+  TunnelConfig
+} from '../../configContracts';
+import type { ConfirmRequest } from '../../components/ConfirmDialog';
 import {
   clientAccessState,
-  gatewayAvailability,
   inboundPresetState,
   mcpEndpointUrl,
   outboundServerTarget,
   transportLabel
-} from './mcpPresentation.ts';
+} from './mcpPresentation';
 
-type Loadable<T> = { state: 'loading' | 'ready' | 'error'; data: T };
+type McpSubTab = 'outbound' | 'inbound' | 'tunnels';
 
-const EMPTY_CLIENTS: Loadable<ClientRecord[]> = { state: 'loading', data: [] };
-const EMPTY_INBOUND: Loadable<McpInboundLink[]> = { state: 'loading', data: [] };
-const EMPTY_OUTBOUND: Loadable<McpOutboundServer[]> = { state: 'loading', data: [] };
-const LIFECYCLE_TIMEOUT_MS = 8000;
-
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('request_timeout')), ms);
-    promise.then(
-      (value) => { clearTimeout(timer); resolve(value); },
-      (err) => { clearTimeout(timer); reject(err); }
-    );
-  });
-}
-
-function formatTimestamp(value: string | number | null | undefined): string {
-  if (value === null || value === undefined || value === '') return '—';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
+function statusTone(status: string): string {
+  if (status === 'connected') return 'status-text status-allow';
+  if (status === 'connecting') return 'status-text status-ask';
+  if (status === 'error') return 'status-text status-deny';
+  return 'status-text status-neutral';
 }
 
 export function McpView({
+  onError,
   onInfo,
   requestConfirm
 }: {
-  onInfo?: (message: string) => void;
-  requestConfirm: (request: {
-    title: string;
-    description: string;
-    confirmLabel: string;
-    onConfirm: () => Promise<void>;
-  }) => void;
+  onError: (err: unknown) => void;
+  onInfo: (msg: string) => void;
+  requestConfirm: (req: ConfirmRequest) => void;
 }) {
-  const [clients, setClients] = useState<Loadable<ClientRecord[]>>(EMPTY_CLIENTS);
-  const [inbound, setInbound] = useState<Loadable<McpInboundLink[]>>(EMPTY_INBOUND);
-  const [outbound, setOutbound] = useState<Loadable<McpOutboundServer[]>>(EMPTY_OUTBOUND);
-  const [runtime, setRuntime] = useState<Loadable<ConfigRuntime | null>>({ state: 'loading', data: null });
-  const [lifecycle, setLifecycle] = useState<Loadable<SupervisorLifecycleState | null>>({ state: 'loading', data: null });
-  const [refreshedAt, setRefreshedAt] = useState<number | null>(null);
-  const [revokingId, setRevokingId] = useState<string | null>(null);
-  const loadIdRef = useRef(0);
+  const [subTab, setSubTab] = useState<McpSubTab>('outbound');
+  const [loading, setLoading] = useState(true);
+  const [runtimeCfg, setRuntimeCfg] = useState<ConfigRuntime | null>(null);
+  const [clients, setClients] = useState<ClientRecord[]>([]);
+  const [inboundLinks, setInboundLinks] = useState<McpInboundLink[]>([]);
+  const [outboundServers, setOutboundServers] = useState<McpOutboundServer[]>([]);
+  const [outboundStatus, setOutboundStatus] = useState<OutboundMcpRuntimeStatus[]>([]);
+  const [tunnels, setTunnels] = useState<TunnelConfig | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
-  const load = useCallback((): Promise<void> => {
-    const loadId = ++loadIdRef.current;
-    const apply = <R, T>(promise: Promise<R>, setter: (next: Loadable<T>) => void, ready: (value: R) => Loadable<T>, failed: Loadable<T>): Promise<void> => {
-      return promise.then(
-        (value) => { if (loadIdRef.current === loadId) setter(ready(value)); },
-        () => { if (loadIdRef.current === loadId) setter(failed); }
-      );
-    };
+  // One-time provisioned client token reveal (memory only, never persisted)
+  const [provisionedSecret, setProvisionedSecret] = useState<{ clientId: string; token: string } | null>(null);
 
-    setClients((current) => ({ state: 'loading', data: current.data }));
-    setInbound((current) => ({ state: 'loading', data: current.data }));
-    setOutbound((current) => ({ state: 'loading', data: current.data }));
-    setRuntime((current) => ({ state: 'loading', data: current.data }));
-    setLifecycle((current) => ({ state: 'loading', data: current.data }));
+  // Add outbound server form
+  const [outName, setOutName] = useState('');
+  const [outId, setOutId] = useState('');
+  const [outTransport, setOutTransport] = useState<McpOutboundTransport>('stdio');
+  const [outCommand, setOutCommand] = useState('npx');
+  const [outArgs, setOutArgs] = useState('');
+  const [outUrl, setOutUrl] = useState('');
+  const [outEnvVars, setOutEnvVars] = useState('');
+  const [savingOut, setSavingOut] = useState(false);
 
-    // Each section settles independently so one slow dependency cannot hold the whole page.
-    const requests = [
-      apply(api.listClients(), setClients, (res) => ({ state: 'ready', data: res.clients }), { state: 'error', data: [] }),
-      apply(api.getConfigRuntime(), setRuntime, (res) => ({ state: 'ready', data: res.runtime }), { state: 'error', data: null }),
-      apply(api.listMcpInboundLinks(), setInbound, (res) => ({ state: 'ready', data: res.links }), { state: 'error', data: [] }),
-      apply(api.listMcpOutboundServers(), setOutbound, (res) => ({ state: 'ready', data: res.servers }), { state: 'error', data: [] }),
-      apply(
-        withTimeout(supervisorApi.getStatus(), LIFECYCLE_TIMEOUT_MS),
-        setLifecycle,
-        (res) => ({ state: 'ready', data: res.state }),
-        { state: 'error', data: null }
-      )
-    ];
+  // Provision inbound client form
+  const [newClientId, setNewClientId] = useState('');
+  const [newClientName, setNewClientName] = useState('');
+  const [provisioning, setProvisioning] = useState(false);
 
-    return Promise.allSettled(requests).then(() => {
-      if (loadIdRef.current === loadId) setRefreshedAt(Date.now());
-    });
-  }, []);
+  // Add inbound preset form
+  const [presetLabel, setPresetLabel] = useState('');
+  const [presetType, setPresetType] = useState<McpClientType>('claude-code');
+  const [presetTransport, setPresetTransport] = useState<McpInboundTransport>('stdio-http-proxy');
+  const [presetEndpoint, setPresetEndpoint] = useState('http://127.0.0.1:47821/mcp');
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  // Tunnel form
+  const [cfEnabled, setCfEnabled] = useState(false);
+  const [cfUrl, setCfUrl] = useState('');
+  const [cfName, setCfName] = useState('');
 
-  const endpoint = mcpEndpointUrl(runtime.data);
-  const gatewayState = lifecycle.data?.gateway.state || null;
-  const availability = gatewayAvailability(gatewayState);
-  const gatewayTone = availability === 'available' ? 'allow' : availability === 'starting' ? 'ask' : availability === 'unavailable' ? 'deny' : 'neutral';
-  const gatewayLabel = availability === 'available' ? 'Gateway running' : availability === 'starting' ? 'Gateway starting' : availability === 'unavailable' ? 'Gateway stopped' : 'Gateway state unknown';
-
-  function revoke(client: ClientRecord) {
-    requestConfirm({
-      title: 'Revoke MCP client access?',
-      description: `The bearer token for "${client.name}" (${client.clientId}) stops working immediately. Existing grants and OAuth bindings for this client are revoked. This cannot be undone.`,
-      confirmLabel: 'Revoke Client',
-      onConfirm: async () => {
-        setRevokingId(client.clientId);
-        try {
-          const result = await api.revokeClient(client.clientId);
-          onInfo?.(`Client ${client.clientId} revoked${result.revokedGrants ? ` with ${result.revokedGrants} grant(s)` : ''}.`);
-          await load();
-        } finally {
-          setRevokingId(null);
-        }
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [rt, cl, inb, outCfg, outLive, tun] = await Promise.all([
+        api.getConfigRuntime().catch(() => null),
+        api.listClients(),
+        api.listMcpInboundLinks().catch(() => ({ links: [] })),
+        api.listMcpOutboundServers().catch(() => ({ servers: [] })),
+        api.listOutboundMcpStatus().catch(() => ({ servers: [] })),
+        api.getTunnelConfig().catch(() => null)
+      ]);
+      setRuntimeCfg(rt?.runtime || null);
+      setClients(cl.clients || []);
+      setInboundLinks(inb.links || []);
+      setOutboundServers(outCfg.servers || []);
+      setOutboundStatus(outLive.servers || []);
+      if (tun?.tunnels) {
+        setTunnels(tun.tunnels);
+        setCfEnabled(tun.tunnels.cloudflare.enabled);
+        setCfUrl(tun.tunnels.cloudflare.publicUrl || '');
+        setCfName(tun.tunnels.cloudflare.tunnelName || '');
       }
-    });
+    } catch (err) {
+      onError(err);
+    } finally {
+      setLoading(false);
+    }
+  }, [onError]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const liveById = new Map(outboundStatus.map(s => [s.serverId, s]));
+  const endpointUrl = mcpEndpointUrl(runtimeCfg);
+  const connectedCount = outboundStatus.filter(s => s.status === 'connected').length;
+  const totalTools = outboundStatus.reduce((n, s) => n + s.toolCount, 0);
+
+  async function handleAddOutbound(e: React.FormEvent) {
+    e.preventDefault();
+    if (!outName.trim()) return;
+    setSavingOut(true);
+    try {
+      const args = outArgs.trim() ? outArgs.trim().split(/\s+/) : [];
+      const envVarNames = outEnvVars.trim()
+        ? outEnvVars.split(',').map(s => s.trim()).filter(Boolean)
+        : [];
+      await api.upsertMcpOutboundServer({
+        ...(outId.trim() ? { serverId: outId.trim().toLowerCase() } : {}),
+        name: outName.trim(),
+        transport: outTransport,
+        ...(outTransport === 'stdio' ? { command: outCommand.trim(), args } : { endpointUrl: outUrl.trim() }),
+        envVarNames,
+        enabled: true
+      });
+      setOutName('');
+      setOutId('');
+      setOutArgs('');
+      setOutUrl('');
+      setOutEnvVars('');
+      onInfo('Saved outbound MCP server configuration.');
+      await load();
+    } catch (err) {
+      onError(err);
+    } finally {
+      setSavingOut(false);
+    }
+  }
+
+  async function handleOutboundAction(serverId: string, action: 'connect' | 'disconnect' | 'test') {
+    setBusyId(`${serverId}:${action}`);
+    try {
+      if (action === 'connect') {
+        const res = await api.connectOutboundMcp(serverId);
+        onInfo(`Connected '${serverId}' (${res.server.toolCount} tools discovered).`);
+      } else if (action === 'disconnect') {
+        await api.disconnectOutboundMcp(serverId);
+        onInfo(`Disconnected '${serverId}'.`);
+      } else {
+        const res = await api.testOutboundMcp(serverId);
+        onInfo(`Verified '${serverId}' in ${res.latencyMs}ms (${res.toolCount ?? res.status?.toolCount ?? 0} tools).`);
+      }
+      await load();
+    } catch (err) {
+      onError(err);
+      await load();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleProvisionClient(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newClientId.trim()) return;
+    setProvisioning(true);
+    try {
+      const res = await api.provisionClient({
+        clientId: newClientId.trim(),
+        name: newClientName.trim() || newClientId.trim()
+      });
+      setProvisionedSecret({ clientId: res.client.clientId, token: res.oneTimeToken });
+      setNewClientId('');
+      setNewClientName('');
+      onInfo(`Provisioned MCP client '${res.client.clientId}'. Copy the one-time token now.`);
+      await load();
+    } catch (err) {
+      onError(err);
+    } finally {
+      setProvisioning(false);
+    }
+  }
+
+  async function handleAddPreset(e: React.FormEvent) {
+    e.preventDefault();
+    if (!presetLabel.trim()) return;
+    try {
+      await api.upsertMcpInboundLink({
+        label: presetLabel.trim(),
+        clientType: presetType,
+        transport: presetTransport,
+        endpointUrl: presetEndpoint.trim() || null,
+        enabled: true
+      });
+      setPresetLabel('');
+      onInfo('Saved inbound MCP connection preset.');
+      await load();
+    } catch (err) {
+      onError(err);
+    }
+  }
+
+  async function handleSaveTunnels(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await api.updateTunnelConfig({
+        primary: 'cloudflare',
+        cloudflare: {
+          enabled: cfEnabled,
+          tunnelName: cfName.trim() || null,
+          publicUrl: cfUrl.trim() || null
+        }
+      });
+      onInfo('Updated tunnel configuration.');
+      await load();
+    } catch (err) {
+      onError(err);
+    }
   }
 
   return (
-    <section aria-labelledby="mcp-page-heading">
+    <div className="section-stack">
       <div className="page-header">
         <div>
-          <h2 id="mcp-page-heading">MCP</h2>
-          <p>Live inbound client access, plus saved MCP configuration records.</p>
+          <h2>MCP &amp; Integrations</h2>
+          <p>
+            Manage Maple&apos;s inbound MCP endpoint for AI clients, connect external outbound MCP servers under Maple&apos;s central policy, and configure remote tunnels.
+          </p>
         </div>
-        <button type="button" className="btn" onClick={() => void load()}>
+        <button type="button" className="btn" onClick={() => void load()} disabled={loading}>
           Refresh
         </button>
       </div>
 
-      <div className="card">
-        <div className="section-heading">
-          <div>
-            <h3>Inbound MCP runtime</h3>
-            <p className="muted">Loopback Streamable HTTP endpoint with per-client Bearer authentication.</p>
-          </div>
-          <StatusBadge tone={gatewayTone}>{gatewayLabel}</StatusBadge>
+      {/* Summary Strip */}
+      <div className="kpi-strip">
+        <div className="kpi-cell">
+          <div className="kpi-label">Inbound Endpoint</div>
+          <div className="kpi-value mono" style={{ fontSize: 13.5 }}>{endpointUrl || 'http://127.0.0.1:47821/mcp'}</div>
+          <div className="kpi-meta">Loopback-only Hub MCP listener</div>
         </div>
-
-        <dl className="mcp-status-grid">
-          <div>
-            <dt>Local endpoint</dt>
-            <dd className="mono">
-              {runtime.state === 'error'
-                ? 'Unavailable'
-                : endpoint || (runtime.state === 'loading' ? 'Loading…' : 'Not configured')}
-            </dd>
+        <div className="kpi-cell">
+          <div className="kpi-label">Active Inbound Clients</div>
+          <div className="kpi-value">{clients.filter(c => !c.revokedAt).length}</div>
+          <div className="kpi-meta">{clients.length} total registered</div>
+        </div>
+        <div className="kpi-cell">
+          <div className="kpi-label">Outbound MCP Servers</div>
+          <div className="kpi-value">{connectedCount}/{outboundServers.length}</div>
+          <div className="kpi-meta">{totalTools} namespaced tools discovered</div>
+        </div>
+        <div className="kpi-cell">
+          <div className="kpi-label">Remote Tunnel</div>
+          <div className="kpi-value">
+            <span className={tunnels?.cloudflare.enabled ? 'status-text status-allow' : 'status-text status-neutral'}>
+              {tunnels?.cloudflare.enabled ? 'Enabled' : 'Disabled'}
+            </span>
           </div>
-          <div>
-            <dt>Authentication</dt>
-            <dd>Bearer token required</dd>
-          </div>
-          <div>
-            <dt>Remote OAuth</dt>
-            <dd className="mono">
-              {runtime.state === 'error'
-                ? 'Unavailable'
-                : runtime.data?.oauthPublicUrl || 'Not configured'}
-            </dd>
-          </div>
-          <div>
-            <dt>Remote access</dt>
-            <dd>
-              {lifecycle.state !== 'ready'
-                ? 'Unknown'
-                : lifecycle.data?.tunnel.enabled
-                  ? `Tunnel ${lifecycle.data.tunnel.state.toLowerCase()}`
-                  : 'Tunnel disabled'}
-            </dd>
-          </div>
-        </dl>
-
-        {lifecycle.state === 'error' && (
-          <p className="mcp-inline-warning" role="status">
-            Gateway state could not be read. The endpoint may still be reachable; refresh to check again.
-          </p>
-        )}
+          <div className="kpi-meta">{tunnels?.primary || 'cloudflare'}</div>
+        </div>
       </div>
 
-      <div className="card">
-        <div className="section-heading">
-          <div>
-            <h3>Clients with access</h3>
-            <p className="muted">Provisioned MCP clients from the gateway token store. Revocation applies immediately.</p>
-          </div>
-        </div>
+      <div className="subtabs" role="tablist">
+        <button type="button" className={`subtab ${subTab === 'outbound' ? 'active' : ''}`} onClick={() => setSubTab('outbound')}>
+          Outbound MCP Servers ({outboundServers.length})
+        </button>
+        <button type="button" className={`subtab ${subTab === 'inbound' ? 'active' : ''}`} onClick={() => setSubTab('inbound')}>
+          Inbound Clients &amp; Presets ({clients.filter(c => !c.revokedAt).length})
+        </button>
+        <button type="button" className={`subtab ${subTab === 'tunnels' ? 'active' : ''}`} onClick={() => setSubTab('tunnels')}>
+          Tunnel Config
+        </button>
+      </div>
 
-        {clients.state === 'loading' ? (
-          <LoadingState label="Loading MCP clients…" />
-        ) : clients.state === 'error' ? (
-          <UnavailableState
-            title="Client access unavailable"
-            detail="The Control API did not return the client list."
-            onRetry={() => void load()}
-          />
-        ) : clients.data.length === 0 ? (
-          <EmptyState>No MCP clients are provisioned. Use the Maple auth CLI to create a client before connecting a remote assistant.</EmptyState>
-        ) : (
-          <table className="table" aria-label="MCP clients with access">
-            <thead>
-              <tr>
-                <th>Client</th>
-                <th>Client ID</th>
-                <th>State</th>
-                <th>Generation</th>
-                <th>Created</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {clients.data.map((client) => {
-                const access = clientAccessState(client.revokedAt);
-                const busy = revokingId === client.clientId;
-                return (
-                  <tr key={client.clientId}>
-                    <td>{client.name}</td>
-                    <td className="mono">{client.clientId}</td>
-                    <td><StatusBadge tone={access.tone}>{access.label}</StatusBadge></td>
-                    <td className="mono">{client.generation}</td>
-                    <td className="mono">{formatTimestamp(client.createdAt)}</td>
-                    <td>
-                      {access.active ? (
-                        <button
-                          type="button"
-                          className="btn btn-danger"
-                          disabled={busy}
-                          onClick={() => revoke(client)}
-                        >
-                          {busy ? 'Revoking…' : 'Revoke'}
-                        </button>
-                      ) : (
-                        <span className="muted">No access</span>
+      {/* TAB 1: Outbound MCP Servers */}
+      {subTab === 'outbound' && (
+        <div className="section-stack">
+          <form className="panel section-stack" onSubmit={handleAddOutbound}>
+            <div className="panel-header" style={{ marginBottom: 0 }}>
+              <div>
+                <h3>Add Outbound MCP Server</h3>
+                <p className="panel-subtitle">
+                  Connect external stdio (spawned with <code className="mono">shell: false</code>) or Streamable HTTP MCP servers. All tool calls remain governed by Maple policy.
+                </p>
+              </div>
+              <span className="muted mono" style={{ fontSize: 11.5 }}>CLI: maple mcp outbound add</span>
+            </div>
+            <div className="grid-3">
+              <label className="field">
+                Display Name
+                <input type="text" value={outName} onChange={e => setOutName(e.target.value)} placeholder="e.g. GitHub MCP" required />
+              </label>
+              <label className="field">
+                Server ID (optional)
+                <input type="text" value={outId} onChange={e => setOutId(e.target.value)} placeholder="e.g. github" />
+              </label>
+              <label className="field">
+                Transport
+                <select value={outTransport} onChange={e => setOutTransport(e.target.value as McpOutboundTransport)}>
+                  <option value="stdio">stdio (local command)</option>
+                  <option value="http">Streamable HTTP (URL)</option>
+                </select>
+              </label>
+            </div>
+            {outTransport === 'stdio' ? (
+              <div className="grid-3">
+                <label className="field">
+                  Executable
+                  <input type="text" value={outCommand} onChange={e => setOutCommand(e.target.value)} placeholder="node or npx" required />
+                </label>
+                <label className="field">
+                  Arguments (space-separated)
+                  <input type="text" value={outArgs} onChange={e => setOutArgs(e.target.value)} placeholder="-y @modelcontextprotocol/server-memory" />
+                </label>
+                <label className="field">
+                  Allowlisted Env Var Names (CSV)
+                  <input type="text" value={outEnvVars} onChange={e => setOutEnvVars(e.target.value)} placeholder="GITHUB_TOKEN, API_KEY" />
+                </label>
+              </div>
+            ) : (
+              <div className="grid-2">
+                <label className="field">
+                  Streamable HTTP Endpoint URL
+                  <input type="url" value={outUrl} onChange={e => setOutUrl(e.target.value)} placeholder="https://mcp.example.com/mcp" required />
+                </label>
+                <label className="field">
+                  Allowlisted Env Var Names (optional CSV)
+                  <input type="text" value={outEnvVars} onChange={e => setOutEnvVars(e.target.value)} placeholder="MCP_AUTH_HEADER" />
+                </label>
+              </div>
+            )}
+            <div>
+              <button type="submit" className="btn btn-primary" disabled={savingOut || !outName.trim()}>
+                {savingOut ? 'Saving…' : 'Save Outbound Server'}
+              </button>
+            </div>
+          </form>
+
+          <div className="panel">
+            <div className="panel-header">
+              <h3>Configured Outbound Servers</h3>
+              <span className="muted mono">{connectedCount} connected · {totalTools} tools</span>
+            </div>
+            {outboundServers.length === 0 ? (
+              <div className="empty">No outbound MCP servers configured yet. Add one above to connect external tools into Maple.</div>
+            ) : (
+              <div className="list-divider">
+                {outboundServers.map(srv => {
+                  const live = liveById.get(srv.serverId);
+                  const st = live?.status || 'disconnected';
+                  const tools = live?.tools || [];
+                  return (
+                    <div key={srv.serverId}>
+                      <div className="row-between">
+                        <div>
+                          <strong>{srv.name}</strong>
+                          <span className="meta-sep">·</span>
+                          <span className="mono muted">{srv.serverId}</span>
+                          <span className="meta-sep">·</span>
+                          <span className="muted">{transportLabel(srv.transport)}</span>
+                          <span className="meta-sep">·</span>
+                          <span className={statusTone(st)}>{st}</span>
+                          {live && live.toolCount > 0 && (
+                            <>
+                              <span className="meta-sep">·</span>
+                              <span className="mono muted">{live.toolCount} tools</span>
+                            </>
+                          )}
+                          <div className="mono muted" style={{ fontSize: 11.5, marginTop: 3 }}>
+                            {outboundServerTarget(srv)}
+                          </div>
+                          {live?.lastError && (
+                            <div className="status-text status-deny" style={{ fontSize: 12, marginTop: 3 }}>
+                              Error: {live.lastError}
+                            </div>
+                          )}
+                        </div>
+                        <div className="row">
+                          {st === 'connected' ? (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={busyId !== null}
+                              onClick={() => void handleOutboundAction(srv.serverId, 'disconnect')}
+                            >
+                              Disconnect
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              disabled={!srv.enabled || busyId !== null}
+                              onClick={() => void handleOutboundAction(srv.serverId, 'connect')}
+                            >
+                              {busyId === `${srv.serverId}:connect` ? 'Connecting…' : 'Connect'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={busyId !== null}
+                            onClick={() => void handleOutboundAction(srv.serverId, 'test')}
+                          >
+                            {busyId === `${srv.serverId}:test` ? 'Testing…' : 'Test'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={async () => {
+                              try {
+                                await api.updateMcpOutboundServer(srv.serverId, { enabled: !srv.enabled });
+                                await load();
+                              } catch (err) { onError(err); }
+                            }}
+                          >
+                            {srv.enabled ? 'Disable' : 'Enable'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            onClick={() => requestConfirm({
+                              title: `Remove Outbound Server "${srv.name}"?`,
+                              description: 'Disconnects the server if active and deletes its configuration from Maple.',
+                              confirmLabel: 'Remove Server',
+                              danger: true,
+                              onConfirm: async () => {
+                                await api.removeMcpOutboundServer(srv.serverId);
+                                onInfo(`Removed outbound server '${srv.serverId}'.`);
+                                await load();
+                              }
+                            })}
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+
+                      {tools.length > 0 && (
+                        <details style={{ marginTop: 8 }}>
+                          <summary className="muted" style={{ cursor: 'pointer', fontSize: 12 }}>
+                            Inspect {tools.length} discovered tool(s)
+                          </summary>
+                          <div className="table-wrap" style={{ marginTop: 8 }}>
+                            <table className="table">
+                              <thead>
+                                <tr>
+                                  <th>Namespaced Tool</th>
+                                  <th>Description</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {tools.map(t => (
+                                  <tr key={t.namespacedName}>
+                                    <td className="mono">{t.namespacedName}</td>
+                                    <td className="muted">{t.description || '—'}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </details>
                       )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </div>
-
-      <div className="card">
-        <div className="section-heading">
-          <div>
-            <h3>Saved inbound link presets</h3>
-            <p className="muted">
-              Records stored by the configuration service. The gateway does not currently apply these records to live
-              authentication or OAuth linking, so they are inventory only.
-            </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
-          <StatusBadge tone="neutral">Configuration only</StatusBadge>
         </div>
-
-        {inbound.state === 'loading' ? (
-          <LoadingState label="Loading inbound presets…" />
-        ) : inbound.state === 'error' ? (
-          <UnavailableState
-            title="Inbound presets unavailable"
-            detail="The configuration API did not return saved inbound links."
-            onRetry={() => void load()}
-          />
-        ) : inbound.data.length === 0 ? (
-          <EmptyState>No inbound link presets are saved.</EmptyState>
-        ) : (
-          <table className="table" aria-label="Saved inbound link presets">
-            <thead>
-              <tr>
-                <th>Label</th>
-                <th>Client type</th>
-                <th>Transport</th>
-                <th>Endpoint</th>
-                <th>Config state</th>
-              </tr>
-            </thead>
-            <tbody>
-              {inbound.data.map((link) => {
-                const state = inboundPresetState(link);
-                return (
-                  <tr key={link.linkId}>
-                    <td>{link.label}</td>
-                    <td>{link.clientType}</td>
-                    <td>{transportLabel(link.transport)}</td>
-                    <td className="mono">{link.endpointUrl || '—'}</td>
-                    <td><StatusBadge tone={state.tone}>{state.label}</StatusBadge></td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </div>
-
-      <div className="card">
-        <div className="section-heading">
-          <div>
-            <h3>Outbound MCP servers</h3>
-            <p className="muted">
-              Server definitions stored by the configuration API. This build has no outbound MCP client or transport,
-              so Maple does not connect to these servers yet.
-            </p>
-          </div>
-          <StatusBadge tone="ask">Runtime unavailable</StatusBadge>
-        </div>
-
-        {outbound.state === 'loading' ? (
-          <LoadingState label="Loading outbound servers…" />
-        ) : outbound.state === 'error' ? (
-          <UnavailableState
-            title="Outbound server records unavailable"
-            detail="The configuration API did not return saved outbound servers."
-            onRetry={() => void load()}
-          />
-        ) : outbound.data.length === 0 ? (
-          <EmptyState>No outbound server records are saved.</EmptyState>
-        ) : (
-          <table className="table" aria-label="Saved outbound MCP servers">
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Transport</th>
-                <th>Target</th>
-                <th>Config state</th>
-              </tr>
-            </thead>
-            <tbody>
-              {outbound.data.map((server) => (
-                <tr key={server.serverId}>
-                  <td>{server.name}</td>
-                  <td>{transportLabel(server.transport)}</td>
-                  <td className="mono">{outboundServerTarget(server)}</td>
-                  <td>
-                    <StatusBadge tone={server.enabled ? 'allow' : 'neutral'}>
-                      {server.enabled ? 'Enabled in config' : 'Disabled in config'}
-                    </StatusBadge>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
-
-      {refreshedAt && (
-        <p className="muted" role="status">
-          Last refreshed {formatTimestamp(refreshedAt)}.
-        </p>
       )}
-    </section>
+
+      {/* TAB 2: Inbound Clients & Presets */}
+      {subTab === 'inbound' && (
+        <div className="section-stack">
+          {provisionedSecret && (
+            <div className="banner banner-warn" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+              <div className="row-between">
+                <strong>One-Time Token for &quot;{provisionedSecret.clientId}&quot; (shown once)</strong>
+                <button type="button" className="btn btn-sm" onClick={() => setProvisionedSecret(null)}>Dismiss</button>
+              </div>
+              <div className="code-well" style={{ marginTop: 6 }}>
+                <code>{provisionedSecret.token}</code>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => { void navigator.clipboard?.writeText(provisionedSecret.token); onInfo('Copied client token to clipboard.'); }}
+                >
+                  Copy
+                </button>
+              </div>
+            </div>
+          )}
+
+          <form className="panel" onSubmit={handleProvisionClient}>
+            <div className="panel-header">
+              <h3>Provision Inbound MCP Client</h3>
+              <span className="muted mono" style={{ fontSize: 11.5 }}>CLI: maple clients provision &lt;id&gt;</span>
+            </div>
+            <div className="grid-3" style={{ alignItems: 'end' }}>
+              <label className="field">
+                Client ID
+                <input type="text" value={newClientId} onChange={e => setNewClientId(e.target.value)} placeholder="e.g. claude-code" required />
+              </label>
+              <label className="field">
+                Display Name
+                <input type="text" value={newClientName} onChange={e => setNewClientName(e.target.value)} placeholder="Claude Code Local" />
+              </label>
+              <div>
+                <button type="submit" className="btn btn-primary" disabled={provisioning || !newClientId.trim()}>
+                  {provisioning ? 'Provisioning…' : 'Provision Client'}
+                </button>
+              </div>
+            </div>
+          </form>
+
+          <div className="panel">
+            <div className="panel-header">
+              <h3>Registered MCP Clients</h3>
+              <span className="muted mono">{clients.filter(c => !c.revokedAt).length} active</span>
+            </div>
+            {clients.length === 0 ? (
+              <div className="empty">No MCP clients registered yet.</div>
+            ) : (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Client</th>
+                      <th className="num-col">Gen</th>
+                      <th>Access</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {clients.map(c => {
+                      const access = clientAccessState(c.revokedAt);
+                      return (
+                        <tr key={c.clientId}>
+                          <td>
+                            <strong>{c.name || c.clientId}</strong>
+                            <div className="mono muted" style={{ fontSize: 11 }}>{c.clientId}</div>
+                          </td>
+                          <td className="num-col mono">{c.generation}</td>
+                          <td>
+                            <span className={access.active ? 'status-text status-allow' : 'status-text status-deny'}>
+                              {access.label}
+                            </span>
+                          </td>
+                          <td>
+                            {access.active ? (
+                              <button
+                                type="button"
+                                className="btn btn-danger btn-sm"
+                                onClick={() => requestConfirm({
+                                  title: `Revoke Client "${c.clientId}"?`,
+                                  description: 'Immediately invalidates this client token and revokes all grants issued to it.',
+                                  confirmLabel: 'Revoke Client',
+                                  danger: true,
+                                  onConfirm: async () => {
+                                    await api.revokeClient(c.clientId);
+                                    onInfo(`Revoked client '${c.clientId}'.`);
+                                    await load();
+                                  }
+                                })}
+                              >
+                                Revoke
+                              </button>
+                            ) : (
+                              <span className="muted">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <form className="panel section-stack" onSubmit={handleAddPreset}>
+            <div className="panel-header" style={{ marginBottom: 0 }}>
+              <h3>Inbound Connection Presets ({inboundLinks.length})</h3>
+            </div>
+            <div className="grid-3">
+              <label className="field">
+                Label
+                <input type="text" value={presetLabel} onChange={e => setPresetLabel(e.target.value)} placeholder="Claude Code Workstation" required />
+              </label>
+              <label className="field">
+                Client Type
+                <select value={presetType} onChange={e => setPresetType(e.target.value as McpClientType)}>
+                  <option value="claude-code">Claude Code</option>
+                  <option value="claude-desktop">Claude Desktop</option>
+                  <option value="chatgpt">ChatGPT</option>
+                  <option value="gemini-cli">Gemini CLI</option>
+                  <option value="custom">Custom</option>
+                </select>
+              </label>
+              <label className="field">
+                Transport
+                <select value={presetTransport} onChange={e => setPresetTransport(e.target.value as McpInboundTransport)}>
+                  <option value="stdio-http-proxy">stdio → HTTP proxy</option>
+                  <option value="remote-oauth">Remote OAuth</option>
+                  <option value="stdio">stdio</option>
+                </select>
+              </label>
+            </div>
+            <div className="row" style={{ alignItems: 'end' }}>
+              <label className="field" style={{ flex: 1 }}>
+                Endpoint URL
+                <input type="text" value={presetEndpoint} onChange={e => setPresetEndpoint(e.target.value)} />
+              </label>
+              <button type="submit" className="btn btn-primary" disabled={!presetLabel.trim()}>Save Preset</button>
+            </div>
+            {inboundLinks.length > 0 && (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Label</th>
+                      <th>Transport</th>
+                      <th>Status</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {inboundLinks.map(l => {
+                      const st = inboundPresetState(l);
+                      return (
+                        <tr key={l.linkId}>
+                          <td>
+                            <strong>{l.label}</strong>
+                            <div className="mono muted" style={{ fontSize: 11 }}>{l.endpointUrl || l.clientType}</div>
+                          </td>
+                          <td className="muted">{transportLabel(l.transport)}</td>
+                          <td><span className={st.tone === 'allow' ? 'status-text status-allow' : 'status-text status-neutral'}>{st.label}</span></td>
+                          <td>
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              onClick={async () => {
+                                try {
+                                  await api.removeMcpInboundLink(l.linkId);
+                                  await load();
+                                } catch (err) { onError(err); }
+                              }}
+                            >
+                              Remove
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </form>
+        </div>
+      )}
+
+      {/* TAB 3: Tunnels */}
+      {subTab === 'tunnels' && (
+        <form className="panel section-stack" onSubmit={handleSaveTunnels}>
+          <div className="panel-header" style={{ marginBottom: 0 }}>
+            <div>
+              <h3>Remote Tunnel Metadata</h3>
+              <p className="panel-subtitle">
+                Configure Cloudflare Tunnel metadata for remote OAuth MCP clients. Tunnel secrets stay in Windows Credential Manager / DPAPI and are never shown here.
+              </p>
+            </div>
+          </div>
+          <label className="checkbox-label">
+            <input type="checkbox" checked={cfEnabled} onChange={e => setCfEnabled(e.target.checked)} />
+            Enable Cloudflare Tunnel in runtime configuration
+          </label>
+          <div className="grid-2">
+            <label className="field">
+              Tunnel Name
+              <input type="text" value={cfName} onChange={e => setCfName(e.target.value)} placeholder="maple-home" />
+            </label>
+            <label className="field">
+              HTTPS Public URL
+              <input type="url" value={cfUrl} onChange={e => setCfUrl(e.target.value)} placeholder="https://maple.example.com" />
+            </label>
+          </div>
+          <div>
+            <button type="submit" className="btn btn-primary">Save Tunnel Configuration</button>
+          </div>
+        </form>
+      )}
+    </div>
   );
 }

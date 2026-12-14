@@ -2,10 +2,19 @@
 // Bounded foreground-app identity from the existing read-only UIA observer.
 // No title, document text, controls, window handle, PID, screenshot or input
 // leaves this adapter. This is not owner consent or an action grant.
+const fs=require('node:fs');
 const path=require('node:path');
 const {spawnSync}=require('node:child_process');
-const ROOT=path.resolve(__dirname,'../../..');
-const OBSERVER=path.join(ROOT,'scripts','observe-ui.ps1');
+const PKG_ROOT=path.resolve(__dirname,'../../..');
+const REPO_ROOT=path.resolve(__dirname,'../../../../..');
+function resolveObserverLocation(){
+  const pkgCandidate=path.join(PKG_ROOT,'scripts','observe-ui.ps1');
+  if(fs.existsSync(pkgCandidate))return {root:PKG_ROOT,observer:pkgCandidate};
+  const repoCandidate=path.join(REPO_ROOT,'scripts','observe-ui.ps1');
+  if(fs.existsSync(repoCandidate))return {root:REPO_ROOT,observer:repoCandidate};
+  return {root:PKG_ROOT,observer:pkgCandidate};
+}
+const {root:ROOT,observer:OBSERVER}=resolveObserverLocation();
 const SUPPORTED=Object.freeze({
   firefox:'Firefox', notepad:'Notepad', code:'Visual Studio Code',
   explorer:'File Explorer', chrome:'Chrome', msedge:'Microsoft Edge'

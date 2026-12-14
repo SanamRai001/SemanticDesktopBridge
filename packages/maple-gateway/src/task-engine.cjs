@@ -910,6 +910,60 @@ function createTaskEngine({
     return res.task;
   }
 
+  function reconcileUnknownTask(taskId, { resolution, note = null } = {}, context) {
+    assertOpen();
+    const { ownerClientId } = requireAuthContext(context);
+    const resolutionMap = {
+      completed: TASK_STATES.COMPLETED,
+      failed: TASK_STATES.FAILED,
+      cancelled: TASK_STATES.CANCELLED,
+      paused: TASK_STATES.PAUSED
+    };
+    const normRes = typeof resolution === 'string' ? resolution.trim().toLowerCase() : '';
+    const targetStatus = resolutionMap[normRes];
+    if (!targetStatus) {
+      throw new Error('invalid_reconcile_resolution');
+    }
+    const cleanNote = typeof note === 'string' && note.trim() ? note.trim().slice(0, 500) : null;
+    const reason = `owner_reconciled_${normRes}`;
+    const res = taskStore.mutateTaskAtomic(taskId, cur => {
+      assertOwnership(cur, ownerClientId);
+      if (cur.status !== TASK_STATES.UNKNOWN) {
+        throw new Error(`task_not_unknown_from_${cur.status}`);
+      }
+      return {
+        nextTask: {
+          ...cur,
+          status: targetStatus,
+          budgets: updateActiveTiming(cur, targetStatus, now()),
+          activeStepId: null,
+          pendingJobRequestHash: null,
+          lastReason: reason
+        },
+        events: [{
+          type: 'reconciled',
+          payload: {
+            from: TASK_STATES.UNKNOWN,
+            to: targetStatus,
+            resolution: normRes,
+            note: cleanNote,
+            previousStepId: cur.activeStepId,
+            linkedJobRefs: cur.linkedJobRefs
+          }
+        }]
+      };
+    });
+    emitToOwner(ownerClientId, res.events);
+    recordAudit({
+      ownerClientId,
+      action: 'task_reconcile_unknown',
+      decision: 'ALLOW',
+      reason,
+      taskId
+    });
+    return res.task;
+  }
+
   /**
    * Startup crash reconciliation.
    * - EXECUTING_STEP -> UNKNOWN (step_dispatch_interrupted; preserves activeStepId; NEVER auto-retries)
@@ -1116,6 +1170,7 @@ function createTaskEngine({
     registerCancelHook,
     cancelTask,
     resumeTask,
+    reconcileUnknownTask,
     recoverOnStartup,
     subscribe,
     shutdown

@@ -8,7 +8,12 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const pkgRoot = path.resolve(__dirname, '..');
+const repoRoot = path.resolve(pkgRoot, '..', '..');
 const srcRoot = path.join(pkgRoot, 'src');
+const rootScriptsDir = path.join(repoRoot, 'scripts');
+const controlCenterDistDir = path.join(repoRoot, 'packages', 'maple-control-center', 'dist');
+const browserModulesDir = path.join(repoRoot, 'tools', 'browser', 'node_modules');
+const OBSERVER_SCRIPTS = Object.freeze(['observe-ui.ps1', 'inspect-ui.ps1']);
 
 function sha256(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
@@ -29,7 +34,7 @@ function collectFiles(dir, rel = '') {
   return results;
 }
 
-function stageRelease({ outDir, verifyStartup = true }) {
+function stageRelease({ outDir, verifyStartup = true, includeUiDist = true }) {
   if (!outDir || !path.isAbsolute(outDir)) {
     throw new Error('absolute_out_dir_required');
   }
@@ -52,8 +57,49 @@ function stageRelease({ outDir, verifyStartup = true }) {
       manifestFiles[rel] = sha256(data);
     }
 
+    const stagedObserverScripts = [];
+    for (const scriptName of OBSERVER_SCRIPTS) {
+      const srcScript = path.join(rootScriptsDir, scriptName);
+      if (fs.existsSync(srcScript) && !fs.lstatSync(srcScript).isSymbolicLink()) {
+        const rel = `scripts/${scriptName}`;
+        const dest = path.join(tmpDir, rel);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        const data = fs.readFileSync(srcScript);
+        fs.writeFileSync(dest, data, { flag: 'wx' });
+        manifestFiles[rel] = sha256(data);
+        stagedObserverScripts.push(rel);
+      }
+    }
+
+    let controlCenterStaged = false;
+    if (includeUiDist && fs.existsSync(path.join(controlCenterDistDir, 'index.html'))) {
+      const uiFiles = collectFiles(controlCenterDistDir);
+      for (const { rel, full } of uiFiles) {
+        const stagedRel = `control-center-dist/${rel}`;
+        const dest = path.join(tmpDir, stagedRel);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        const data = fs.readFileSync(full);
+        fs.writeFileSync(dest, data, { flag: 'wx' });
+        manifestFiles[stagedRel] = sha256(data);
+      }
+      controlCenterStaged = true;
+    }
+
     let toolCount = null;
+    let hubSyntaxVerified = false;
     if (verifyStartup) {
+      const hubCheck = spawnSync(process.execPath, ['--check', path.join(tmpDir, 'hub-server.cjs')], {
+        cwd: tmpDir,
+        encoding: 'utf8',
+        timeout: 10000,
+        windowsHide: true,
+        shell: false
+      });
+      if (hubCheck.status !== 0 || hubCheck.error) {
+        throw new Error(`staged_hub_syntax_failed:${(hubCheck.stderr || '').slice(0, 300)}`);
+      }
+      hubSyntaxVerified = true;
+
       const appData = fs.mkdtempSync(path.join(os.tmpdir(), 'maple-stage-verify-'));
       try {
         const env = {
@@ -90,9 +136,14 @@ function stageRelease({ outDir, verifyStartup = true }) {
 
     const pkg = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'package.json'), 'utf8'));
     const manifest = {
-      schema: 'maple.gateway-release/1',
+      schema: 'maple.gateway-release/2',
       version: pkg.version,
       builtAtUtc: new Date().toISOString(),
+      hubAware: true,
+      hubSyntaxVerified,
+      observerScripts: stagedObserverScripts,
+      controlCenterStaged,
+      browserModulesAvailable: fs.existsSync(path.join(browserModulesDir, 'playwright')),
       fileCount: Object.keys(manifestFiles).length,
       toolCount,
       files: manifestFiles
@@ -106,6 +157,9 @@ function stageRelease({ outDir, verifyStartup = true }) {
       outDir,
       fileCount: manifest.fileCount,
       toolCount,
+      hubAware: true,
+      observerScripts: stagedObserverScripts,
+      controlCenterStaged,
       manifestSha256: sha256(Buffer.from(manifestRaw, 'utf8'))
     };
   } catch (err) {

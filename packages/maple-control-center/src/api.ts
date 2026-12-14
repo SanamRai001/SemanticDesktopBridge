@@ -837,6 +837,132 @@ export class ControlApiClient {
   }) {
     return this.request<{ ok: boolean; storeVersion: number; costPolicy: ProviderCostPolicy }>('PATCH', '/api/v1/providers/cost-policy', payload);
   }
+
+  rotateBootstrapToken(revokeSessions = false) {
+    return this.request<{ ok: boolean; rotatedAt: number; sessionsRevoked: number }>(
+      'POST', '/api/v1/auth/rotate-bootstrap', { revokeSessions }
+    );
+  }
+
+  getAdapters() {
+    return this.request<{
+      ok: boolean;
+      total: number;
+      ready: number;
+      degraded: number;
+      disabled: number;
+      unavailable: number;
+      adapters: AdapterStatusRecord[];
+    }>('GET', '/api/v1/adapters');
+  }
+
+  provisionClient(payload: { clientId: string; name?: string; replace?: boolean }) {
+    return this.request<{
+      ok: boolean;
+      client: { clientId: string; name: string; generation: number; createdAt: string };
+      oneTimeToken: string;
+    }>('POST', '/api/v1/clients', payload);
+  }
+
+  reconcileTask(taskId: string, payload: { resolution: 'completed' | 'failed' | 'cancelled' | 'paused'; note?: string }) {
+    return this.request<{ ok: boolean; task: TaskRecord }>(
+      'POST', `/api/v1/tasks/${encodeURIComponent(taskId)}/reconcile`, payload
+    );
+  }
+
+  upsertMcpInboundLink(payload: {
+    linkId?: string;
+    label: string;
+    clientType: 'chatgpt' | 'claude-desktop' | 'claude-code' | 'gemini-cli' | 'custom';
+    transport: 'remote-oauth' | 'stdio-http-proxy' | 'stdio';
+    endpointUrl?: string | null;
+    clientId?: string | null;
+    enabled?: boolean;
+  }) {
+    return this.request<ConfigMcpInboundResponse & { link: unknown }>('POST', '/api/v1/config/mcp/inbound', payload);
+  }
+
+  removeMcpInboundLink(linkId: string) {
+    return this.request<ConfigMcpInboundResponse>('DELETE', `/api/v1/config/mcp/inbound/${encodeURIComponent(linkId)}`);
+  }
+
+  upsertMcpOutboundServer(payload: {
+    serverId?: string;
+    name: string;
+    transport: 'stdio' | 'http';
+    command?: string | null;
+    args?: string[];
+    endpointUrl?: string | null;
+    envVarNames?: string[];
+    enabled?: boolean;
+  }) {
+    return this.request<ConfigMcpOutboundResponse & { server: unknown }>('POST', '/api/v1/config/mcp/outbound', payload);
+  }
+
+  updateMcpOutboundServer(serverId: string, patch: Record<string, unknown>) {
+    return this.request<ConfigMcpOutboundResponse & { server: unknown }>(
+      'PATCH', `/api/v1/config/mcp/outbound/${encodeURIComponent(serverId)}`, patch
+    );
+  }
+
+  removeMcpOutboundServer(serverId: string) {
+    return this.request<ConfigMcpOutboundResponse>('DELETE', `/api/v1/config/mcp/outbound/${encodeURIComponent(serverId)}`);
+  }
+
+  listOutboundMcpStatus() {
+    return this.request<{ ok: boolean; servers: OutboundMcpRuntimeStatus[] }>('GET', '/api/v1/mcp/outbound/status');
+  }
+
+  connectOutboundMcp(serverId: string) {
+    return this.request<{ ok: boolean; server: OutboundMcpRuntimeStatus }>('POST', `/api/v1/mcp/outbound/${encodeURIComponent(serverId)}/connect`, {});
+  }
+
+  disconnectOutboundMcp(serverId: string) {
+    return this.request<{ ok: boolean; server: OutboundMcpRuntimeStatus }>('POST', `/api/v1/mcp/outbound/${encodeURIComponent(serverId)}/disconnect`, {});
+  }
+
+  testOutboundMcp(serverId: string) {
+    return this.request<{ ok: boolean; latencyMs: number; toolCount?: number; status?: OutboundMcpRuntimeStatus }>(
+      'POST', `/api/v1/mcp/outbound/${encodeURIComponent(serverId)}/test`, {}
+    );
+  }
+
+  updateTunnelConfig(patch: Record<string, unknown>) {
+    return this.request<ConfigTunnelsResponse>('PATCH', '/api/v1/config/tunnels', patch);
+  }
+}
+
+export interface AdapterStatusRecord {
+  id: string;
+  name: string;
+  domain: string;
+  description: string;
+  capabilities: string[];
+  status: 'ready' | 'degraded' | 'disabled' | 'unavailable';
+  detail: string;
+  metrics: Record<string, unknown>;
+}
+
+export interface OutboundMcpToolRecord {
+  namespacedName: string;
+  originalName: string;
+  serverId: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface OutboundMcpRuntimeStatus {
+  serverId: string;
+  name: string;
+  transport: 'stdio' | 'http';
+  enabled: boolean;
+  status: 'disconnected' | 'connecting' | 'connected' | 'error';
+  serverInfo: { name: string; version: string | null } | null;
+  toolCount: number;
+  tools: OutboundMcpToolRecord[];
+  lastError: string | null;
+  connectedAt: number | null;
+  lastCheckedAt: number | null;
 }
 
 export const api = new ControlApiClient();

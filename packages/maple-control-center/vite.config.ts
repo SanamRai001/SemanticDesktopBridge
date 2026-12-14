@@ -10,8 +10,8 @@ const controlPort = Number.isInteger(parsedControlPort) && parsedControlPort >= 
   ? parsedControlPort
   : 47823;
 
-const parsedUiPort = Number.parseInt(process.env.MAPLE_UI_PORT || '5173', 10);
-const uiPort = Number.isInteger(parsedUiPort) && parsedUiPort >= 1 && parsedUiPort <= 65535 ? parsedUiPort : 5173;
+const parsedUiPort = Number.parseInt(process.env.MAPLE_UI_PORT || '3000', 10);
+const uiPort = Number.isInteger(parsedUiPort) && parsedUiPort >= 1 && parsedUiPort <= 65535 ? parsedUiPort : 3000;
 
 const parsedLifecyclePort = Number.parseInt(process.env.MAPLE_LIFECYCLE_PORT || '47824', 10);
 const lifecyclePort = Number.isInteger(parsedLifecyclePort) && parsedLifecyclePort >= 1 && parsedLifecyclePort <= 65535
@@ -27,19 +27,16 @@ function joinPath(base: string, ...parts: string[]): string {
 const lifecycleTokenPath = process.env.MAPLE_LIFECYCLE_TOKEN_FILE
   || joinPath(process.env.LOCALAPPDATA || process.env.TMPDIR || '', 'Maple', 'bridge', 'handover-unified', 'supervisor-control.token');
 
-// React Fast Refresh injects inline scripts in dev, so 'unsafe-inline' is required for scripts and
-// Vite's HMR websocket needs an explicit ws origin. This is a dev-server policy: it reduces the
-// blast radius of accidental third-party loads but does not stop same-origin injected script.
+// React Fast Refresh injects inline scripts in dev, so 'unsafe-inline' is required for scripts.
 const contentSecurityPolicy = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   "font-src 'self' data:",
-  `connect-src 'self' ws://127.0.0.1:${uiPort}`,
+  `connect-src 'self' ws: wss: ws://127.0.0.1:${uiPort}`,
   "object-src 'none'",
   "base-uri 'self'",
-  "frame-ancestors 'none'",
   "form-action 'self'"
 ].join('; ');
 
@@ -48,9 +45,12 @@ function mapleLifecycleProxyPlugin(): Plugin {
     name: 'maple-lifecycle-proxy',
     async configureServer(server) {
       const { createRequire } = await import('node:module');
-      const requireCjs = createRequire(joinPath(process.cwd(), '__maple_vite_config__.js'));
-      const gatewayProxyPath = joinPath(
-        process.cwd(),
+      const { fileURLToPath } = await import('node:url');
+      const path = await import('node:path');
+      const configDir = path.dirname(fileURLToPath(import.meta.url));
+      const requireCjs = createRequire(path.join(configDir, '__maple_vite_config__.js'));
+      const gatewayProxyPath = path.resolve(
+        configDir,
         '..', 'maple-gateway', 'src', 'lifecycle-proxy.cjs'
       );
       const { createLifecycleProxyMiddleware } = requireCjs(gatewayProxyPath);
@@ -67,8 +67,9 @@ function mapleLifecycleProxyPlugin(): Plugin {
 export default defineConfig({
   plugins: [react(), mapleLifecycleProxyPlugin()],
   server: {
-    host: '127.0.0.1',
-    port: 5173,
+    host: '0.0.0.0',
+    port: uiPort,
+    allowedHosts: true,
     headers: {
       'Content-Security-Policy': contentSecurityPolicy,
       'X-Content-Type-Options': 'nosniff',

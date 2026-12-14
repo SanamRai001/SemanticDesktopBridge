@@ -21,6 +21,9 @@ const { createTaskEngine } = require('./task-engine.cjs');
 const { createAgentLoop } = require('./agent-loop.cjs');
 const { createAgentMcpBridge } = require('./agent-mcp-bridge.cjs');
 const { createRuntimeRegistry } = require('./runtime-registry.cjs');
+const { createConfigStore } = require('./config-store.cjs');
+const { createOutboundMcpManager } = require('./outbound-mcp-manager.cjs');
+const { createAdapterRegistry } = require('./adapter-registry.cjs');
 const {
   createHubTokenStore,
   validateTokenOutputPath,
@@ -300,6 +303,8 @@ async function main() {
   let controlBootstrapFile = null;
   let bootstrapFileWritten = false;
   let providerStore = null;
+  let configStore = null;
+  let outboundMcpManager = null;
   let taskEngine = null;
   let agentLoop = null;
   let stopping = false;
@@ -345,6 +350,9 @@ async function main() {
       }
       if (taskEngine) {
         try { taskEngine.shutdown(); } catch {}
+      }
+      if (outboundMcpManager) {
+        try { outboundMcpManager.shutdown(); } catch {}
       }
       if (providerStore) {
         try { providerStore.close(); } catch {}
@@ -464,6 +472,18 @@ async function main() {
       const defaultUiDist = path.resolve(__dirname, '..', '..', 'maple-control-center', 'dist');
       const controlUiDir = parseArg('--control-ui-dir') || (fs.existsSync(path.join(defaultUiDist, 'index.html')) ? defaultUiDist : null);
       providerStore = createProviderCredentialStore({ coordinationDir });
+      configStore = createConfigStore({ coordinationDir, providerStore });
+      outboundMcpManager = createOutboundMcpManager({
+        configStore,
+        authzEngine: runtime.authzEngine,
+        auditLogger: runtime.auditLogger
+      });
+      const executionAdapterRegistry = createAdapterRegistry({
+        policyStore: runtime.policyStore,
+        listDiscoveredRepos: runtime.listDiscoveredRepos,
+        httpDevWritesEnabled: runtime.httpDevWritesEnabled,
+        outboundMcpManager
+      });
       const adapterRegistry = createLiveProviderAdapterRegistry();
       const providerRouter = createProviderRouter({ providerStore, adapterRegistry });
       const taskStore = createTaskStore({ coordinationDir });
@@ -492,6 +512,18 @@ async function main() {
       if (agentLoop && typeof bindAgentTaskBridge === 'function') {
         bindAgentTaskBridge(createAgentMcpBridge({ taskEngine, agentLoop, providerStore }));
       }
+      controlBootstrapFile = path.join(coordinationDir, 'maple-control-bootstrap.token');
+      const writeBootstrapFile = token => {
+        try {
+          const existing = fs.lstatSync(controlBootstrapFile);
+          if (existing.isSymbolicLink()) {
+            throw new Error('symlink_bootstrap_token_path_rejected');
+          }
+        } catch (err) {
+          if (err && err.code !== 'ENOENT') throw err;
+        }
+        writeAtomicProtectedFile(controlBootstrapFile, token + '\n');
+      };
       controlApi = createControlApiServer({
         policyStore: runtime.policyStore,
         grantStore,
@@ -505,6 +537,10 @@ async function main() {
         agentLoop,
         runtimeRegistry,
         workspaceGrantDispatcher: runtime.rankDispatcher,
+        configStore,
+        outboundMcpManager,
+        adapterRegistry: executionAdapterRegistry,
+        onBootstrapTokenRotated: nextToken => writeBootstrapFile(nextToken),
         listDiscoveredRepos: runtime.listDiscoveredRepos,
         findDiscoveredRepos: runtime.findDiscoveredRepos,
         browseDiscoveredRepoFolders: runtime.browseDiscoveredRepoFolders,
@@ -517,7 +553,6 @@ async function main() {
         allowedOrigins: controlAllowedOrigins,
         ...(controlSessionTtlMs !== undefined ? { sessionTtlMs: controlSessionTtlMs } : {})
       });
-      controlBootstrapFile = path.join(coordinationDir, 'maple-control-bootstrap.token');
       try {
         const existing = fs.lstatSync(controlBootstrapFile);
         if (existing.isSymbolicLink()) {
@@ -527,7 +562,7 @@ async function main() {
       } catch (err) {
         if (err && err.code !== 'ENOENT') throw err;
       }
-      writeAtomicProtectedFile(controlBootstrapFile, controlApi.getBootstrapToken() + '\n');
+      writeBootstrapFile(controlApi.getBootstrapToken());
       bootstrapFileWritten = true;
       controlAddr = await controlApi.listen();
       if (stopping) return;

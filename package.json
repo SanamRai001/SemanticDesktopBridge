@@ -6,8 +6,15 @@
   "engines": {
     "node": ">=22"
   },
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
+    "dev": "npm run dev --workspace=packages/maple-control-center",
+    "build": "npm run build --workspace=packages/maple-control-center",
+    "lint": "npm run lint --workspace=packages/maple-control-center",
     "start": "node packages/maple-gateway/scripts/start-maple.cjs",
+    "maple": "node packages/maple-gateway/scripts/maple-cli.cjs",
     "test:gateway": "npm --prefix packages/maple-gateway run test:serial",
     "build:ui": "npm --prefix packages/maple-control-center run build",
     "verify": "npm run test:gateway && npm run build:ui"

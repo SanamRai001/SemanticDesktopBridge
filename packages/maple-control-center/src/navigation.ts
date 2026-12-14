@@ -1,15 +1,10 @@
 // Single source of truth for Control Center navigation.
-// Feature views stay independent; this module only describes the shell.
+// Streamlined 6-item mission-control IA grouping runtime, permissions, MCP, tasks, providers, and audit.
 
 export type TabId =
-  | 'runtime'
+  | 'overview'
+  | 'permissions'
   | 'mcp'
-  | 'effective'
-  | 'folders'
-  | 'blocks'
-  | 'features'
-  | 'autonomy'
-  | 'grants'
   | 'tasks'
   | 'providers'
   | 'activity';
@@ -17,21 +12,14 @@ export type TabId =
 export interface NavItem {
   id: TabId;
   label: string;
+  subtitle: string;
 }
 
 export const PRIMARY_NAV_ITEMS: NavItem[] = [
-  { id: 'runtime', label: 'Overview' },
-  { id: 'mcp', label: 'MCP' },
-  { id: 'providers', label: 'AI Providers' },
-  { id: 'tasks', label: 'Tasks' },
-  { id: 'activity', label: 'Activity' }
-];
-
-export const ADVANCED_NAV_ITEMS: NavItem[] = [
-  { id: 'effective', label: 'Effective Inspector' },
-  { id: 'folders', label: 'Folder Permissions' },
-  { id: 'blocks', label: 'Blocked Resources' },
-  { id: 'features', label: 'Feature Permissions' },
-  { id: 'autonomy', label: 'Autonomy Profiles' },
-  { id: 'grants', label: 'Grants & Clients' }
+  { id: 'overview', label: 'Overview', subtitle: 'Runtime health, lifecycle & adapters' },
+  { id: 'permissions', label: 'Permissions & Grants', subtitle: 'Guided wizard, grants, rules & simulator' },
+  { id: 'mcp', label: 'MCP & Integrations', subtitle: 'Inbound clients, outbound servers & tunnels' },
+  { id: 'tasks', label: 'Tasks', subtitle: 'Live queue, timelines & reconciliation' },
+  { id: 'providers', label: 'AI Providers', subtitle: 'Local-first models & cost policy' },
+  { id: 'activity', label: 'Activity & Audit', subtitle: 'Authorization decisions & live ledger' }
 ];

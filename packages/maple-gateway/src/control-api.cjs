@@ -45,6 +45,10 @@ const {
 const { requestRankApproval: requestLocalOwnerConsent } = require('./local-rank-approval.cjs');
 const { isPidDead } = require('./file-lock.cjs');
 const { verifyProcessRole, queryWindowsProcesses } = require('./process-identity.cjs');
+const { createAdapterRegistry } = require('./adapter-registry.cjs');
+const { createConfigRouteHandler } = require('./control-routes/config-routes.cjs');
+const { createOutboundMcpRouteHandler } = require('./control-routes/mcp-outbound-routes.cjs');
+const { createAdaptersRouteHandler, createClientProvisionHandler } = require('./control-routes/adapters-and-clients-routes.cjs');
 
 const STATIC_MIME = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -247,6 +251,10 @@ function createControlApiServer({
   agentLoop = null,
   runtimeRegistry = null,
   workspaceGrantDispatcher = null,
+  configStore = null,
+  outboundMcpManager = null,
+  adapterRegistry = null,
+  onBootstrapTokenRotated = null,
   isPidDeadFn = isPidDead,
   listDiscoveredRepos = null,
   findDiscoveredRepos = null,
@@ -269,6 +277,12 @@ function createControlApiServer({
   now = () => Date.now()
 } = {}) {
   const effectiveProviderRegistry = providerRegistry || createLiveProviderAdapterRegistry();
+  const effectiveAdapterRegistry = adapterRegistry || createAdapterRegistry({
+    policyStore,
+    listDiscoveredRepos,
+    httpDevWritesEnabled,
+    outboundMcpManager
+  });
   if (host !== '127.0.0.1') {
     throw new Error('loopback_only_binding_required');
   }
@@ -522,10 +536,10 @@ function createControlApiServer({
       }
     };
   }
-  const rawBootstrap = typeof ownerBootstrapToken === 'string' && ownerBootstrapToken.trim().length >= 24
+  let rawBootstrap = typeof ownerBootstrapToken === 'string' && ownerBootstrapToken.trim().length >= 24
     ? ownerBootstrapToken.trim()
     : `mctl_${crypto.randomBytes(24).toString('hex')}`;
-  const bootstrapHash = sha256Hex(rawBootstrap);
+  let bootstrapHash = sha256Hex(rawBootstrap);
 
   const sessions = new Map(); // sessionIdHash -> { createdAt, expiresAt, csrfHash, revoked }
   const sseClients = new Set(); // { sidHash, ownerClientId, res, unsubscribe, heartbeat, close }
@@ -603,6 +617,24 @@ function createControlApiServer({
     return count;
   }
 
+  function rotateBootstrapToken({ revokeSessions = false } = {}) {
+    const nextToken = `mctl_${crypto.randomBytes(24).toString('hex')}`;
+    const rotatedAt = now();
+    if (typeof onBootstrapTokenRotated === 'function') {
+      onBootstrapTokenRotated(nextToken);
+    }
+    rawBootstrap = nextToken;
+    bootstrapHash = sha256Hex(rawBootstrap);
+    const sessionsRevoked = revokeSessions ? revokeAllSessions() : 0;
+    recordControlAudit({
+      action: 'control_auth_rotate_bootstrap',
+      decision: 'ALLOW',
+      reason: revokeSessions ? 'bootstrap_rotated_and_sessions_revoked' : 'bootstrap_rotated',
+      targetSummary: `sessionsRevoked=${sessionsRevoked}`
+    });
+    return { rotatedAt, sessionsRevoked };
+  }
+
   function recordControlAudit({ action, decision, reason = null, targetSummary = null, approvalMode = 'OWNER_CONTROL_API' }) {
     try {
       auditLogger.recordAuthzDecision({
@@ -621,6 +653,34 @@ function createControlApiServer({
       });
     } catch {}
   }
+
+  const handleConfigRoutes = createConfigRouteHandler({
+    configStore,
+    outboundMcpManager,
+    readBoundedJson,
+    maxBodyBytes,
+    sendJson,
+    recordControlAudit
+  });
+  const handleOutboundMcpRoutes = createOutboundMcpRouteHandler({
+    outboundMcpManager,
+    readBoundedJson,
+    maxBodyBytes,
+    sendJson,
+    assertAllowedKeys
+  });
+  const handleAdapterRoutes = createAdaptersRouteHandler({
+    adapterRegistry: effectiveAdapterRegistry,
+    sendJson
+  });
+  const handleClientProvision = createClientProvisionHandler({
+    tokenStore,
+    readBoundedJson,
+    maxBodyBytes,
+    assertAllowedKeys,
+    sendJson,
+    recordControlAudit
+  });
 
   function getActiveGrantClient(clientId) {
     if (typeof tokenStore.getActiveClient !== 'function') {
@@ -1207,7 +1267,7 @@ function createControlApiServer({
             'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=3600',
             'X-Content-Type-Options': 'nosniff',
             'X-Frame-Options': 'DENY',
-            'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'",
+            'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'",
             'Content-Length': buf.length
           });
           res.end(buf);
@@ -1243,6 +1303,30 @@ function createControlApiServer({
       sendJson(res, 200, buildRuntimeStatus());
       return;
     }
+    // Hot-rotate owner bootstrap token (never returns plaintext token in HTTP response)
+    if (p === '/api/v1/auth/rotate-bootstrap') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+      let body = {};
+      try { body = await readBoundedJson(req, maxBodyBytes); } catch (err) {
+        sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
+        return;
+      }
+      const extra = assertAllowedKeys(body, ['revokeSessions']);
+      if (extra) {
+        sendJson(res, 400, { error: `unknown_field:${extra}` });
+        return;
+      }
+      try {
+        const rotated = rotateBootstrapToken({ revokeSessions: body.revokeSessions === true });
+        sendJson(res, 200, { ok: true, ...rotated });
+      } catch (err) {
+        sendJson(res, 500, { error: scrubSecrets(err?.message || 'bootstrap_rotation_failed') });
+      }
+      return;
+    }
     // Logout
     if (p === '/api/v1/auth/logout' && method === 'POST') {
       sessions.delete(auth.sidHash);
@@ -1253,6 +1337,10 @@ function createControlApiServer({
       });
       return;
     }
+
+    if (await handleConfigRoutes(req, res, p, method)) return;
+    if (await handleOutboundMcpRoutes(req, res, p, method)) return;
+    if (await handleAdapterRoutes(req, res, p, method)) return;
 
     // 2. Effective Permission Dry-Run Evaluator (/api/v1/security/effective)
     if (p === '/api/v1/security/effective') {
@@ -2202,8 +2290,12 @@ function createControlApiServer({
 
     // 9. Connected Clients (/api/v1/clients & /api/v1/clients/:id/revoke)
     if (p === '/api/v1/clients') {
+      if (method === 'POST') {
+        await handleClientProvision(req, res);
+        return;
+      }
       if (method !== 'GET') {
-        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET' });
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET, POST' });
         return;
       }
       const clients = tokenStore.listClients().map(c => ({
@@ -2694,7 +2786,7 @@ function createControlApiServer({
           ? 404
           : (code === 'task_access_denied'
             ? 403
-            : (code === 'idempotency_conflict' || code === 'terminal_state_immutable' || code === 'unknown_task_requires_explicit_recovery' || code === 'task_not_waiting_for_input' || code.startsWith('task_not_resumable') || code.startsWith('invalid_state_transition')
+            : (code === 'idempotency_conflict' || code === 'terminal_state_immutable' || code === 'unknown_task_requires_explicit_recovery' || code === 'task_not_waiting_for_input' || code.startsWith('task_not_resumable') || code.startsWith('task_not_unknown') || code.startsWith('invalid_state_transition')
               ? 409
               : (code.startsWith('invalid_') || code === 'max_tasks_exceeded' || code === 'step_budget_exceeded' ? 400 : 500)));
         sendJson(res, status, { error: code });
@@ -2773,7 +2865,7 @@ function createControlApiServer({
         return;
       }
 
-      const taskActionMatch = p.match(/^\/api\/v1\/tasks\/(tsk_[a-f0-9]{16,32})\/(input|cancel|resume)$/);
+      const taskActionMatch = p.match(/^\/api\/v1\/tasks\/(tsk_[a-f0-9]{16,32})\/(input|cancel|resume|reconcile)$/);
       if (taskActionMatch) {
         if (method !== 'POST') { sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' }); return; }
         const [, taskId, action] = taskActionMatch;
@@ -2803,6 +2895,14 @@ function createControlApiServer({
             const extra = assertAllowedKeys(body, ['reason']);
             if (extra) { sendJson(res, 400, { error: `unknown_field:${extra}` }); return; }
             task = await taskEngine.cancelTask(taskId, body, ownerCtx);
+          } else if (action === 'reconcile') {
+            const extra = assertAllowedKeys(body, ['resolution', 'note']);
+            if (extra) { sendJson(res, 400, { error: `unknown_field:${extra}` }); return; }
+            if (typeof taskEngine.reconcileUnknownTask !== 'function') {
+              sendJson(res, 501, { error: 'task_reconcile_not_supported' });
+              return;
+            }
+            task = taskEngine.reconcileUnknownTask(taskId, body, ownerCtx);
           } else {
             const extra = assertAllowedKeys(body, []);
             if (extra) { sendJson(res, 400, { error: `unknown_field:${extra}` }); return; }
@@ -2874,6 +2974,7 @@ function createControlApiServer({
     listen,
     close,
     revokeAllSessions,
+    rotateBootstrapToken,
     getBootstrapToken: () => rawBootstrap,
     getActiveSessionCount: () => { pruneExpiredSessions(); return sessions.size; }
   });
