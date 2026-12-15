@@ -218,37 +218,102 @@ export function OverviewView({
         {!qualification ? (
           <div className="empty">Qualification report unavailable. Click Run Qualification to evaluate all 6 release gates.</div>
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Gate</th>
-                  <th>Domain</th>
-                  <th>Status</th>
-                  <th className="num-col">Checks</th>
-                  <th>Detail</th>
-                </tr>
-              </thead>
-              <tbody>
-                {qualification.gates.map(g => {
-                  const passedChecks = g.checks.filter(c => c.pass).length;
-                  return (
-                    <tr key={g.id}>
-                      <td>
-                        <strong>{g.name}</strong>
-                        <div className="mono muted" style={{ fontSize: 11 }}>{g.id}</div>
-                      </td>
-                      <td className="muted">{g.domain}</td>
-                      <td>
-                        <span className={toneForStatus(g.status)}>{g.status}</span>
-                      </td>
-                      <td className="num-col mono">{passedChecks}/{g.checks.length}</td>
-                      <td style={{ fontSize: 12.5 }}>{g.detail}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+          <div className="section-stack">
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Core Gate</th>
+                    <th>Domain</th>
+                    <th>Status</th>
+                    <th className="num-col">Checks</th>
+                    <th>Detail</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {qualification.gates.map(g => {
+                    const passedChecks = g.checks.filter(c => c.pass).length;
+                    return (
+                      <tr key={g.id}>
+                        <td>
+                          <strong>{g.name}</strong>
+                          <div className="mono muted" style={{ fontSize: 11 }}>{g.id}</div>
+                        </td>
+                        <td className="muted">{g.domain}</td>
+                        <td>
+                          <span className={toneForStatus(g.status)}>{g.status}</span>
+                        </td>
+                        <td className="num-col mono">{passedChecks}/{g.checks.length}</td>
+                        <td style={{ fontSize: 12.5 }}>{g.detail}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {qualification.acceptanceGates && qualification.acceptanceGates.length > 0 && (
+              <div className="section-stack">
+                <div className="panel-header" style={{ marginBottom: 0 }}>
+                  <h4>Master Brief Acceptance Criteria (Gates A–H)</h4>
+                  {qualification.acceptanceSummary && (
+                    <span className="muted mono" style={{ fontSize: 12 }}>
+                      {qualification.acceptanceSummary.passed} pass · {qualification.acceptanceSummary.warned} host-pending · {qualification.acceptanceSummary.failed} fail
+                    </span>
+                  )}
+                </div>
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>Gate</th>
+                        <th>Status</th>
+                        <th>Verification</th>
+                        <th>Summary</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {qualification.acceptanceGates.map(ag => (
+                        <tr key={ag.code}>
+                          <td>
+                            <strong>Gate {ag.code} · {ag.name}</strong>
+                          </td>
+                          <td><span className={toneForStatus(ag.status)}>{ag.status}</span></td>
+                          <td className="mono muted" style={{ fontSize: 11.5 }}>{ag.verificationLevel}</td>
+                          <td style={{ fontSize: 12.5 }}>{ag.detail}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {qualification.liveVerificationChecklist && qualification.liveVerificationChecklist.length > 0 && (
+              <div className="section-stack">
+                <h4>Live Hardware Acceptance Checklist (Windows PC &amp; Android Device)</h4>
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>Check</th>
+                        <th>Host Requirement</th>
+                        <th>Steps</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {qualification.liveVerificationChecklist.map(item => (
+                        <tr key={item.id}>
+                          <td><strong>{item.title}</strong></td>
+                          <td className="mono muted" style={{ fontSize: 11.5 }}>{item.status}</td>
+                          <td style={{ fontSize: 12.5 }}>{item.steps}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

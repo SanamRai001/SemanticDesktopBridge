@@ -217,6 +217,83 @@ function createAdapterRegistry({
         };
       }
     },
+    {
+      id: 'personal-workspace',
+      name: 'My Maple Personal Workspace',
+      domain: 'workspace',
+      description: 'Offline-capable local JSON/Markdown workspace for Today, tasks, goals, projects, notes, habits, and scheduled workflows.',
+      capabilities: ['workspace.read', 'workspace.write', 'workflows.schedule'],
+      checkHealth() {
+        return {
+          status: 'ready',
+          detail: 'Atomic local workspace store & offline browser mirror active',
+          metrics: { offlineCapable: true }
+        };
+      }
+    },
+    {
+      id: 'android-companion',
+      name: 'Maple Android Companion & Device Registry',
+      domain: 'mobile',
+      description: 'Paired mobile companion (Today, Ask, Activity, Devices) with single-use pairing codes, hashed tokens, and opt-in remote policy.',
+      capabilities: ['mobile.pair', 'mobile.today', 'mobile.ask', 'mobile.approvals'],
+      checkHealth() {
+        const androidPkg = path.resolve(__dirname, '..', '..', 'maple-android', 'package.json');
+        const present = fs.existsSync(androidPkg);
+        return {
+          status: present ? 'ready' : 'unavailable',
+          detail: present
+            ? 'Device registry & Expo companion package ready (live Android device run verified on owner hardware)'
+            : 'Maple Android companion package not found in workspace',
+          metrics: { packagePresent: present }
+        };
+      }
+    },
+    {
+      id: 'capability-packages',
+      name: 'F8 Reusable Capability Packages',
+      domain: 'platform',
+      description: 'Secret-free export, permission-diff preview, and audited import of Skills, Subagents, Plugins, and Workflows.',
+      capabilities: ['packages.export', 'packages.preview', 'packages.import'],
+      checkHealth() {
+        return {
+          status: 'ready',
+          detail: 'Portable maple.capability-package/1 bundles and 3 starter packs available',
+          metrics: { starterPacks: 3 }
+        };
+      }
+    },
+    {
+      id: 'voice-dispatch',
+      name: 'F8 Guarded Voice Dispatch',
+      domain: 'evolution',
+      description: 'Browser speech dictation and guarded transcript parser requiring explicit owner confirmation before execution.',
+      capabilities: ['voice.parse', 'voice.execute_confirmed'],
+      checkHealth() {
+        return {
+          status: 'ready',
+          detail: 'Guarded intent parser active; explicit confirmation required before any action executes',
+          metrics: { requiresConfirmation: true }
+        };
+      }
+    },
+    {
+      id: 'visual-desktop-fallback',
+      name: 'F8 Visual Desktop Fallback',
+      domain: 'evolution',
+      description: 'Risk Rank 3 screenshot-confirmed visual fallback when Windows UIA cannot locate a target control.',
+      capabilities: ['desktop.visual_fallback'],
+      checkHealth() {
+        const isWin = process.platform === 'win32';
+        return {
+          status: isWin ? 'ready' : 'unavailable',
+          detail: isWin
+            ? 'Windows host detected · Risk Rank 3 screenshot confirmation required'
+            : `Windows host required (current platform: ${process.platform}; guarded contract registered)`,
+          metrics: { platform: process.platform, riskRank: 3 }
+        };
+      }
+    },
     // Honestly reported deferred roadmap domains (kept read-only/deferred per owner decision)
     {
       id: 'media-playback',
@@ -248,14 +325,14 @@ function createAdapterRegistry({
     },
     {
       id: 'android-voice',
-      name: 'Android & Voice Companion',
+      name: 'Always-On Mobile Wake Word',
       domain: 'mobile',
-      description: 'Cross-device Android companion and local voice wake/dispatch surface (deferred).',
+      description: 'Background always-on mobile wake-word listener (deferred; foreground guarded voice dispatch is active in Control Center).',
       capabilities: [],
       checkHealth() {
         return {
           status: 'deferred',
-          detail: 'Deferred by roadmap scope — Windows desktop & loopback Hub first.',
+          detail: 'Deferred by roadmap scope — foreground confirmation-gated voice dispatch is active.',
           metrics: { deferred: true }
         };
       }

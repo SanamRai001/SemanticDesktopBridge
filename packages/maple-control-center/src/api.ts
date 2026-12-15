@@ -389,6 +389,7 @@ export class ApiError extends Error {
 
 export class ControlApiClient {
   private csrfToken: string | null = null;
+  private sessionToken: string | null = null;
   private onUnauthorized: (() => void) | null = null;
 
   setUnauthorizedHandler(fn: () => void) {
@@ -397,6 +398,7 @@ export class ControlApiClient {
 
   setCsrfToken(token: string | null) {
     this.csrfToken = token;
+    if (token === null) this.sessionToken = null;
   }
 
   getCsrfToken(): string | null {
@@ -406,6 +408,9 @@ export class ControlApiClient {
   private async request<T>(method: string, path: string, body?: Record<string, unknown>): Promise<T> {
     const headers: Record<string, string> = {};
     if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (this.sessionToken) {
+      headers['Authorization'] = `Bearer ${this.sessionToken}`;
+    }
     if (['POST', 'PATCH', 'DELETE'].includes(method) && this.csrfToken) {
       headers['X-Maple-Csrf'] = this.csrfToken;
     }
@@ -421,6 +426,7 @@ export class ControlApiClient {
 
     if (res.status === 401) {
       this.csrfToken = null;
+      this.sessionToken = null;
       if (this.onUnauthorized && path !== '/api/v1/auth/session') {
         this.onUnauthorized();
       }
@@ -441,11 +447,29 @@ export class ControlApiClient {
     return data as T;
   }
 
+  async getPreviewStatus(): Promise<{ ok: boolean; devPreviewAvailable: boolean }> {
+    try {
+      return await this.request<{ ok: boolean; devPreviewAvailable: boolean }>('GET', '/api/v1/auth/preview-status');
+    } catch {
+      return { ok: false, devPreviewAvailable: false };
+    }
+  }
+
+  async loginPreview(): Promise<{ authenticated: boolean; csrfToken: string; sessionToken?: string; expiresAt: number }> {
+    const res = await this.request<{ authenticated: boolean; csrfToken: string; sessionToken?: string; expiresAt: number }>(
+      'POST', '/api/v1/auth/preview-session', {}
+    );
+    this.csrfToken = res.csrfToken;
+    this.sessionToken = typeof res.sessionToken === 'string' ? res.sessionToken : null;
+    return res;
+  }
+
   async login(bootstrapToken: string): Promise<{ authenticated: boolean; csrfToken: string; expiresAt: number }> {
     const res = await this.request<{ authenticated: boolean; csrfToken: string; expiresAt: number }>(
       'POST', '/api/v1/auth/session', { bootstrapToken }
     );
     this.csrfToken = res.csrfToken;
+    this.sessionToken = null;
     return res;
   }
 
@@ -454,6 +478,7 @@ export class ControlApiClient {
       await this.request('POST', '/api/v1/auth/logout');
     } finally {
       this.csrfToken = null;
+      this.sessionToken = null;
     }
   }
 
@@ -1111,6 +1136,554 @@ export class ControlApiClient {
   browserAction(payload: Record<string, unknown>) {
     return this.request<{ ok: boolean; result: Record<string, unknown> }>('POST', '/api/v1/browser/action', payload);
   }
+
+  // --- Skillful Catalog, Folders, Subagents & Hybrid Search ---
+  listSkillfulFolders() {
+    return this.request<{ ok: boolean; folders: SkillfulFolder[] }>('GET', '/api/v1/skillful/folders');
+  }
+
+  upsertSkillfulFolder(payload: { id?: string; slug?: string; name: string; parentId?: string | null; description?: string }) {
+    return this.request<{ ok: boolean; folder: SkillfulFolder }>('POST', '/api/v1/skillful/folders', payload);
+  }
+
+  deleteSkillfulFolder(idOrSlug: string) {
+    return this.request<{ ok: boolean; deleted: boolean }>('DELETE', `/api/v1/skillful/folders/${encodeURIComponent(idOrSlug)}`);
+  }
+
+  searchSkillful(params: { q?: string; kind?: 'all' | 'skill' | 'subagent'; folders?: string[]; limit?: number } = {}) {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set('q', params.q);
+    if (params.kind) qs.set('kind', params.kind);
+    if (params.folders?.length) qs.set('folders', params.folders.join(','));
+    if (params.limit) qs.set('limit', String(params.limit));
+    return this.request<{ ok: boolean; query: string; total: number; results: SkillfulSearchResult[] }>(
+      'GET', `/api/v1/skillful/search?${qs.toString()}`
+    );
+  }
+
+  listSkillfulSkills(folderId?: string | null) {
+    const qs = folderId ? `?folderId=${encodeURIComponent(folderId)}` : '';
+    return this.request<{ ok: boolean; skills: SkillfulSkillSummary[] }>('GET', `/api/v1/skillful/skills${qs}`);
+  }
+
+  getSkillfulSkill(slug: string, version?: number) {
+    const qs = version ? `?version=${encodeURIComponent(String(version))}` : '';
+    return this.request<{ ok: boolean; skill: SkillfulSkillDetail }>('GET', `/api/v1/skillful/skills/${encodeURIComponent(slug)}${qs}`);
+  }
+
+  upsertSkillfulSkill(payload: {
+    slug?: string;
+    title: string;
+    description?: string;
+    folderId?: string | null;
+    tags?: string[];
+    triggers?: string[];
+    body: string;
+    files?: Record<string, string>;
+    changeNote?: string;
+  }) {
+    return this.request<{ ok: boolean; skill: SkillfulSkillDetail }>('POST', '/api/v1/skillful/skills', payload);
+  }
+
+  diffSkillfulSkill(slug: string, fromVersion: number, toVersion: number) {
+    return this.request<{ ok: boolean; slug: string; fromVersion: number; toVersion: number; diff: { added: number; removed: number; hunks: Array<{ type: string; line: number; text: string }> } }>(
+      'GET', `/api/v1/skillful/skills/${encodeURIComponent(slug)}/diff?from=${fromVersion}&to=${toVersion}`
+    );
+  }
+
+  rollbackSkillfulSkill(slug: string, version: number) {
+    return this.request<{ ok: boolean; skill: SkillfulSkillDetail }>(
+      'POST', `/api/v1/skillful/skills/${encodeURIComponent(slug)}/rollback`, { version }
+    );
+  }
+
+  deleteSkillfulSkill(slug: string) {
+    return this.request<{ ok: boolean; deleted: boolean }>('DELETE', `/api/v1/skillful/skills/${encodeURIComponent(slug)}`);
+  }
+
+  listSkillfulSubagents(folderId?: string | null) {
+    const qs = folderId ? `?folderId=${encodeURIComponent(folderId)}` : '';
+    return this.request<{ ok: boolean; subagents: SkillfulSubagentSummary[] }>('GET', `/api/v1/skillful/subagents${qs}`);
+  }
+
+  getSkillfulSubagent(slug: string) {
+    return this.request<{ ok: boolean; subagent: SkillfulSubagentDetail }>('GET', `/api/v1/skillful/subagents/${encodeURIComponent(slug)}`);
+  }
+
+  upsertSkillfulSubagent(payload: {
+    slug?: string;
+    name: string;
+    description?: string;
+    folderId?: string | null;
+    model?: string;
+    allowedTools?: string[];
+    linkedSkillSlugs?: string[];
+    instructions: string;
+    changeNote?: string;
+  }) {
+    return this.request<{ ok: boolean; subagent: SkillfulSubagentDetail }>('POST', '/api/v1/skillful/subagents', payload);
+  }
+
+  deleteSkillfulSubagent(slug: string) {
+    return this.request<{ ok: boolean; deleted: boolean }>('DELETE', `/api/v1/skillful/subagents/${encodeURIComponent(slug)}`);
+  }
+
+  exportSkillfulBackup() {
+    return this.request<{ ok: boolean; backup: Record<string, unknown> }>('GET', '/api/v1/skillful/backup');
+  }
+
+  importSkillfulBackup(backup: Record<string, unknown>) {
+    return this.request<{ ok: boolean; summary: { foldersImported: number; skillsImported: number; subagentsImported: number; errors: string[] } }>(
+      'POST', '/api/v1/skillful/backup', { backup }
+    );
+  }
+
+  // --- Unified Plugins Hub ---
+  listPluginTemplates() {
+    return this.request<{ ok: boolean; templates: PluginTemplateRecord[] }>('GET', '/api/v1/plugins/templates');
+  }
+
+  listPlugins(kind?: string) {
+    const qs = kind ? `?kind=${encodeURIComponent(kind)}` : '';
+    return this.request<{ ok: boolean; plugins: PluginRecord[] }>('GET', `/api/v1/plugins${qs}`);
+  }
+
+  installPluginTemplate(templateId: string, secrets?: Record<string, string>) {
+    return this.request<{ ok: boolean; plugin: PluginRecord }>('POST', '/api/v1/plugins/install-template', { templateId, secrets });
+  }
+
+  importPluginManifest(payload: string | Record<string, unknown>, format: 'auto' | 'mcp-json' | 'plugin-json' = 'auto') {
+    return this.request<{ ok: boolean; format: string; count: number; plugins: PluginRecord[] }>(
+      'POST', '/api/v1/plugins/import', { format, payload }
+    );
+  }
+
+  togglePlugin(slug: string, enabled: boolean) {
+    return this.request<{ ok: boolean; plugin: PluginRecord }>('POST', `/api/v1/plugins/${encodeURIComponent(slug)}/toggle`, { enabled });
+  }
+
+  syncPlugin(slug: string) {
+    return this.request<{ ok: boolean; plugin: PluginRecord }>('POST', `/api/v1/plugins/${encodeURIComponent(slug)}/sync`, {});
+  }
+
+  callPluginTool(slug: string, toolName: string, args: Record<string, unknown> = {}) {
+    return this.request<{ ok: boolean; result: Record<string, unknown> }>(
+      'POST', `/api/v1/plugins/${encodeURIComponent(slug)}/call`, { toolName, args }
+    );
+  }
+
+  deletePlugin(slug: string) {
+    return this.request<{ ok: boolean; deleted: boolean }>('DELETE', `/api/v1/plugins/${encodeURIComponent(slug)}`);
+  }
+
+  // --- Modular Specialist Agents (Terminal, Browser, Desktop) ---
+  listSpecialistAgents() {
+    return this.request<{ ok: boolean; agents: SpecialistAgentRecord[] }>('GET', '/api/v1/agents');
+  }
+
+  runSpecialistAgentAction(agentId: 'terminal' | 'browser' | 'desktop', action: string, args: Record<string, unknown> = {}) {
+    return this.request<{ ok: boolean; result: Record<string, unknown> }>(
+      'POST', `/api/v1/agents/${agentId}/action`, { action, args }
+    );
+  }
+
+  delegateSpecialistPlan(goal: string, steps: Array<{ agentId: 'terminal' | 'browser' | 'desktop'; action: string; args?: Record<string, unknown> }>) {
+    return this.request<{ ok: boolean; result: Record<string, unknown> }>(
+      'POST', '/api/v1/agents/delegate', { goal, steps }
+    );
+  }
+
+  // --- Non-MCP Web AI Browser Extension ---
+  listExtensionSessions() {
+    return this.request<{ ok: boolean; sites: ExtensionSiteAdapter[]; sessions: ExtensionSessionRecord[] }>('GET', '/api/v1/extension/sessions');
+  }
+
+  issueExtensionPairingCode(label?: string) {
+    return this.request<{ ok: boolean; codeId: string; pairingCode: string; label: string; expiresAt: string; ttlSeconds: number }>(
+      'POST', '/api/v1/extension/pairing-code', { label: label || 'Chrome / Edge Side Panel' }
+    );
+  }
+
+  revokeExtensionSession(sessionId: string) {
+    return this.request<{ ok: boolean; revoked: boolean }>('DELETE', `/api/v1/extension/sessions/${encodeURIComponent(sessionId)}`);
+  }
+
+  toggleExtensionSite(siteId: string, enabled: boolean) {
+    return this.request<{ ok: boolean; sites: ExtensionSiteAdapter[] }>(
+      'POST', `/api/v1/extension/sites/${encodeURIComponent(siteId)}`, { enabled }
+    );
+  }
+
+  previewExtensionContext(payload: { skillSlugs?: string[]; subagentSlug?: string | null; includeAgents?: string[]; includePlugins?: boolean } = {}) {
+    return this.request<{ ok: boolean; prompt: string; toolCount: number; generatedAt: string }>(
+      'POST', '/api/v1/extension/context-preview', payload
+    );
+  }
+
+  // --- Phase 4: My Maple Personal Workspace (F4) ---
+  getWorkspaceSnapshot() {
+    return this.request<{ ok: boolean; workspace: PersonalWorkspaceSnapshot }>('GET', '/api/v1/workspace/snapshot');
+  }
+
+  syncWorkspaceSnapshot(snapshot: PersonalWorkspaceSnapshot) {
+    return this.request<{ ok: boolean; synced: boolean; storeVersion: number; snapshot: PersonalWorkspaceSnapshot }>(
+      'POST', '/api/v1/workspace/sync', { snapshot }
+    );
+  }
+
+  getWorkspaceSummary() {
+    return this.request<{ ok: boolean; summary: WorkspaceDailySummary }>('GET', '/api/v1/workspace/summary');
+  }
+
+  searchWorkspace(q: string, limit = 25) {
+    return this.request<{ ok: boolean; query: string; results: WorkspaceSearchHit[] }>(
+      'GET', `/api/v1/workspace/search?q=${encodeURIComponent(q)}&limit=${limit}`
+    );
+  }
+
+  updateWorkspaceToday(payload: { intention?: string; focusNote?: string; priorities?: Array<{ id?: string; text: string; done?: boolean }> }) {
+    return this.request<{ ok: boolean; today: WorkspaceTodayPlan; storeVersion: number }>('POST', '/api/v1/workspace/today', payload);
+  }
+
+  upsertWorkspaceTask(payload: Partial<WorkspaceTask> & { title: string }) {
+    return this.request<{ ok: boolean; task: WorkspaceTask; storeVersion: number }>('POST', '/api/v1/workspace/tasks', payload);
+  }
+
+  deleteWorkspaceTask(id: string) {
+    return this.request<{ ok: boolean; deleted: boolean }>('DELETE', `/api/v1/workspace/tasks/${encodeURIComponent(id)}`);
+  }
+
+  upsertWorkspaceGoal(payload: Partial<WorkspaceGoal> & { title: string }) {
+    return this.request<{ ok: boolean; goal: WorkspaceGoal; storeVersion: number }>('POST', '/api/v1/workspace/goals', payload);
+  }
+
+  deleteWorkspaceGoal(id: string) {
+    return this.request<{ ok: boolean; deleted: boolean }>('DELETE', `/api/v1/workspace/goals/${encodeURIComponent(id)}`);
+  }
+
+  upsertWorkspaceProject(payload: Partial<WorkspaceProject> & { name: string }) {
+    return this.request<{ ok: boolean; project: WorkspaceProject; storeVersion: number }>('POST', '/api/v1/workspace/projects', payload);
+  }
+
+  deleteWorkspaceProject(id: string) {
+    return this.request<{ ok: boolean; deleted: boolean }>('DELETE', `/api/v1/workspace/projects/${encodeURIComponent(id)}`);
+  }
+
+  upsertWorkspaceNote(payload: Partial<WorkspaceNote> & { title: string }) {
+    return this.request<{ ok: boolean; note: WorkspaceNote; storeVersion: number }>('POST', '/api/v1/workspace/notes', payload);
+  }
+
+  deleteWorkspaceNote(idOrSlug: string) {
+    return this.request<{ ok: boolean; deleted: boolean }>('DELETE', `/api/v1/workspace/notes/${encodeURIComponent(idOrSlug)}`);
+  }
+
+  upsertWorkspaceLearning(payload: Partial<WorkspaceLearningPlan> & { topic: string }) {
+    return this.request<{ ok: boolean; learningPlan: WorkspaceLearningPlan; storeVersion: number }>('POST', '/api/v1/workspace/learning', payload);
+  }
+
+  deleteWorkspaceLearning(id: string) {
+    return this.request<{ ok: boolean; deleted: boolean }>('DELETE', `/api/v1/workspace/learning/${encodeURIComponent(id)}`);
+  }
+
+  upsertWorkspaceHabit(payload: Partial<WorkspaceHabit> & { name: string }) {
+    return this.request<{ ok: boolean; habit: WorkspaceHabit; storeVersion: number }>('POST', '/api/v1/workspace/habits', payload);
+  }
+
+  toggleWorkspaceHabitCheckin(id: string, dateKey?: string) {
+    return this.request<{ ok: boolean; habit: WorkspaceHabit; checkedIn: boolean; dateKey: string }>(
+      'POST', `/api/v1/workspace/habits/${encodeURIComponent(id)}/checkin`, { dateKey }
+    );
+  }
+
+  deleteWorkspaceHabit(id: string) {
+    return this.request<{ ok: boolean; deleted: boolean }>('DELETE', `/api/v1/workspace/habits/${encodeURIComponent(id)}`);
+  }
+
+  upsertWorkspaceReminder(payload: Partial<WorkspaceReminder> & { title: string }) {
+    return this.request<{ ok: boolean; reminder: WorkspaceReminder; storeVersion: number }>('POST', '/api/v1/workspace/reminders', payload);
+  }
+
+  deleteWorkspaceReminder(id: string) {
+    return this.request<{ ok: boolean; deleted: boolean }>('DELETE', `/api/v1/workspace/reminders/${encodeURIComponent(id)}`);
+  }
+
+  saveWorkspaceReview(payload: { id?: string; period?: 'daily' | 'weekly'; dateKey?: string; wins?: string; blockers?: string; nextFocus?: string }) {
+    return this.request<{ ok: boolean; review: WorkspaceReview; storeVersion: number }>('POST', '/api/v1/workspace/reviews', payload);
+  }
+
+  // --- Phase 4: Scheduled Workflows & Transparent Provider Fallback (F7) ---
+  listWorkflows() {
+    return this.request<{ ok: boolean; workflows: ScheduledWorkflowRecord[] }>('GET', '/api/v1/workflows');
+  }
+
+  upsertWorkflow(payload: {
+    id?: string;
+    name: string;
+    description?: string;
+    enabled?: boolean;
+    scheduleType?: 'manual' | 'interval' | 'daily';
+    intervalMinutes?: number;
+    dailyTime?: string;
+    targetType?: 'daily_summary' | 'skill' | 'specialist_agent' | 'plugin_tool';
+    payload?: Record<string, unknown>;
+  }) {
+    return this.request<{ ok: boolean; workflow: ScheduledWorkflowRecord; storeVersion: number }>('POST', '/api/v1/workflows', payload);
+  }
+
+  deleteWorkflow(id: string) {
+    return this.request<{ ok: boolean; deleted: boolean }>('DELETE', `/api/v1/workflows/${encodeURIComponent(id)}`);
+  }
+
+  runWorkflowNow(id: string) {
+    return this.request<{ ok: boolean; status: string; run: WorkflowRunEntry; output: unknown; workflow: ScheduledWorkflowRecord }>(
+      'POST', `/api/v1/workflows/${encodeURIComponent(id)}/run`, {}
+    );
+  }
+
+  tickWorkflows() {
+    return this.request<{ ok: boolean; checkedAt: string; executed: number; results: Array<{ workflowId: string; name: string; status: string; runId: string }> }>(
+      'POST', '/api/v1/workflows/tick', {}
+    );
+  }
+
+  getProviderFallbackPreview(params: { providerId?: string; allowFallback?: boolean } = {}) {
+    const qs = new URLSearchParams();
+    if (params.providerId) qs.set('providerId', params.providerId);
+    if (params.allowFallback !== undefined) qs.set('allowFallback', String(params.allowFallback));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return this.request<ProviderFallbackPreview>('GET', `/api/v1/providers/fallback-preview${suffix}`);
+  }
+
+  // --- Phase 5: Unified Device Registry, Connectivity & Mobile Approvals (F5 + F6) ---
+  getConnectivitySettings() {
+    return this.request<{ ok: boolean; settings: ConnectivitySettings }>('GET', '/api/v1/connectivity/settings');
+  }
+
+  updateConnectivitySettings(payload: Partial<ConnectivitySettings>) {
+    return this.request<{ ok: boolean; settings: ConnectivitySettings; storeVersion: number }>(
+      'PATCH', '/api/v1/connectivity/settings', payload as Record<string, unknown>
+    );
+  }
+
+  listDevices() {
+    return this.request<{ ok: boolean; settings: ConnectivitySettings; devices: PairedDeviceRecord[] }>('GET', '/api/v1/devices');
+  }
+
+  createDevicePairCode(payload: { label?: string; platform?: 'android' | 'ios' | 'desktop'; transport?: 'local-wifi' | 'remote-tunnel'; scopes?: string[] } = {}) {
+    return this.request<{ ok: boolean; pairing: DevicePairingCodeRecord }>('POST', '/api/v1/devices/pair-code', payload);
+  }
+
+  revokeDevice(deviceId: string) {
+    return this.request<{ ok: boolean; revoked: boolean; device: PairedDeviceRecord }>('DELETE', `/api/v1/devices/${encodeURIComponent(deviceId)}`);
+  }
+
+  listApprovals(status?: 'pending' | 'approved' | 'denied') {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+    return this.request<{ ok: boolean; approvals: MobileApprovalRecord[] }>('GET', `/api/v1/approvals${qs}`);
+  }
+
+  createApprovalRequest(payload: { title: string; summary?: string; tool?: string; riskRank?: number; target?: string }) {
+    return this.request<{ ok: boolean; approval: MobileApprovalRecord }>('POST', '/api/v1/approvals', payload);
+  }
+
+  resolveApproval(approvalId: string, decision: 'approved' | 'denied', note = '') {
+    return this.request<{ ok: boolean; approval: MobileApprovalRecord; receiptId: string | null }>(
+      'POST', `/api/v1/approvals/${encodeURIComponent(approvalId)}/resolve`, { decision, note }
+    );
+  }
+
+  // --- Phase 6 (F8): Capability Packages, Guarded Voice Dispatch & Evolution ---
+
+  listCapabilityPackages() {
+    return this.request<{ ok: boolean; installed: InstalledPackageRecord[]; starterPacks: StarterPackageSummary[] }>('GET', '/api/v1/f8/packages');
+  }
+
+  exportCapabilityPackage(payload: {
+    name?: string;
+    description?: string;
+    includeSkills?: boolean;
+    includeSubagents?: boolean;
+    includePlugins?: boolean;
+    includeWorkflows?: boolean;
+  } = {}) {
+    return this.request<{
+      ok: boolean;
+      package: Record<string, unknown>;
+      sha256: string;
+      counts: CapabilityPackageCounts;
+    }>('POST', '/api/v1/f8/packages/export', payload);
+  }
+
+  previewCapabilityPackage(payload: { starterId?: string; package?: Record<string, unknown> }) {
+    return this.request<{ ok: boolean; preview: CapabilityPackagePreview }>('POST', '/api/v1/f8/packages/preview', payload);
+  }
+
+  importCapabilityPackage(payload: { starterId?: string; package?: Record<string, unknown> }) {
+    return this.request<{
+      ok: boolean;
+      installed: InstalledPackageRecord;
+      summary: {
+        foldersImported: number;
+        skillsImported: number;
+        subagentsImported: number;
+        pluginsImported: number;
+        workflowsImported: number;
+        errors: string[];
+      };
+      warnings: string[];
+      receiptId: string | null;
+    }>('POST', '/api/v1/f8/packages/import', payload);
+  }
+
+  getF8EvolutionStatus() {
+    return this.request<{ ok: boolean; evolution: EvolutionStatusResponse }>('GET', '/api/v1/f8/evolution');
+  }
+
+  parseVoiceCommand(transcript: string) {
+    return this.request<{ ok: boolean; transcript: string; intent: ParsedVoiceIntent }>('POST', '/api/v1/f8/voice/parse', { transcript });
+  }
+
+  executeVoiceIntent(intent: ParsedVoiceIntent, confirmed: boolean) {
+    return this.request<{
+      ok: boolean;
+      status: string;
+      message?: string;
+      receiptId?: string | null;
+      approval?: MobileApprovalRecord;
+      summary?: unknown;
+      task?: unknown;
+      result?: unknown;
+    }>('POST', '/api/v1/f8/voice/execute', { intent, confirmed });
+  }
+}
+
+export interface SkillfulFolder {
+  id: string;
+  slug: string;
+  name: string;
+  parentId: string | null;
+  description: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SkillfulSkillSummary {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  folderId: string | null;
+  tags: string[];
+  triggers: string[];
+  archived: boolean;
+  currentVersion: number;
+  versionCount: number;
+  supportingFileCount: number;
+  updatedAt: string;
+}
+
+export interface SkillfulSkillDetail extends SkillfulSkillSummary {
+  version: number;
+  body: string;
+  skillMd: string;
+  files: Record<string, { sha256: string; size: number; mime: string; content: string }>;
+  changeNote: string;
+  versions: Array<{ version: number; createdAt: string; changeNote: string; fileCount: number }>;
+}
+
+export interface SkillfulSubagentSummary {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  folderId: string | null;
+  model: string;
+  allowedTools: string[];
+  linkedSkillSlugs: string[];
+  archived: boolean;
+  currentVersion: number;
+  versionCount: number;
+  updatedAt: string;
+}
+
+export interface SkillfulSubagentDetail extends SkillfulSubagentSummary {
+  version: number;
+  instructions: string;
+  subagentMd: string;
+  permissionDiff: { added: string[]; removed: string[]; privilegeExpanded: boolean };
+  versions: Array<{ version: number; createdAt: string; changeNote: string; permissionDiff: { added: string[]; removed: string[]; privilegeExpanded: boolean } }>;
+}
+
+export interface SkillfulSearchResult {
+  kind: 'skill' | 'subagent';
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  folderId: string | null;
+  score: number;
+  matchedTerms: string[];
+  snippet: string;
+  currentVersion: number;
+}
+
+export interface PluginTemplateRecord {
+  templateId: string;
+  name: string;
+  slug: string;
+  kind: 'mcp-server' | 'custom-tools' | 'bundle';
+  description: string;
+  requiredSecrets: string[];
+}
+
+export interface PluginSyncedTool {
+  toolName: string;
+  federatedName: string;
+  description: string;
+  runner: string;
+  riskRank: number;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface PluginRecord {
+  id: string;
+  slug: string;
+  name: string;
+  kind: 'mcp-server' | 'custom-tools' | 'bundle';
+  description: string;
+  enabled: boolean;
+  source: string;
+  healthStatus: string;
+  lastSyncedAt: string;
+  syncedTools: PluginSyncedTool[];
+  secrets: Record<string, { configured: boolean; masked: string }>;
+}
+
+export interface SpecialistAgentRecord {
+  id: 'terminal' | 'browser' | 'desktop';
+  name: string;
+  domain: string;
+  capabilities: string[];
+  riskRanks: Record<string, number>;
+  status: Record<string, unknown>;
+}
+
+export interface ExtensionSiteAdapter {
+  id: string;
+  label: string;
+  hostPattern: string;
+  enabled: boolean;
+}
+
+export interface ExtensionSessionRecord {
+  sessionId: string;
+  label: string;
+  browserName: string;
+  extensionOrigin: string;
+  autoRunReadOnly: boolean;
+  createdAt: string;
+  lastSeenAt: string;
+  revokedAt: string | null;
 }
 
 export interface AdapterStatusRecord {
@@ -1154,6 +1727,21 @@ export interface QualificationGate {
   checks: Array<{ name: string; pass: boolean; detail: string }>;
 }
 
+export interface AcceptanceGateRecord {
+  code: string;
+  name: string;
+  status: 'PASS' | 'WARN' | 'FAIL';
+  verificationLevel: string;
+  detail: string;
+}
+
+export interface LiveVerificationItem {
+  id: string;
+  title: string;
+  status: string;
+  steps: string;
+}
+
 export interface QualificationReport {
   schema: string;
   generatedAt: string;
@@ -1162,6 +1750,9 @@ export interface QualificationReport {
   overall: 'PASS' | 'WARN' | 'FAIL';
   summary: { total: number; passed: number; warned: number; failed: number };
   gates: QualificationGate[];
+  acceptanceSummary?: { total: number; passed: number; warned: number; failed: number };
+  acceptanceGates?: AcceptanceGateRecord[];
+  liveVerificationChecklist?: LiveVerificationItem[];
 }
 
 export interface ActionReceipt {
@@ -1242,6 +1833,329 @@ export interface OutboundMcpRuntimeStatus {
   lastError: string | null;
   connectedAt: number | null;
   lastCheckedAt: number | null;
+}
+
+export interface WorkspacePriority {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface WorkspaceTodayPlan {
+  dateKey: string;
+  intention: string;
+  priorities: WorkspacePriority[];
+  focusNote: string;
+}
+
+export interface WorkspaceTask {
+  id: string;
+  title: string;
+  status: 'todo' | 'in_progress' | 'done';
+  priority: 'p1' | 'p2' | 'p3';
+  dueDate: string | null;
+  projectId: string | null;
+  goalId: string | null;
+  tags: string[];
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceGoal {
+  id: string;
+  title: string;
+  targetDate: string | null;
+  progressPct: number;
+  status: 'active' | 'completed' | 'paused';
+  milestones: Array<{ id: string; text: string; done: boolean }>;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceProject {
+  id: string;
+  name: string;
+  summary: string;
+  status: 'active' | 'on_hold' | 'completed';
+  folderPath: string | null;
+  linkedSkillSlugs: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceNote {
+  id: string;
+  slug: string;
+  title: string;
+  folder: string;
+  projectId: string | null;
+  tags: string[];
+  body: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceLearningPlan {
+  id: string;
+  topic: string;
+  level: string;
+  progressPct: number;
+  nextMilestone: string;
+  resources: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceHabit {
+  id: string;
+  name: string;
+  cadence: 'daily' | 'weekdays' | 'weekly';
+  completedDates: string[];
+  streak: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceReminder {
+  id: string;
+  title: string;
+  dueAt: string;
+  recurring: string | null;
+  completed: boolean;
+  category: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceReview {
+  id: string;
+  period: 'daily' | 'weekly';
+  dateKey: string;
+  wins: string;
+  blockers: string;
+  nextFocus: string;
+  generatedSummary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PersonalWorkspaceSnapshot {
+  schema: string;
+  storeVersion: number;
+  updatedAt: string;
+  today: WorkspaceTodayPlan;
+  tasks: WorkspaceTask[];
+  goals: WorkspaceGoal[];
+  projects: WorkspaceProject[];
+  notes: WorkspaceNote[];
+  learningPlans: WorkspaceLearningPlan[];
+  habits: WorkspaceHabit[];
+  reminders: WorkspaceReminder[];
+  reviews: WorkspaceReview[];
+  personalMemory?: OwnerPreference[];
+}
+
+export interface WorkspaceDailySummary {
+  dateKey: string;
+  generatedAt: string;
+  headline: string;
+  counts: {
+    openTasks: number;
+    p1Tasks: number;
+    doneTasks: number;
+    activeProjects: number;
+    activeGoals: number;
+    notes: number;
+    habitsCheckedToday: number;
+    totalHabits: number;
+    pendingReminders: number;
+  };
+  bullets: string[];
+}
+
+export interface WorkspaceSearchHit {
+  kind: string;
+  id: string;
+  title: string;
+  subtitle: string;
+  score: number;
+}
+
+export interface WorkflowRunEntry {
+  runId: string;
+  trigger: string;
+  status: string;
+  startedAt: string;
+  finishedAt: string;
+  receiptId: string | null;
+  error: string | null;
+  preview: string;
+}
+
+export interface ScheduledWorkflowRecord {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  scheduleType: 'manual' | 'interval' | 'daily';
+  intervalMinutes: number | null;
+  dailyTime: string | null;
+  targetType: 'daily_summary' | 'skill' | 'specialist_agent' | 'plugin_tool';
+  payload: Record<string, unknown>;
+  lastRunAt: string | null;
+  lastStatus: string | null;
+  lastOutputPreview: string | null;
+  lastReceiptId: string | null;
+  nextRunAt: string | null;
+  runHistory: WorkflowRunEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProviderFallbackPreview {
+  ok: boolean;
+  available: boolean;
+  allowFallback?: boolean;
+  candidates: Array<{
+    order: number;
+    providerId: string;
+    name: string;
+    kind: string;
+    model: string | null;
+    pricingTier: string;
+    isLocal: boolean;
+    credentialLabel: string | null;
+  }>;
+  blockedReasons: string[];
+  costPolicy: ProviderCostPolicy | null;
+}
+
+export interface ConnectivitySettings {
+  localWifiEnabled: boolean;
+  remoteAccessEnabled: boolean;
+  remoteRelayUrl: string | null;
+  requireApprovalForRemoteMutations: boolean;
+}
+
+export interface PairedDeviceRecord {
+  deviceId: string;
+  label: string;
+  platform: 'android' | 'ios' | 'desktop' | 'web';
+  transport: 'local-wifi' | 'remote-tunnel';
+  scopes: string[];
+  createdAt: string;
+  lastSeenAt: string;
+  revokedAt: string | null;
+  active: boolean;
+}
+
+export interface DevicePairingCodeRecord {
+  codeId: string;
+  code: string;
+  label: string;
+  platform: string;
+  transport: string;
+  scopes: string[];
+  expiresAt: string;
+  qrPayload: string;
+}
+
+export interface MobileApprovalRecord {
+  approvalId: string;
+  title: string;
+  summary: string;
+  tool: string;
+  riskRank: number;
+  target: string | null;
+  requestedBy: string;
+  status: 'pending' | 'approved' | 'denied';
+  decisionNote: string | null;
+  resolvedBy: string | null;
+  resolvedAt: string | null;
+  receiptId: string | null;
+  createdAt: string;
+}
+
+export interface CapabilityPackageCounts {
+  folders: number;
+  skills: number;
+  subagents: number;
+  plugins: number;
+  workflows: number;
+}
+
+export interface StarterPackageSummary {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author: string;
+  counts: CapabilityPackageCounts;
+}
+
+export interface InstalledPackageRecord {
+  installId: string;
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  description: string;
+  installedAt: string;
+  counts: CapabilityPackageCounts;
+  warnings: string[];
+  receiptId: string | null;
+}
+
+export interface CapabilityPackagePreview {
+  valid: boolean;
+  schema: string;
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author: string;
+  containsSecrets: false;
+  counts: CapabilityPackageCounts;
+  requiredSecrets: string[];
+  warnings: string[];
+}
+
+export interface DesktopAppProfileRecord {
+  id: string;
+  name: string;
+  processNames: string[];
+  mode: string;
+  riskRank: number;
+  safeCapabilities: string[];
+  supportedActions: string[];
+  visualFallbackAllowed: boolean;
+}
+
+export interface EvolutionStatusResponse {
+  voiceDispatch: {
+    status: string;
+    mode: string;
+    requiresConfirmation: boolean;
+    detail: string;
+  };
+  visualFallback: {
+    status: string;
+    platform: string;
+    riskRank: number;
+    requiresScreenshotConfirmation: boolean;
+    detail: string;
+  };
+  desktopProfiles: DesktopAppProfileRecord[];
+}
+
+export interface ParsedVoiceIntent {
+  kind: string;
+  label: string;
+  riskRank: number;
+  requiresApprovalCard: boolean;
+  params: Record<string, unknown>;
 }
 
 export const api = new ControlApiClient();

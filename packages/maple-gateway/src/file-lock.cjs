@@ -29,7 +29,14 @@ const LOCK_RANK = Object.freeze({
   RUNTIME_REGISTRY: 7,
   CONFIG_STORE: 8,
   MEMORY_STORE: 9,
-  RECEIPT_STORE: 10
+  RECEIPT_STORE: 10,
+  CATALOG_STORE: 11,
+  PLUGINS_STORE: 12,
+  EXTENSION_BRIDGE: 13,
+  WORKSPACE_STORE: 14,
+  WORKFLOW_STORE: 15,
+  DEVICE_REGISTRY: 16,
+  CAPABILITY_PACKAGES: 17
 });
 
 // Process-local held-lock tracker for lock-order enforcement and same-turn reentrancy.

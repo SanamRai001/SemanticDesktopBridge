@@ -26,6 +26,20 @@ const { createOutboundMcpManager } = require('./outbound-mcp-manager.cjs');
 const { createAdapterRegistry } = require('./adapter-registry.cjs');
 const { createReceiptStore } = require('./receipt-store.cjs');
 const { createMemoryStore } = require('./memory-store.cjs');
+const { createSkillfulCatalogStore } = require('./modules/skillful/catalog-store.cjs');
+const { createHybridSearch } = require('./modules/skillful/hybrid-search.cjs');
+const { createPluginsHub } = require('./modules/skillful/plugins-hub.cjs');
+const { createSkillfulToolDispatcher } = require('./modules/skillful/skillful-mcp-tools.cjs');
+const { createTerminalAgent } = require('./modules/agents/terminal-agent.cjs');
+const { createBrowserAgent } = require('./modules/agents/browser-agent.cjs');
+const { createDesktopAgent } = require('./modules/agents/desktop-agent.cjs');
+const { createAgentOrchestrator } = require('./modules/agents/agent-orchestrator.cjs');
+const { createExtensionBridge } = require('./modules/extension-bridge/extension-bridge.cjs');
+const { createPersonalWorkspaceStore } = require('./modules/workspace/personal-workspace.cjs');
+const { createWorkflowScheduler } = require('./modules/workspace/workflow-scheduler.cjs');
+const { createDeviceRegistry } = require('./modules/connectivity/device-registry.cjs');
+const { createCapabilityPackageManager } = require('./modules/f8/capability-packages.cjs');
+const { createEvolutionCapabilities } = require('./modules/f8/evolution-capabilities.cjs');
 const {
   createHubTokenStore,
   validateTokenOutputPath,
@@ -477,6 +491,8 @@ async function main() {
       configStore = createConfigStore({ coordinationDir, providerStore });
       const receiptStore = createReceiptStore({ coordinationDir });
       const memoryStore = createMemoryStore({ coordinationDir });
+      const catalogStore = createSkillfulCatalogStore({ coordinationDir });
+      const hybridSearch = createHybridSearch({ catalogStore });
       outboundMcpManager = createOutboundMcpManager({
         configStore,
         authzEngine: runtime.authzEngine,
@@ -485,6 +501,32 @@ async function main() {
       if (typeof runtime.setOutboundMcpManager === 'function') {
         runtime.setOutboundMcpManager(outboundMcpManager);
       }
+      const pluginsHub = createPluginsHub({
+        coordinationDir,
+        outboundMcpManager,
+        receiptStore,
+        auditLogger: runtime.auditLogger
+      });
+      const skillfulTools = createSkillfulToolDispatcher({ catalogStore, hybridSearch, pluginsHub });
+      const terminalAgent = createTerminalAgent({ workspaceRoot: process.cwd() });
+      const browserAgent = createBrowserAgent({ gatewayRuntime: runtime });
+      const desktopAgent = createDesktopAgent({ gatewayRuntime: runtime });
+      const agentOrchestrator = createAgentOrchestrator({
+        terminalAgent,
+        browserAgent,
+        desktopAgent,
+        receiptStore,
+        auditLogger: runtime.auditLogger
+      });
+      const extensionBridge = createExtensionBridge({
+        coordinationDir,
+        catalogStore,
+        pluginsHub,
+        skillfulTools,
+        agentOrchestrator,
+        receiptStore,
+        auditLogger: runtime.auditLogger
+      });
       const executionAdapterRegistry = createAdapterRegistry({
         policyStore: runtime.policyStore,
         listDiscoveredRepos: runtime.listDiscoveredRepos,
@@ -496,6 +538,38 @@ async function main() {
       });
       const adapterRegistry = createLiveProviderAdapterRegistry();
       const providerRouter = createProviderRouter({ providerStore, adapterRegistry });
+      const personalWorkspaceStore = createPersonalWorkspaceStore({
+        coordinationDir,
+        memoryStore,
+        receiptStore
+      });
+      const workflowScheduler = createWorkflowScheduler({
+        coordinationDir,
+        personalWorkspaceStore,
+        skillfulTools,
+        agentOrchestrator,
+        receiptStore
+      });
+      const deviceRegistry = createDeviceRegistry({
+        coordinationDir,
+        receiptStore,
+        auditLogger: runtime.auditLogger
+      });
+      const capabilityPackageManager = createCapabilityPackageManager({
+        coordinationDir,
+        catalogStore,
+        pluginsHub,
+        workflowScheduler,
+        receiptStore,
+        auditLogger: runtime.auditLogger
+      });
+      const evolutionCapabilities = createEvolutionCapabilities({
+        personalWorkspaceStore,
+        agentOrchestrator,
+        deviceRegistry,
+        receiptStore,
+        auditLogger: runtime.auditLogger
+      });
       const taskStore = createTaskStore({ coordinationDir });
       taskEngine = createTaskEngine({
         taskStore,
@@ -545,6 +619,7 @@ async function main() {
         oauthStore,
         providerStore,
         providerRegistry: adapterRegistry,
+        providerRouter,
         taskEngine,
         agentLoop,
         runtimeRegistry,
@@ -554,6 +629,17 @@ async function main() {
         adapterRegistry: executionAdapterRegistry,
         receiptStore,
         memoryStore,
+        catalogStore,
+        hybridSearch,
+        pluginsHub,
+        skillfulTools,
+        agentOrchestrator,
+        extensionBridge,
+        personalWorkspaceStore,
+        workflowScheduler,
+        deviceRegistry,
+        capabilityPackageManager,
+        evolutionCapabilities,
         gatewayRuntime: runtime,
         hubUrl: addr.url,
         onBootstrapTokenRotated: nextToken => writeBootstrapFile(nextToken),

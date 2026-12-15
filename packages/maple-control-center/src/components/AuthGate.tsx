@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api } from '../api';
 import { LifecycleControls } from '../LifecycleControls';
 
@@ -7,17 +7,31 @@ export function AuthGate({
   theme,
   onToggleTheme,
   onAuthenticated,
+  onOpenMyMaple,
   onError
 }: {
   notice: string | null;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   onAuthenticated: () => void;
+  onOpenMyMaple: () => void;
   onError: (err: unknown) => void;
 }) {
   const [token, setToken] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [previewAvailable, setPreviewAvailable] = useState(false);
+  const [connectingPreview, setConnectingPreview] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void api.getPreviewStatus().then(res => {
+      if (active && res.devPreviewAvailable) {
+        setPreviewAvailable(true);
+      }
+    });
+    return () => { active = false; };
+  }, []);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -37,6 +51,21 @@ export function AuthGate({
     }
   }
 
+  async function handlePreviewConnect() {
+    setConnectingPreview(true);
+    setLocalError(null);
+    try {
+      await api.loginPreview();
+      onAuthenticated();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not connect to local preview Gateway.';
+      setLocalError(msg);
+      onError(err);
+    } finally {
+      setConnectingPreview(false);
+    }
+  }
+
   return (
     <div className="auth-page">
       <div className="auth-shell">
@@ -53,10 +82,36 @@ export function AuthGate({
               <div className="brand-sub">Loopback-only owner console</div>
             </div>
           </div>
-          <button type="button" className="btn btn-sm" onClick={onToggleTheme}>
-            {theme === 'dark' ? 'Light theme' : 'Dark theme'}
-          </button>
+          <div className="row">
+            <button type="button" className="btn btn-sm" onClick={onOpenMyMaple}>
+              Open My Maple (Offline)
+            </button>
+            <button type="button" className="btn btn-sm" onClick={onToggleTheme}>
+              {theme === 'dark' ? 'Light theme' : 'Dark theme'}
+            </button>
+          </div>
         </div>
+
+        {previewAvailable && (
+          <div className="panel section-stack">
+            <div className="row-between">
+              <div>
+                <h3>Local Dev Gateway Ready</h3>
+                <p className="panel-subtitle">
+                  An embedded loopback Maple Gateway is running on <code className="mono">127.0.0.1</code> for this dev session.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={connectingPreview}
+                onClick={() => void handlePreviewConnect()}
+              >
+                {connectingPreview ? 'Connecting…' : 'Enter Control Center'}
+              </button>
+            </div>
+          </div>
+        )}
 
         <form className="panel section-stack" onSubmit={handleSubmit}>
           <div>
@@ -79,7 +134,7 @@ export function AuthGate({
               onChange={e => setToken(e.target.value)}
               placeholder="Paste mctl_… token from maple-control-bootstrap.token"
               autoComplete="off"
-              autoFocus
+              autoFocus={!previewAvailable}
             />
           </label>
 

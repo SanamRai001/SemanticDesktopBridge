@@ -3,6 +3,7 @@ import { api, ApiError } from './api';
 import { AuthGate } from './components/AuthGate';
 import { ConfirmDialog, type ConfirmRequest } from './components/ConfirmDialog';
 import { McpView } from './features/mcp/McpView';
+import { MyMapleWorkspace } from './features/workspace/MyMapleWorkspace';
 import { PRIMARY_NAV_ITEMS, type TabId } from './navigation';
 import { ActivityView } from './views/ActivityView';
 import { OverviewView } from './views/OverviewView';
@@ -28,6 +29,7 @@ function getInitialTheme(): 'light' | 'dark' {
 
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(getInitialTheme);
+  const [surface, setSurface] = useState<'control-center' | 'my-maple'>('control-center');
   const [authenticated, setAuthenticated] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>('overview');
@@ -93,6 +95,19 @@ export default function App() {
     }
   }, [confirmReq, handleError]);
 
+  if (surface === 'my-maple') {
+    return (
+      <MyMapleWorkspace
+        gatewayConnected={authenticated}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onSwitchToControlCenter={() => setSurface('control-center')}
+        onError={handleError}
+        onInfo={handleInfo}
+      />
+    );
+  }
+
   if (!authenticated) {
     return (
       <AuthGate
@@ -104,6 +119,7 @@ export default function App() {
           setAuthNotice(null);
           setErrorBanner(null);
         }}
+        onOpenMyMaple={() => setSurface('my-maple')}
         onError={handleError}
       />
     );
@@ -147,6 +163,9 @@ export default function App() {
           <div className="muted mono" style={{ fontSize: 11, padding: '0 6px' }}>
             127.0.0.1 · Owner Session
           </div>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => setSurface('my-maple')}>
+            Open My Maple
+          </button>
           <button type="button" className="btn btn-sm" onClick={toggleTheme}>
             {theme === 'dark' ? 'Switch to Light' : 'Switch to Dark'}
           </button>

@@ -1,5 +1,7 @@
 # Maple — active product roadmap
 
+> **Unified Master Phased Plan (15 December 2026):** See [MAPLE_FEATURE_MAP.md](MAPLE_FEATURE_MAP.md) for the single authoritative Feature Map and Phase 0–6 delivery sequence unifying Maple's Master Product Vision (F1–F8, Three Foundations, Four Surfaces) with native Skillful integration, modular Terminal/Browser/Desktop specialist agents, and the Manifest V3 non-MCP browser extension.
+
 > **Authoritative direction — 4 December 2026.** The product is a local-first AI execution shell/workspace for multiple independent AI clients, not another chatbot or agent framework. Connected AIs supply reasoning; Maple supplies the shared local execution environment, tools, permissions, task lifecycle, audit and verification. See [PRODUCT_VISION.md](PRODUCT_VISION.md) and [ARCHITECTURE.md](ARCHITECTURE.md). The dated delivery notes below are retained as historical evidence and do not override this current direction or the current implementation record in [PROJECT_STATE.md](PROJECT_STATE.md).
 
 ## Current priorities

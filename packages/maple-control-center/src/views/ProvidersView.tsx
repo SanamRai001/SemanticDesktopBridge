@@ -4,6 +4,7 @@ import {
   ApiError,
   type DiscoveredModel,
   type ProviderCostPolicy,
+  type ProviderFallbackPreview,
   type ProviderKind,
   type ProviderRecord,
   type SelectionStrategy
@@ -47,6 +48,7 @@ export function ProvidersView({
 }) {
   const [providers, setProviders] = useState<ProviderRecord[]>([]);
   const [costPolicy, setCostPolicy] = useState<ProviderCostPolicy | null>(null);
+  const [fallbackPreview, setFallbackPreview] = useState<ProviderFallbackPreview | null>(null);
   const [loading, setLoading] = useState(true);
 
   // Add provider form state
@@ -70,10 +72,14 @@ export function ProvidersView({
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.listProviders();
+      const [res, preview] = await Promise.all([
+        api.listProviders(),
+        api.getProviderFallbackPreview().catch(() => null)
+      ]);
       setProviders(res.providers);
       setCostPolicy(res.costPolicy);
       setBudgetInput(String(res.costPolicy.monetaryBudgetUsd));
+      setFallbackPreview(preview);
     } catch (err) {
       onError(err);
     } finally {
@@ -296,6 +302,45 @@ export function ProvidersView({
               Paid Fallback: {costPolicy.allowPaidFallback ? 'On' : 'Off'}
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Transparent Provider Fallback Chain Preview (Phase 4 · F7) */}
+      {fallbackPreview && (
+        <div className="card">
+          <div className="row-between" style={{ marginBottom: 8 }}>
+            <div>
+              <h3 style={{ margin: 0 }}>Transparent Routing &amp; Fallback Order</h3>
+              <p className="muted" style={{ margin: '2px 0 0', fontSize: 12 }}>
+                Live candidate sequence evaluated by Maple's local-first Provider Router under your current cost guardrails.
+              </p>
+            </div>
+            <button type="button" className="btn btn-sm" onClick={() => void load()}>Re-Evaluate</button>
+          </div>
+          {fallbackPreview.candidates.length === 0 ? (
+            <p className="muted" style={{ fontSize: 13, margin: 0 }}>
+              No active routing candidates available. Add an enabled local provider (Ollama/LM Studio) or opt into paid usage above.
+            </p>
+          ) : (
+            <div className="section-stack">
+              {fallbackPreview.candidates.map(c => (
+                <div key={`${c.providerId}-${c.order}`} className="row-between" style={{ borderTop: '1px solid var(--border)', paddingTop: 6, fontSize: 13 }}>
+                  <div>
+                    <strong className="mono">#{c.order}</strong> {c.name}{' '}
+                    <span className="muted mono">({c.kind}{c.model ? ` · ${c.model}` : ''})</span>
+                  </div>
+                  <span className={c.isLocal ? 'status-text status-allow' : 'status-text status-ask'}>
+                    {c.isLocal ? 'Local / Free' : 'Paid Cloud'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          {fallbackPreview.blockedReasons.length > 0 && (
+            <div className="muted mono" style={{ fontSize: 12, marginTop: 8 }}>
+              Blocked by policy: {fallbackPreview.blockedReasons.join(' · ')}
+            </div>
+          )}
         </div>
       )}
 

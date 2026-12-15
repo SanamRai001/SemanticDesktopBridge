@@ -1,0 +1,390 @@
+// Maple Web AI Bridge Side Panel controller.
+// Pairs with local Maple Gateway (127.0.0.1), injects Skills/Subagents/Specialist Agent context
+// into DeepSeek, Google AI Studio, ChatGPT, or Claude Web, and runs owner-approved detected tool calls.
+(function initSidePanel() {
+  'use strict';
+
+  const STORAGE_KEY = 'maple_bridge_session_v1';
+  const state = {
+    gatewayUrl: 'http://127.0.0.1:47823',
+    sessionToken: null,
+    sessionId: null,
+    siteId: 'unknown',
+    siteLabel: 'Web AI Tab',
+    catalog: { skills: [], subagents: [], plugins: [], agents: [] },
+    detectedCalls: []
+  };
+
+  const els = {
+    banner: document.getElementById('banner'),
+    siteLabel: document.getElementById('site-label'),
+    pairView: document.getElementById('pair-view'),
+    workspaceView: document.getElementById('workspace-view'),
+    gatewayUrl: document.getElementById('gateway-url'),
+    pairingCode: document.getElementById('pairing-code'),
+    pairBtn: document.getElementById('pair-btn'),
+    refreshBtn: document.getElementById('refresh-btn'),
+    subagentSelect: document.getElementById('subagent-select'),
+    skillsChecklist: document.getElementById('skills-checklist'),
+    chkTerminal: document.getElementById('chk-terminal'),
+    chkBrowser: document.getElementById('chk-browser'),
+    chkDesktop: document.getElementById('chk-desktop'),
+    chkPlugins: document.getElementById('chk-plugins'),
+    injectContextBtn: document.getElementById('inject-context-btn'),
+    rescanBtn: document.getElementById('rescan-btn'),
+    callsList: document.getElementById('calls-list'),
+    sessionMeta: document.getElementById('session-meta'),
+    unpairBtn: document.getElementById('unpair-btn')
+  };
+
+  function showBanner(msg, kind = 'info') {
+    els.banner.textContent = msg;
+    els.banner.className = `banner ${kind}`;
+  }
+
+  function clearBanner() {
+    els.banner.className = 'banner hidden';
+    els.banner.textContent = '';
+  }
+
+  function assertLoopbackUrl(raw) {
+    const u = new URL(String(raw || '').trim());
+    if (u.protocol !== 'http:' || (u.hostname !== '127.0.0.1' && u.hostname !== 'localhost')) {
+      throw new Error('Gateway URL must point to http://127.0.0.1:<port>');
+    }
+    return u.origin;
+  }
+
+  async function bridgeFetch(path, options = {}) {
+    const base = assertLoopbackUrl(state.gatewayUrl);
+    const headers = {
+      'Content-Type': 'application/json',
+      ...(state.sessionToken ? { Authorization: `Bearer ${state.sessionToken}` } : {}),
+      ...(options.headers || {})
+    };
+    const res = await fetch(`${base}${path}`, { ...options, headers });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  async function queryActiveTab(message) {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tab = tabs && tabs[0];
+    if (!tab || !tab.id) return null;
+    return chrome.tabs.sendMessage(tab.id, message).catch(() => null);
+  }
+
+  async function saveSession() {
+    await chrome.storage.local.set({
+      [STORAGE_KEY]: {
+        gatewayUrl: state.gatewayUrl,
+        sessionToken: state.sessionToken,
+        sessionId: state.sessionId
+      }
+    });
+  }
+
+  async function clearSession() {
+    state.sessionToken = null;
+    state.sessionId = null;
+    await chrome.storage.local.remove(STORAGE_KEY);
+    renderViews();
+  }
+
+  function renderViews() {
+    const paired = Boolean(state.sessionToken);
+    els.pairView.classList.toggle('hidden', paired);
+    els.workspaceView.classList.toggle('hidden', !paired);
+    els.siteLabel.textContent = state.siteLabel;
+    if (paired) {
+      els.sessionMeta.textContent = `${state.gatewayUrl} · ${state.sessionId || 'paired'}`;
+    }
+  }
+
+  function renderCatalog() {
+    // Subagents select
+    els.subagentSelect.textContent = '';
+    const defaultOpt = document.createElement('option');
+    defaultOpt.value = '';
+    defaultOpt.textContent = 'None (Standard Maple Protocol)';
+    els.subagentSelect.appendChild(defaultOpt);
+
+    for (const sub of state.catalog.subagents || []) {
+      const opt = document.createElement('option');
+      opt.value = sub.slug;
+      opt.textContent = `${sub.name} (${sub.slug})`;
+      els.subagentSelect.appendChild(opt);
+    }
+
+    // Skills checklist
+    els.skillsChecklist.textContent = '';
+    if (!state.catalog.skills || state.catalog.skills.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-note';
+      empty.textContent = 'No skills saved yet. Create skills in Maple Control Center.';
+      els.skillsChecklist.appendChild(empty);
+      return;
+    }
+
+    for (const sk of state.catalog.skills) {
+      const label = document.createElement('label');
+      label.className = 'check-item';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.value = sk.slug;
+      input.className = 'skill-checkbox';
+      label.appendChild(input);
+      const txt = document.createTextNode(`${sk.title} (${sk.slug})`);
+      label.appendChild(txt);
+      els.skillsChecklist.appendChild(label);
+    }
+  }
+
+  function renderDetectedCalls() {
+    els.callsList.textContent = '';
+    if (state.detectedCalls.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-note';
+      empty.textContent = 'Waiting for a maple-tool block in the AI reply.';
+      els.callsList.appendChild(empty);
+      return;
+    }
+
+    for (const call of state.detectedCalls) {
+      const card = document.createElement('div');
+      card.className = 'call-card';
+
+      const header = document.createElement('div');
+      header.className = 'row-between';
+      const title = document.createElement('strong');
+      title.className = 'mono';
+      title.textContent = call.tool;
+      const meta = document.createElement('span');
+      meta.className = 'call-meta';
+      meta.textContent = call.status || 'Pending approval';
+      header.appendChild(title);
+      header.appendChild(meta);
+      card.appendChild(header);
+
+      if (call.note) {
+        const noteEl = document.createElement('div');
+        noteEl.className = 'call-meta';
+        noteEl.textContent = call.note;
+        card.appendChild(noteEl);
+      }
+
+      const pre = document.createElement('pre');
+      pre.className = 'call-args mono';
+      pre.textContent = JSON.stringify(call.args || {}, null, 2);
+      card.appendChild(pre);
+
+      const actions = document.createElement('div');
+      actions.className = 'call-actions';
+
+      const runBtn = document.createElement('button');
+      runBtn.type = 'button';
+      runBtn.className = 'btn btn-sm btn-primary';
+      runBtn.textContent = 'Approve & Run';
+      runBtn.addEventListener('click', () => void executeDetectedCall(call));
+      actions.appendChild(runBtn);
+
+      if (call.formattedResult) {
+        const insertBtn = document.createElement('button');
+        insertBtn.type = 'button';
+        insertBtn.className = 'btn btn-sm';
+        insertBtn.textContent = 'Insert Result';
+        insertBtn.addEventListener('click', () => void insertTextToChat(call.formattedResult));
+        actions.appendChild(insertBtn);
+      }
+
+      const dismissBtn = document.createElement('button');
+      dismissBtn.type = 'button';
+      dismissBtn.className = 'btn btn-sm';
+      dismissBtn.textContent = 'Dismiss';
+      dismissBtn.addEventListener('click', () => {
+        state.detectedCalls = state.detectedCalls.filter(c => c.id !== call.id);
+        renderDetectedCalls();
+      });
+      actions.appendChild(dismissBtn);
+
+      card.appendChild(actions);
+      els.callsList.appendChild(card);
+    }
+  }
+
+  async function insertTextToChat(text) {
+    const res = await queryActiveTab({ type: 'MAPLE_INSERT_TEXT', text });
+    if (res && res.ok) {
+      showBanner('Inserted into active web AI chat composer.', 'info');
+    } else {
+      try {
+        await navigator.clipboard.writeText(text);
+        showBanner('Copied to clipboard (composer not detected on this tab).', 'info');
+      } catch {
+        showBanner('Could not locate chat input on this tab.', 'error');
+      }
+    }
+  }
+
+  async function executeDetectedCall(call) {
+    clearBanner();
+    call.status = 'Running...';
+    renderDetectedCalls();
+    try {
+      const data = await bridgeFetch('/api/v1/extension-bridge/execute', {
+        method: 'POST',
+        body: JSON.stringify({
+          tool: call.tool,
+          args: call.args || {},
+          ownerApproved: true,
+          siteId: state.siteId
+        })
+      });
+      const result = data.result || {};
+      call.status = `${result.status || 'DONE'}${result.receiptId ? ` · ${result.receiptId}` : ''}`;
+      call.formattedResult = result.formattedResult || '';
+      renderDetectedCalls();
+      showBanner(`Executed ${call.tool} (${result.status || 'DONE'}).`, 'info');
+    } catch (err) {
+      call.status = 'Failed';
+      renderDetectedCalls();
+      showBanner(`Execution failed: ${err.message}`, 'error');
+    }
+  }
+
+  async function loadCatalog() {
+    try {
+      const data = await bridgeFetch('/api/v1/extension-bridge/catalog', { method: 'GET' });
+      state.catalog = {
+        skills: data.skills || [],
+        subagents: data.subagents || [],
+        plugins: data.plugins || [],
+        agents: data.agents || []
+      };
+      renderCatalog();
+    } catch (err) {
+      if (String(err.message).includes('unauthorized')) {
+        await clearSession();
+        showBanner('Extension session was revoked or expired. Pair again.', 'error');
+      } else {
+        showBanner(`Could not load Maple catalog: ${err.message}`, 'error');
+      }
+    }
+  }
+
+  async function refreshSiteInfo() {
+    const info = await queryActiveTab({ type: 'MAPLE_GET_SITE_INFO' });
+    if (info && info.ok) {
+      state.siteId = info.siteId;
+      state.siteLabel = info.siteLabel;
+      mergeDetectedCalls(info.detectedCalls || []);
+    } else {
+      state.siteLabel = 'Open DeepSeek or Google AI Studio';
+    }
+    renderViews();
+  }
+
+  function mergeDetectedCalls(incoming) {
+    const existingIds = new Set(state.detectedCalls.map(c => c.id));
+    for (const c of incoming) {
+      if (!existingIds.has(c.id)) {
+        state.detectedCalls.unshift(c);
+        existingIds.add(c.id);
+      }
+    }
+    state.detectedCalls = state.detectedCalls.slice(0, 20);
+    renderDetectedCalls();
+  }
+
+  // Event handlers
+  els.pairBtn.addEventListener('click', async () => {
+    clearBanner();
+    try {
+      state.gatewayUrl = assertLoopbackUrl(els.gatewayUrl.value);
+      const code = els.pairingCode.value.trim();
+      if (!code) throw new Error('Enter the pairing code from Maple Control Center.');
+      const res = await bridgeFetch('/api/v1/extension-bridge/pair', {
+        method: 'POST',
+        body: JSON.stringify({ pairingCode: code, browserName: 'Chrome/Edge' })
+      });
+      state.sessionToken = res.sessionToken;
+      state.sessionId = res.sessionId;
+      await saveSession();
+      renderViews();
+      await loadCatalog();
+      showBanner('Paired with local Maple Gateway.', 'info');
+    } catch (err) {
+      showBanner(`Pairing failed: ${err.message}`, 'error');
+    }
+  });
+
+  els.refreshBtn.addEventListener('click', () => {
+    void loadCatalog();
+    void refreshSiteInfo();
+  });
+
+  els.rescanBtn.addEventListener('click', async () => {
+    const res = await queryActiveTab({ type: 'MAPLE_RESCAN_PAGE' });
+    if (res && res.ok) {
+      mergeDetectedCalls(res.calls || []);
+      showBanner(`Scanned ${res.siteLabel}: ${res.calls?.length || 0} tool block(s) found.`, 'info');
+    }
+  });
+
+  els.injectContextBtn.addEventListener('click', async () => {
+    clearBanner();
+    try {
+      const selectedSkills = [...document.querySelectorAll('.skill-checkbox:checked')].map(el => el.value);
+      const includeAgents = [];
+      if (els.chkTerminal.checked) includeAgents.push('terminal');
+      if (els.chkBrowser.checked) includeAgents.push('browser');
+      if (els.chkDesktop.checked) includeAgents.push('desktop');
+
+      const data = await bridgeFetch('/api/v1/extension-bridge/context-prompt', {
+        method: 'POST',
+        body: JSON.stringify({
+          skillSlugs: selectedSkills,
+          subagentSlug: els.subagentSelect.value || null,
+          includeAgents,
+          includePlugins: els.chkPlugins.checked
+        })
+      });
+      await insertTextToChat(data.prompt || '');
+    } catch (err) {
+      showBanner(`Failed to build context: ${err.message}`, 'error');
+    }
+  });
+
+  els.unpairBtn.addEventListener('click', () => {
+    void clearSession();
+    showBanner('Disconnected extension session.', 'info');
+  });
+
+  chrome.runtime.onMessage.addListener(msg => {
+    if (msg && msg.type === 'MAPLE_TOOL_BLOCKS_DETECTED') {
+      state.siteId = msg.siteId || state.siteId;
+      state.siteLabel = msg.siteLabel || state.siteLabel;
+      mergeDetectedCalls(msg.calls || []);
+      renderViews();
+    }
+  });
+
+  // Bootstrap from storage
+  chrome.storage.local.get(STORAGE_KEY).then(async stored => {
+    const saved = stored && stored[STORAGE_KEY];
+    if (saved && saved.sessionToken) {
+      state.gatewayUrl = saved.gatewayUrl || state.gatewayUrl;
+      state.sessionToken = saved.sessionToken;
+      state.sessionId = saved.sessionId || null;
+      els.gatewayUrl.value = state.gatewayUrl;
+    }
+    renderViews();
+    await refreshSiteInfo();
+    if (state.sessionToken) {
+      await loadCatalog();
+    }
+  });
+})();

@@ -51,6 +51,10 @@ const { createConfigRouteHandler } = require('./control-routes/config-routes.cjs
 const { createOutboundMcpRouteHandler } = require('./control-routes/mcp-outbound-routes.cjs');
 const { createAdaptersRouteHandler, createClientProvisionHandler } = require('./control-routes/adapters-and-clients-routes.cjs');
 const { createRoadmapRouteHandler } = require('./control-routes/roadmap-routes.cjs');
+const { createEcosystemRouteHandler } = require('./control-routes/ecosystem-routes.cjs');
+const { createWorkspaceRouteHandler } = require('./control-routes/workspace-routes.cjs');
+const { createConnectivityRouteHandler } = require('./control-routes/connectivity-routes.cjs');
+const { createPhase6RouteHandler } = require('./control-routes/phase6-routes.cjs');
 
 const STATIC_MIME = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -249,6 +253,7 @@ function createControlApiServer({
   oauthStore = null,
   providerStore = null,
   providerRegistry = null,
+  providerRouter = null,
   taskEngine = null,
   agentLoop = null,
   runtimeRegistry = null,
@@ -258,6 +263,18 @@ function createControlApiServer({
   adapterRegistry = null,
   receiptStore = null,
   memoryStore = null,
+  catalogStore = null,
+  hybridSearch = null,
+  pluginsHub = null,
+  skillfulTools = null,
+  agentOrchestrator = null,
+  extensionBridge = null,
+  personalWorkspaceStore = null,
+  workflowScheduler = null,
+  deviceRegistry = null,
+  capabilityPackageManager = null,
+  evolutionCapabilities = null,
+  allowDevPreviewSession = false,
   gatewayRuntime = null,
   hubUrl = 'http://127.0.0.1:47821/mcp',
   onBootstrapTokenRotated = null,
@@ -709,6 +726,47 @@ function createControlApiServer({
     gatewayRuntime,
     hubUrl
   });
+  const ecosystemRoutes = createEcosystemRouteHandler({
+    catalogStore,
+    hybridSearch,
+    pluginsHub,
+    skillfulTools,
+    agentOrchestrator,
+    extensionBridge,
+    sendJson,
+    readBoundedJson,
+    maxBodyBytes: Math.max(maxBodyBytes, 256 * 1024)
+  });
+  const handleWorkspaceRoutes = createWorkspaceRouteHandler({
+    personalWorkspaceStore,
+    workflowScheduler,
+    providerRouter,
+    sendJson,
+    readBoundedJson,
+    maxBodyBytes: Math.max(maxBodyBytes, 256 * 1024)
+  });
+  const connectivityRoutes = createConnectivityRouteHandler({
+    deviceRegistry,
+    personalWorkspaceStore,
+    agentOrchestrator,
+    receiptStore,
+    sendJson,
+    readBoundedJson,
+    maxBodyBytes: Math.max(maxBodyBytes, 256 * 1024)
+  });
+  const phase6Routes = createPhase6RouteHandler({
+    capabilityPackageManager,
+    evolutionCapabilities,
+    sendJson,
+    readBoundedJson,
+    maxBodyBytes: Math.max(maxBodyBytes, 512 * 1024)
+  });
+
+  function sessionCookieHeader(req, sidValue, maxAgeSec) {
+    const isHttpsProxy = String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https';
+    const sameSite = isHttpsProxy ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Strict';
+    return `${SESSION_COOKIE_NAME}=${sidValue}; HttpOnly; ${sameSite}; Path=/api/v1; Max-Age=${maxAgeSec}`;
+  }
 
   function getActiveGrantClient(clientId) {
     if (typeof tokenStore.getActiveClient !== 'function') {
@@ -1196,10 +1254,6 @@ function createControlApiServer({
       sendJson(res, 403, { error: 'invalid_host_header' });
       return;
     }
-    if (!isValidLoopbackOrigin(req.headers.origin, boundPort, allowedOrigins)) {
-      sendJson(res, 403, { error: 'invalid_origin_header' });
-      return;
-    }
 
     let urlObj;
     try {
@@ -1211,7 +1265,50 @@ function createControlApiServer({
     const p = urlObj.pathname;
     const method = (req.method || 'GET').toUpperCase();
 
-    // 1. Owner Session Establishment (Bootstrap Token -> HttpOnly SameSite=Strict Cookie + CSRF Token)
+    // Paired Manifest V3 Browser Extension bridge routes (strict extension-origin + Bearer token, never wildcard CORS)
+    if (p.startsWith('/api/v1/extension-bridge/')) {
+      if (await ecosystemRoutes.handleExtensionBridgeRequest(req, res, urlObj)) return;
+    }
+
+    // Paired Maple Android / Mobile Companion API routes (strict Bearer mdev_... + opt-in remote policy)
+    if (p.startsWith('/api/v1/mobile/')) {
+      if (await connectivityRoutes.handleMobileRoute(req, res, urlObj)) return;
+    }
+
+    if (!isValidLoopbackOrigin(req.headers.origin, boundPort, allowedOrigins)) {
+      sendJson(res, 403, { error: 'invalid_origin_header' });
+      return;
+    }
+
+    // Dev-preview status probe (strictly disabled in production Hub unless opt-in flag is true)
+    if (p === '/api/v1/auth/preview-status' && method === 'GET') {
+      sendJson(res, 200, { ok: true, devPreviewAvailable: allowDevPreviewSession === true });
+      return;
+    }
+
+    if (p === '/api/v1/auth/preview-session') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+      if (allowDevPreviewSession !== true) {
+        sendJson(res, 403, { error: 'preview_session_disabled' });
+        return;
+      }
+      const created = createOwnerSession();
+      recordControlAudit({ action: 'control_auth_preview_session', decision: 'ALLOW', reason: 'dev_preview_session_created' });
+      sendJson(res, 200, {
+        authenticated: true,
+        csrfToken: created.rawCsrf,
+        sessionToken: created.rawSid,
+        expiresAt: created.expiresAt
+      }, {
+        'Set-Cookie': sessionCookieHeader(req, created.rawSid, Math.floor(sessionTtlMs / 1000))
+      });
+      return;
+    }
+
+    // 1. Owner Session Establishment (Bootstrap Token -> HttpOnly Cookie + CSRF Token)
     if (p === '/api/v1/auth/session') {
       if (method !== 'POST') {
         sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
@@ -1242,7 +1339,7 @@ function createControlApiServer({
         csrfToken: created.rawCsrf,
         expiresAt: created.expiresAt
       }, {
-        'Set-Cookie': `${SESSION_COOKIE_NAME}=${created.rawSid}; HttpOnly; SameSite=Strict; Path=/api/v1; Max-Age=${Math.floor(sessionTtlMs / 1000)}`
+        'Set-Cookie': sessionCookieHeader(req, created.rawSid, Math.floor(sessionTtlMs / 1000))
       });
       return;
     }
@@ -1367,7 +1464,7 @@ function createControlApiServer({
       closeSseClientsForSession(auth.sidHash);
       recordControlAudit({ action: 'control_auth_logout', decision: 'ALLOW', reason: 'owner_session_revoked' });
       sendJson(res, 200, { authenticated: false }, {
-        'Set-Cookie': `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/api/v1; Max-Age=0`
+        'Set-Cookie': sessionCookieHeader(req, '', 0)
       });
       return;
     }
@@ -1376,6 +1473,10 @@ function createControlApiServer({
     if (await handleOutboundMcpRoutes(req, res, p, method)) return;
     if (await handleAdapterRoutes(req, res, p, method)) return;
     if (await handleRoadmapRoutes(req, res, { method, p, urlObj })) return;
+    if (await ecosystemRoutes.handleOwnerRoute(req, res, urlObj)) return;
+    if (await handleWorkspaceRoutes(req, res, urlObj)) return;
+    if (await connectivityRoutes.handleOwnerRoute(req, res, urlObj)) return;
+    if (await phase6Routes.handleOwnerRoute(req, res, urlObj)) return;
 
     // 2. Effective Permission Dry-Run Evaluator (/api/v1/security/effective)
     if (p === '/api/v1/security/effective') {

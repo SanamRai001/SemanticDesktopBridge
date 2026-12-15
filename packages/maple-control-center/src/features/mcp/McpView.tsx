@@ -23,8 +23,11 @@ import {
   outboundServerTarget,
   transportLabel
 } from './mcpPresentation';
+import { PluginsHubPanel } from './PluginsHubPanel';
+import { BrowserExtensionPanel } from './BrowserExtensionPanel';
+import { DevicesConnectivityPanel } from './DevicesConnectivityPanel';
 
-type McpSubTab = 'outbound' | 'inbound' | 'tunnels';
+type McpSubTab = 'outbound' | 'plugins' | 'extension' | 'devices' | 'inbound' | 'tunnels';
 
 function statusTone(status: string): string {
   if (status === 'connected') return 'status-text status-allow';
@@ -310,6 +313,15 @@ export function McpView({
       <div className="subtabs" role="tablist">
         <button type="button" className={`subtab ${subTab === 'outbound' ? 'active' : ''}`} onClick={() => setSubTab('outbound')}>
           Outbound MCP Servers ({outboundServers.length})
+        </button>
+        <button type="button" className={`subtab ${subTab === 'plugins' ? 'active' : ''}`} onClick={() => setSubTab('plugins')}>
+          Plugins Hub
+        </button>
+        <button type="button" className={`subtab ${subTab === 'extension' ? 'active' : ''}`} onClick={() => setSubTab('extension')}>
+          Browser Extension
+        </button>
+        <button type="button" className={`subtab ${subTab === 'devices' ? 'active' : ''}`} onClick={() => setSubTab('devices')}>
+          Devices &amp; Mobile
         </button>
         <button type="button" className={`subtab ${subTab === 'inbound' ? 'active' : ''}`} onClick={() => setSubTab('inbound')}>
           Inbound Clients &amp; Presets ({clients.filter(c => !c.revokedAt).length})
@@ -794,6 +806,33 @@ export function McpView({
             )}
           </form>
         </div>
+      )}
+
+      {/* TAB: Skillful Plugins Hub */}
+      {subTab === 'plugins' && (
+        <PluginsHubPanel
+          onError={onError}
+          onInfo={onInfo}
+          requestConfirm={requestConfirm}
+        />
+      )}
+
+      {/* TAB: Non-MCP Web AI Browser Extension */}
+      {subTab === 'extension' && (
+        <BrowserExtensionPanel
+          onError={onError}
+          onInfo={onInfo}
+          requestConfirm={requestConfirm}
+        />
+      )}
+
+      {/* TAB: Devices & Maple Android Companion */}
+      {subTab === 'devices' && (
+        <DevicesConnectivityPanel
+          onError={onError}
+          onInfo={onInfo}
+          requestConfirm={requestConfirm}
+        />
       )}
 
       {/* TAB 3: Tunnels */}

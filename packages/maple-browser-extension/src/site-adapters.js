@@ -1,0 +1,225 @@
+// Modular per-site DOM adapters for non-MCP web AI chat interfaces.
+// Supports DeepSeek, Google AI Studio, ChatGPT Web, Claude Web, and a generic fallback.
+// Security invariant: never uses innerHTML; interacts strictly with textContent and native input values.
+(function initMapleSiteAdapters(globalScope) {
+  'use strict';
+
+  const ADAPTERS = [
+    {
+      id: 'deepseek',
+      label: 'DeepSeek Web',
+      matches: host => host === 'chat.deepseek.com' || host.endsWith('.deepseek.com'),
+      composerSelectors: [
+        'textarea#chat-input',
+        'textarea[placeholder*="DeepSeek"]',
+        'textarea[placeholder*="Message"]',
+        'textarea'
+      ],
+      messageSelectors: [
+        '.ds-markdown',
+        '[class*="markdown"]',
+        'pre code'
+      ]
+    },
+    {
+      id: 'google-ai-studio',
+      label: 'Google AI Studio',
+      matches: host => host === 'aistudio.google.com',
+      composerSelectors: [
+        'textarea[aria-label*="Type something"]',
+        'textarea[aria-label*="prompt"]',
+        'ms-autosize-textarea textarea',
+        'textarea',
+        '[contenteditable="true"][role="textbox"]'
+      ],
+      messageSelectors: [
+        'ms-chat-turn .model-prompt-container',
+        'ms-text-chunk',
+        '.turn-content',
+        'pre code'
+      ]
+    },
+    {
+      id: 'chatgpt-web',
+      label: 'ChatGPT Web',
+      matches: host => host === 'chatgpt.com' || host === 'chat.openai.com',
+      composerSelectors: [
+        '#prompt-textarea',
+        'div[contenteditable="true"]#prompt-textarea',
+        'textarea'
+      ],
+      messageSelectors: [
+        '[data-message-author-role="assistant"]',
+        '.markdown',
+        'pre code'
+      ]
+    },
+    {
+      id: 'claude-web',
+      label: 'Claude Web',
+      matches: host => host === 'claude.ai',
+      composerSelectors: [
+        'div.ProseMirror[contenteditable="true"]',
+        '[contenteditable="true"][role="textbox"]',
+        'textarea'
+      ],
+      messageSelectors: [
+        '[data-is-streaming]',
+        '.font-claude-message',
+        'pre code'
+      ]
+    },
+    {
+      id: 'generic',
+      label: 'Generic Web AI Chat',
+      matches: () => true,
+      composerSelectors: [
+        'textarea:not([disabled])',
+        '[contenteditable="true"][role="textbox"]',
+        '[contenteditable="true"]'
+      ],
+      messageSelectors: [
+        'article',
+        'main pre code',
+        'pre code'
+      ]
+    }
+  ];
+
+  function detectSiteAdapter(hostname = globalScope.location?.hostname || '') {
+    const cleanHost = String(hostname || '').toLowerCase();
+    return ADAPTERS.find(a => a.matches(cleanHost)) || ADAPTERS[ADAPTERS.length - 1];
+  }
+
+  function findFirstVisible(doc, selectors) {
+    if (!doc) return null;
+    for (const sel of selectors) {
+      const nodes = doc.querySelectorAll(sel);
+      for (const el of nodes) {
+        const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 1, height: 1 };
+        if (rect.width > 0 && rect.height > 0) return el;
+      }
+    }
+    return null;
+  }
+
+  function insertTextIntoComposer(doc, adapter, text) {
+    const composer = findFirstVisible(doc, adapter.composerSelectors);
+    if (!composer) return { ok: false, reason: 'composer_not_found' };
+
+    const safeText = String(text || '');
+    composer.focus();
+
+    if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
+      const proto = composer.tagName === 'TEXTAREA'
+        ? globalScope.HTMLTextAreaElement?.prototype
+        : globalScope.HTMLInputElement?.prototype;
+      const setter = proto && Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      const existing = composer.value || '';
+      const combined = existing ? `${existing}\n\n${safeText}` : safeText;
+      if (setter) setter.call(composer, combined);
+      else composer.value = combined;
+      composer.dispatchEvent(new Event('input', { bubbles: true }));
+      composer.dispatchEvent(new Event('change', { bubbles: true }));
+      return { ok: true, mode: 'textarea', siteId: adapter.id };
+    }
+
+    if (composer.isContentEditable) {
+      const existing = composer.textContent || '';
+      const combined = existing ? `${existing}\n\n${safeText}` : safeText;
+      composer.textContent = combined;
+      composer.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: safeText }));
+      return { ok: true, mode: 'contenteditable', siteId: adapter.id };
+    }
+
+    return { ok: false, reason: 'unsupported_composer_element' };
+  }
+
+  function extractMapleToolBlocksFromText(rawText) {
+    const text = String(rawText || '');
+    const results = [];
+    const fencedRe = /```maple-tool\s*\r?\n([\s\S]*?)```/gi;
+    let m;
+    while ((m = fencedRe.exec(text)) !== null) {
+      try {
+        const parsed = JSON.parse(m[1].trim());
+        if (parsed && typeof parsed === 'object' && typeof parsed.tool === 'string' && parsed.tool.trim()) {
+          results.push({
+            tool: parsed.tool.trim().slice(0, 120),
+            args: parsed.args && typeof parsed.args === 'object' && !Array.isArray(parsed.args) ? parsed.args : {},
+            note: typeof parsed.note === 'string' ? parsed.note.slice(0, 200) : ''
+          });
+        }
+      } catch {
+        // Ignore partial streaming JSON until complete
+      }
+    }
+    return results;
+  }
+
+  function collectAssistantBlocks(doc, adapter) {
+    if (!doc) return [];
+    const seen = new Set();
+    const calls = [];
+    for (const sel of adapter.messageSelectors) {
+      const nodes = doc.querySelectorAll(sel);
+      for (const el of nodes) {
+        const txt = el.textContent || '';
+        if (!txt.includes('maple-tool') && !txt.includes('"tool"')) continue;
+        // Support both fenced ```maple-tool blocks and rendered code elements where the fence label sits outside
+        let found = extractMapleToolBlocksFromText(txt);
+        if (found.length === 0 && el.tagName === 'CODE') {
+          const langClass = String(el.className || '');
+          const parentTxt = String(el.parentElement?.previousElementSibling?.textContent || '');
+          if (langClass.includes('maple-tool') || parentTxt.toLowerCase().includes('maple-tool')) {
+            try {
+              const parsed = JSON.parse(txt.trim());
+              if (parsed && typeof parsed === 'object' && typeof parsed.tool === 'string') {
+                found = [{
+                  tool: parsed.tool.trim().slice(0, 120),
+                  args: parsed.args && typeof parsed.args === 'object' && !Array.isArray(parsed.args) ? parsed.args : {},
+                  note: typeof parsed.note === 'string' ? parsed.note.slice(0, 200) : ''
+                }];
+              }
+            } catch {}
+          }
+        }
+        for (const c of found) {
+          const key = `${c.tool}::${JSON.stringify(c.args)}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          calls.push({
+            id: `det_${simpleHash(key)}`,
+            ...c,
+            siteId: adapter.id,
+            detectedAt: new Date().toISOString()
+          });
+        }
+      }
+    }
+    return calls;
+  }
+
+  function simpleHash(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(16).padStart(8, '0');
+  }
+
+  const exported = {
+    ADAPTERS,
+    detectSiteAdapter,
+    insertTextIntoComposer,
+    extractMapleToolBlocksFromText,
+    collectAssistantBlocks
+  };
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = exported;
+  } else {
+    globalScope.MapleSiteAdapters = exported;
+  }
+})(typeof window !== 'undefined' ? window : globalThis);

@@ -9,8 +9,12 @@ import {
   type TaskStatus
 } from '../api';
 import type { ConfirmRequest } from '../components/ConfirmDialog';
+import { SkillfulCatalogPanel } from '../features/tasks/SkillfulCatalogPanel';
+import { SpecialistAgentsPanel } from '../features/tasks/SpecialistAgentsPanel';
+import { ScheduledWorkflowsPanel } from '../features/tasks/ScheduledWorkflowsPanel';
+import { F8CapabilitiesPanel } from '../features/tasks/F8CapabilitiesPanel';
 
-type TasksSubTab = 'agent' | 'jobs' | 'memory' | 'automation';
+type TasksSubTab = 'agent' | 'specialists' | 'skillful' | 'workflows' | 'packages' | 'jobs' | 'memory' | 'automation';
 
 function taskTone(status: TaskStatus | string): string {
   const up = String(status || '').toUpperCase();
@@ -383,11 +387,23 @@ export function TasksView({
         <button type="button" className={`subtab ${subTab === 'agent' ? 'active' : ''}`} onClick={() => setSubTab('agent')}>
           Task Agent ({tasks.length})
         </button>
+        <button type="button" className={`subtab ${subTab === 'specialists' ? 'active' : ''}`} onClick={() => setSubTab('specialists')}>
+          Specialist Agents
+        </button>
+        <button type="button" className={`subtab ${subTab === 'skillful' ? 'active' : ''}`} onClick={() => setSubTab('skillful')}>
+          Skills &amp; Subagents
+        </button>
+        <button type="button" className={`subtab ${subTab === 'workflows' ? 'active' : ''}`} onClick={() => setSubTab('workflows')}>
+          Scheduled Workflows
+        </button>
+        <button type="button" className={`subtab ${subTab === 'packages' ? 'active' : ''}`} onClick={() => setSubTab('packages')}>
+          Capability Packages &amp; F8
+        </button>
         <button type="button" className={`subtab ${subTab === 'jobs' ? 'active' : ''}`} onClick={() => setSubTab('jobs')}>
           Jobs &amp; Services ({jobs.length + services.length})
         </button>
         <button type="button" className={`subtab ${subTab === 'memory' ? 'active' : ''}`} onClick={() => setSubTab('memory')}>
-          Skills &amp; Preferences ({skills.length + preferences.length})
+          Preferences ({preferences.length})
         </button>
         <button type="button" className={`subtab ${subTab === 'automation' ? 'active' : ''}`} onClick={() => setSubTab('automation')}>
           Browser &amp; Desktop
@@ -1072,6 +1088,37 @@ export function TasksView({
             </div>
           )}
         </div>
+      )}
+      {/* SUBTAB: Modular Specialist Agents (Terminal, Browser, Desktop) */}
+      {subTab === 'specialists' && (
+        <SpecialistAgentsPanel onError={onError} onInfo={onInfo} />
+      )}
+
+      {/* SUBTAB: Native Skillful Catalog (Folders, Skills, Subagents, Hybrid Search) */}
+      {subTab === 'skillful' && (
+        <SkillfulCatalogPanel
+          onError={onError}
+          onInfo={onInfo}
+          requestConfirm={requestConfirm}
+        />
+      )}
+
+      {/* SUBTAB: Phase 4 Scheduled Workflows & Automation */}
+      {subTab === 'workflows' && (
+        <ScheduledWorkflowsPanel
+          onError={onError}
+          onInfo={onInfo}
+          requestConfirm={requestConfirm}
+        />
+      )}
+
+      {/* SUBTAB: Phase 6 Capability Packages & F8 Evolution */}
+      {subTab === 'packages' && (
+        <F8CapabilitiesPanel
+          onError={onError}
+          onInfo={onInfo}
+          requestConfirm={requestConfirm}
+        />
       )}
     </div>
   );

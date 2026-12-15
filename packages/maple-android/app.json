@@ -1,0 +1,21 @@
+{
+  "expo": {
+    "name": "Maple",
+    "slug": "maple-android",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#FAF7F2",
+    "primaryColor": "#D94E1F",
+    "android": {
+      "package": "com.maple.companion",
+      "adaptiveIcon": {
+        "backgroundColor": "#FAF7F2"
+      },
+      "permissions": [
+        "INTERNET",
+        "ACCESS_NETWORK_STATE"
+      ]
+    }
+  }
+}

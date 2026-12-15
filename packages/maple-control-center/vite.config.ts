@@ -1,7 +1,7 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
-// Deliberately import only Vite plugins here. The /supervisor proxy is loaded lazily inside
+// Deliberately import only Vite plugins here. Gateway middlewares are loaded lazily inside
 // configureServer so this config stays evaluable without Node built-ins or a module loader.
 
 const rawControlPort = process.env.MAPLE_CONTROL_PORT;
@@ -23,6 +23,22 @@ function joinPath(base: string, ...parts: string[]): string {
   return [base.replace(/[\\/]+$/, ''), ...parts].join(separator);
 }
 
+function parsePreviewHostOrigin(): { hosts: string[]; origins: string[] } {
+  const hosts: string[] = [];
+  const origins: string[] = [];
+  for (const raw of [process.env.APP_URL, process.env.SHARED_APP_URL]) {
+    if (!raw) continue;
+    try {
+      const u = new URL(raw);
+      if (u.host && !hosts.includes(u.host)) hosts.push(u.host);
+      if (u.origin && !origins.includes(u.origin)) origins.push(u.origin);
+    } catch {}
+  }
+  return { hosts, origins };
+}
+
+const previewAllowlist = parsePreviewHostOrigin();
+
 // Server-side only: the lifecycle token is read from this owner-only file by the proxy.
 const lifecycleTokenPath = process.env.MAPLE_LIFECYCLE_TOKEN_FILE
   || joinPath(process.env.LOCALAPPDATA || process.env.TMPDIR || '', 'Maple', 'bridge', 'handover-unified', 'supervisor-control.token');
@@ -40,32 +56,52 @@ const contentSecurityPolicy = [
   "form-action 'self'"
 ].join('; ');
 
-function mapleLifecycleProxyPlugin(): Plugin {
+function mapleGatewayDevPlugin(): Plugin {
   return {
-    name: 'maple-lifecycle-proxy',
+    name: 'maple-gateway-dev-bridge',
     async configureServer(server) {
       const { createRequire } = await import('node:module');
       const { fileURLToPath } = await import('node:url');
       const path = await import('node:path');
       const configDir = path.dirname(fileURLToPath(import.meta.url));
       const requireCjs = createRequire(path.join(configDir, '__maple_vite_config__.js'));
-      const gatewayProxyPath = path.resolve(
-        configDir,
-        '..', 'maple-gateway', 'src', 'lifecycle-proxy.cjs'
-      );
+
+      // 1. Mount supervisor lifecycle proxy (allow configured preview host alongside strict 127.0.0.1)
+      const gatewayProxyPath = path.resolve(configDir, '..', 'maple-gateway', 'src', 'lifecycle-proxy.cjs');
       const { createLifecycleProxyMiddleware } = requireCjs(gatewayProxyPath);
       server.middlewares.use(createLifecycleProxyMiddleware({
         lifecyclePort,
         lifecycleHost: '127.0.0.1',
         uiPort,
+        extraAllowedHosts: previewAllowlist.hosts,
+        extraAllowedOrigins: previewAllowlist.origins,
         tokenPath: lifecycleTokenPath
       }) as never);
+
+      // 2. If no external Maple Hub is running on 127.0.0.1:<controlPort>, boot Maple's real
+      //    loopback Control API modules automatically so dev/preview sessions work end-to-end.
+      try {
+        const devGatewayPath = path.resolve(configDir, '..', 'maple-gateway', 'src', 'dev-embedded-gateway.cjs');
+        const { ensureEmbeddedDevGateway } = requireCjs(devGatewayPath);
+        const repoRoot = path.resolve(configDir, '..', '..');
+        const gw = await ensureEmbeddedDevGateway({
+          controlPort,
+          uiPort,
+          workspaceRoot: repoRoot,
+          extraAllowedOrigins: previewAllowlist.origins
+        });
+        server.httpServer?.once('close', () => {
+          void gw.close?.();
+        });
+      } catch (err) {
+        server.config.logger.warn(`[maple] embedded dev gateway skipped: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
   };
 }
 
 export default defineConfig({
-  plugins: [react(), mapleLifecycleProxyPlugin()],
+  plugins: [react(), mapleGatewayDevPlugin()],
   server: {
     host: '0.0.0.0',
     port: uiPort,
@@ -79,7 +115,20 @@ export default defineConfig({
     proxy: {
       '/api/v1': {
         target: `http://127.0.0.1:${controlPort}`,
-        changeOrigin: true
+        changeOrigin: true,
+        configure: proxy => {
+          proxy.on('proxyReq', (proxyReq, req) => {
+            const incomingOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+            const isHttps = incomingOrigin.startsWith('https://')
+              || String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https';
+            if (isHttps) {
+              proxyReq.setHeader('x-forwarded-proto', 'https');
+            }
+            if (incomingOrigin) {
+              proxyReq.setHeader('origin', `http://127.0.0.1:${controlPort}`);
+            }
+          });
+        }
       }
     }
   },

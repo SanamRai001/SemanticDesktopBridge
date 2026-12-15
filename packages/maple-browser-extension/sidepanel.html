@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Maple Web AI Bridge</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <div id="app" class="panel-shell">
+    <header class="panel-header">
+      <div class="brand-lockup">
+        <span class="brand-dot" aria-hidden="true">M</span>
+        <span class="brand-name">Maple Bridge</span>
+      </div>
+      <div id="site-label" class="site-meta">Detecting tab...</div>
+    </header>
+
+    <main class="panel-body">
+      <div id="banner" class="banner hidden" role="status"></div>
+
+      <!-- Unpaired state -->
+      <section id="pair-view" class="section-block">
+        <h2 class="section-title">Pair with Local Maple</h2>
+        <p class="section-desc">
+          Generate a one-time pairing code in Maple Control Center under MCP &amp; Integrations → Browser Extension.
+        </p>
+        <label class="field-label" for="gateway-url">Local Gateway URL</label>
+        <input id="gateway-url" class="text-input mono" type="text" value="http://127.0.0.1:47823" />
+
+        <label class="field-label" for="pairing-code">Pairing Code</label>
+        <input id="pairing-code" class="text-input mono" type="text" placeholder="MPL-XXXXXX-XXXXXX" />
+
+        <button id="pair-btn" class="btn btn-primary" type="button">Pair Extension</button>
+      </section>
+
+      <!-- Paired workspace -->
+      <div id="workspace-view" class="hidden">
+        <section class="section-block">
+          <div class="row-between">
+            <h2 class="section-title">Inject Maple Context</h2>
+            <button id="refresh-btn" class="btn btn-sm" type="button">Refresh</button>
+          </div>
+          <p class="section-desc">
+            Select active Skills, a Subagent, Specialist Agents, and Plugins to inject the Maple tool protocol into this chat.
+          </p>
+
+          <label class="field-label" for="subagent-select">Subagent Persona</label>
+          <select id="subagent-select" class="text-input">
+            <option value="">None (Standard Maple Protocol)</option>
+          </select>
+
+          <div class="field-label">Skills to Load</div>
+          <div id="skills-checklist" class="check-list"></div>
+
+          <div class="field-label">Specialist Agents &amp; Plugins</div>
+          <div class="agent-toggles">
+            <label class="check-item"><input type="checkbox" id="chk-terminal" checked /> Terminal Agent</label>
+            <label class="check-item"><input type="checkbox" id="chk-browser" checked /> Browser Agent</label>
+            <label class="check-item"><input type="checkbox" id="chk-desktop" checked /> Desktop Agent</label>
+            <label class="check-item"><input type="checkbox" id="chk-plugins" checked /> Federated Plugins</label>
+          </div>
+
+          <button id="inject-context-btn" class="btn btn-primary" type="button">Inject Maple Context into Chat</button>
+        </section>
+
+        <section class="section-block">
+          <div class="row-between">
+            <h2 class="section-title">Detected Tool Calls</h2>
+            <button id="rescan-btn" class="btn btn-sm" type="button">Rescan Chat</button>
+          </div>
+          <div id="calls-list" class="calls-list">
+            <div class="empty-note">Waiting for a <code>maple-tool</code> block in the AI reply.</div>
+          </div>
+        </section>
+
+        <section class="section-block">
+          <div class="row-between">
+            <h2 class="section-title">Session</h2>
+            <button id="unpair-btn" class="btn btn-sm btn-danger" type="button">Disconnect</button>
+          </div>
+          <div id="session-meta" class="meta-line mono"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+  <script src="src/sidepanel.js"></script>
+</body>
+</html>

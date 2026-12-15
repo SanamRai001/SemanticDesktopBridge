@@ -57,6 +57,8 @@ function createLifecycleProxyMiddleware({
   lifecyclePort = 47824,
   lifecycleHost = '127.0.0.1',
   uiPort = 5173,
+  extraAllowedHosts = [],
+  extraAllowedOrigins = [],
   tokenPath = null,
   stateDir = null,
   readFile = fs.readFileSync,
@@ -66,6 +68,8 @@ function createLifecycleProxyMiddleware({
   const resolvedTokenPath = tokenPath || defaultLifecycleTokenPath(stateDir || '');
   const expectedHost = `127.0.0.1:${uiPort}`;
   const expectedOrigin = `http://127.0.0.1:${uiPort}`;
+  const allowedHostSet = new Set([expectedHost, ...(Array.isArray(extraAllowedHosts) ? extraAllowedHosts.filter(Boolean) : [])]);
+  const allowedOriginSet = new Set([expectedOrigin, ...(Array.isArray(extraAllowedOrigins) ? extraAllowedOrigins.filter(Boolean) : [])]);
   const upstreamHost = `${lifecycleHost}:${lifecyclePort}`;
 
   function readToken() {
@@ -104,13 +108,13 @@ function createLifecycleProxyMiddleware({
       return;
     }
 
-    // Host and Origin are validated against the intended local Control Center, not the upstream.
-    if (String(req.headers.host || '') !== expectedHost) {
+    // Host and Origin are validated against the intended local Control Center (or explicitly configured preview host).
+    if (!allowedHostSet.has(String(req.headers.host || ''))) {
       reject(res, 403, 'invalid_host_header');
       return;
     }
     const origin = req.headers.origin;
-    if (origin !== undefined && String(origin) !== expectedOrigin) {
+    if (origin !== undefined && !allowedOriginSet.has(String(origin))) {
       reject(res, 403, 'invalid_origin_header');
       return;
     }
