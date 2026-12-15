@@ -1,10 +1,9 @@
-/* Maple Control Center — Refined Mission-Control Design System
- * Principles:
- * - 60-30-10 neutral canvas with restrained teal primary accent
- * - Single-elevation flat surfaces with 1px hairline borders (zero nested cards)
- * - Zero-pill metadata discipline (semantic status text + typographic separators)
- * - Tabular numerals for metrics, PIDs, budgets, and timestamps
- * - Full light + dark operator theme parity
+/* Maple Control Center — Brand-Unified Mission-Control Design System
+ * Palette derived directly from the official 3-leaf Maple logo:
+ * - Light (Warm Alabaster): #FAF7F2 canvas, #FFFFFF surfaces, #1C1917 ink, #D94E1F Maple Ember accent
+ * - Dark (Smoked Cedar): #141210 canvas, #1D1A17 surfaces, #F5F2EC ink, #F06435 Ember Glow accent
+ * - Semantic states from logo leaves: Forest Allow (#1F7A3E), Golden Amber Ask (#C27803), Crimson Deny (#BE2518)
+ * - Single-elevation flat surfaces with 1px hairline borders, zero-pill metadata, tabular numerals
  */
 
 :root {
@@ -12,30 +11,31 @@
   --font-sans: 'Public Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  --bg: #f8fafc;
+  --bg: #faf7f2;
   --surface: #ffffff;
-  --surface-subtle: #f1f5f9;
-  --surface-hover: #f8fafc;
-  --border: #e2e8f0;
-  --border-strong: #cbd5e1;
+  --surface-subtle: #f3efe7;
+  --surface-hover: #f8f4ec;
+  --border: #e7e2d9;
+  --border-strong: #d6cfc2;
 
-  --text: #0f172a;
-  --text-secondary: #334155;
-  --text-muted: #64748b;
+  --text: #1c1917;
+  --text-secondary: #44403c;
+  --text-muted: #57534e;
 
-  --accent: #0f766e;
-  --accent-hover: #115e59;
-  --accent-soft: #f0fdfa;
+  --accent: #d94e1f;
+  --accent-hover: #b83b14;
+  --accent-soft: #fff3ec;
   --accent-text: #ffffff;
 
-  --allow-fg: #15803d;
-  --allow-bg: #f0fdf4;
-  --ask-fg: #b45309;
-  --ask-bg: #fffbeb;
-  --deny-fg: #b91c1c;
-  --deny-bg: #fef2f2;
-  --info-fg: #0369a1;
-  --info-bg: #f0f9ff;
+  --allow-fg: #1f7a3e;
+  --allow-bg: #eef8f1;
+  --ask-fg: #c27803;
+  --ask-bg: #fef7e6;
+  --deny-fg: #be2518;
+  --deny-bg: #fef1f0;
+  --info-fg: #1d6487;
+  --info-bg: #eff7fb;
+  --deferred-fg: #6b6560;
 
   --focus-ring: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
   --radius-sm: 4px;
@@ -44,30 +44,31 @@
 }
 
 [data-theme='dark'] {
-  --bg: #0b1120;
-  --surface: #111827;
-  --surface-subtle: #1e293b;
-  --surface-hover: #172033;
-  --border: #1f2937;
-  --border-strong: #334155;
+  --bg: #141210;
+  --surface: #1d1a17;
+  --surface-subtle: #25211d;
+  --surface-hover: #2a2520;
+  --border: #2e2a25;
+  --border-strong: #3f3932;
 
-  --text: #f1f5f9;
-  --text-secondary: #cbd5e1;
-  --text-muted: #94a3b8;
+  --text: #f5f2ec;
+  --text-secondary: #d6d0c7;
+  --text-muted: #a8a29e;
 
-  --accent: #14b8a6;
-  --accent-hover: #2dd4bf;
-  --accent-soft: rgba(20, 184, 166, 0.12);
-  --accent-text: #042f2e;
+  --accent: #f06435;
+  --accent-hover: #ff7a4d;
+  --accent-soft: rgba(240, 100, 53, 0.14);
+  --accent-text: #ffffff;
 
   --allow-fg: #4ade80;
-  --allow-bg: rgba(34, 197, 94, 0.1);
-  --ask-fg: #fbbf24;
-  --ask-bg: rgba(245, 158, 11, 0.1);
+  --allow-bg: rgba(74, 222, 128, 0.12);
+  --ask-fg: #f59e0b;
+  --ask-bg: rgba(245, 158, 11, 0.12);
   --deny-fg: #f87171;
-  --deny-bg: rgba(239, 68, 68, 0.12);
+  --deny-bg: rgba(248, 113, 113, 0.14);
   --info-fg: #38bdf8;
-  --info-bg: rgba(56, 189, 248, 0.1);
+  --info-bg: rgba(56, 189, 248, 0.12);
+  --deferred-fg: #9c948c;
 }
 
 *,
@@ -159,8 +160,8 @@ a:focus-visible {
 }
 
 .brand-mark {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border-radius: var(--radius-md);
   background: var(--accent);
   color: var(--accent-text);
@@ -171,6 +172,28 @@ a:focus-visible {
   font-weight: 700;
   font-size: 13px;
   flex-shrink: 0;
+}
+
+.brand-logo {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-md);
+  object-fit: contain;
+  flex-shrink: 0;
+  display: block;
+  border: 1px solid var(--border);
+  background: #faf7f2;
+}
+
+.brand-logo-lg {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-lg);
+  object-fit: contain;
+  flex-shrink: 0;
+  display: block;
+  border: 1px solid var(--border);
+  background: #faf7f2;
 }
 
 .brand-title {
@@ -454,6 +477,11 @@ a:focus-visible {
   color: var(--info-fg);
 }
 
+.status-deferred {
+  color: var(--deferred-fg);
+  font-style: italic;
+}
+
 .status-neutral,
 .badge-neutral {
   color: var(--text-muted);
@@ -622,11 +650,9 @@ textarea::placeholder {
 
 .table th {
   text-align: left;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
   padding: 8px 10px;
   border-bottom: 1px solid var(--border);
   background: var(--surface-subtle);
@@ -712,6 +738,34 @@ textarea::placeholder {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+.code-block,
+.diff-pre,
+.log-pre {
+  margin: 0;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text);
+  overflow: auto;
+  max-height: 360px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.diff-pre {
+  white-space: pre;
+  word-break: normal;
+  max-height: 420px;
+}
+
+.log-pre {
+  max-height: 320px;
 }
 
 .empty {

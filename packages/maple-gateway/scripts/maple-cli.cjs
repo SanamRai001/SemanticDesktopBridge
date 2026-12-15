@@ -29,18 +29,26 @@ Global options:
 
 Domains:
   status | runtime                 Live Hub, runtime registry, and code freshness
-  doctor                           Full local health diagnostics across all subsystems
+  doctor [--qualify]               Full local health diagnostics (and qualification scorecard)
   lifecycle <status|start|stop|restart|full-restart|shutdown>
   auth <status|profiles|explain|preview|grant|revoke|revoke-all|rotate-bootstrap>
   permissions <folders|blocks|features|autonomy> <subcommand>
   workspace-grants <list|mint|revoke>
   repos <list|find|browse|select>
-  clients <list|provision|revoke>
+  git <status|diff|stage|commit|push-review>
+  clients <list|provision|revoke|formats|config>
   mcp <status|inbound|outbound> ...
   tunnel <status|set>
   config <show|runtime|ai|secrets|workspaces>
   providers <list|add|update|remove|test|models|budget>
   tasks <list|create|show|events|input|cancel|resume|reconcile>
+  jobs <list|status|output|cancel>
+  services <list|output|stop>
+  receipts <list|show|reconcile>
+  prefs <list|set|forget>
+  skills <list|show|save|from-task|history|delete>
+  browser <status|action>
+  desktop <status|action>
   audit <list|tail>
 `;
 
@@ -114,7 +122,17 @@ async function handleDoctor(client, flags, io) {
   for (const a of adapters.adapters || []) {
     checks.push({ area: `Adapter:${a.id}`, status: a.status, detail: a.detail });
   }
-  const report = { ok: true, checks, runtime, adapters: adapters.adapters || [] };
+  let qualification = null;
+  if (flagBool(flags, 'qualify')) {
+    const qRes = await client.request('POST', '/api/v1/qualification/run', {}).catch(() => null);
+    qualification = qRes?.qualification || null;
+    if (qualification) {
+      for (const g of qualification.gates || []) {
+        checks.push({ area: `Gate:${g.id}`, status: g.status, detail: g.detail });
+      }
+    }
+  }
+  const report = { ok: true, checks, runtime, adapters: adapters.adapters || [], ...(qualification ? { qualification } : {}) };
   emit(io, flags, report, () => formatTable(
     [
       { label: 'CHECK', get: c => c.area },
@@ -226,7 +244,7 @@ async function handleAuth(client, args, flags, io) {
       clientId,
       repoId,
       ...(profile ? { profile } : {}),
-      ...(capabilities.length > 0 && !profile ? { capabilities } : {}),
+      ...(capabilities.length > 0 ? { capabilities } : {}),
       lifetime,
       ...(lifetime === 'temporary' ? { ttlMs: ttlMinutes * 60 * 1000 } : {})
     };
@@ -559,6 +577,35 @@ async function handleClients(client, args, flags, io) {
     await ensureConfirmed(`Revoke client '${clientId}' and all its active grants`, flags, io);
     const res = await client.request('POST', `/api/v1/clients/${encodeURIComponent(clientId)}/revoke`, {});
     emit(io, flags, res, () => `Revoked client '${clientId}' (revokedGrants=${res.revokedGrants ?? 0}).`);
+    return;
+  }
+  if (sub === 'formats') {
+    const res = await client.request('GET', '/api/v1/clients/config-formats');
+    emit(io, flags, res, () => formatTable(
+      [
+        { label: 'FORMAT', get: f => f.id },
+        { label: 'NAME', get: f => f.name },
+        { label: 'TRANSPORT', get: f => f.transport },
+        { label: 'FILE', get: f => f.filename }
+      ],
+      res.formats || []
+    ));
+    return;
+  }
+  if (sub === 'config') {
+    const clientId = args[1] || reqFlag(flags, 'client', 'client ID');
+    const format = flagString(flags, 'format', 'claude-desktop');
+    const hubUrl = flagString(flags, 'hub-url');
+    const qs = new URLSearchParams({ format });
+    if (hubUrl) qs.set('hubUrl', hubUrl);
+    const res = await client.request('GET', `/api/v1/clients/${encodeURIComponent(clientId)}/config?${qs.toString()}`);
+    emit(io, flags, res, () => [
+      `Client: ${res.config?.clientName || clientId} · Format: ${res.config?.format} · File: ${res.config?.filename}`,
+      `Contains secret: ${res.config?.containsSecret ? 'YES' : 'NO (zero-secret placeholder)'}`,
+      '',
+      res.config?.configText || '',
+      ...(res.config?.cliCommand ? ['', `CLI: ${res.config.cliCommand}`] : [])
+    ].join('\n'));
     return;
   }
   throw Object.assign(new Error(`Unknown clients subcommand: ${sub}`), { exitCode: EXIT.USAGE });
@@ -953,6 +1000,278 @@ async function handleAudit(client, args, flags, io) {
   throw Object.assign(new Error(`Unknown audit subcommand: ${sub}`), { exitCode: EXIT.USAGE });
 }
 
+async function handleGit(client, args, flags, io) {
+  const sub = args[0] || 'status';
+  const repo = flagString(flags, 'repo') || args[1];
+  if (!repo) throw Object.assign(new Error('Missing required option --repo <repoId|path>'), { exitCode: EXIT.USAGE });
+  if (sub === 'status') {
+    const res = await client.request('GET', `/api/v1/git/status?repo=${encodeURIComponent(repo)}`);
+    emit(io, flags, res, () => `Branch: ${res.result?.branch || '-'} · HEAD: ${res.result?.head || '-'} · Protected: ${res.protectedBranch ? 'YES' : 'NO'}\n${res.result?.output || ''}`);
+    return;
+  }
+  if (sub === 'diff') {
+    const staged = flagBool(flags, 'staged');
+    const res = await client.request('GET', `/api/v1/git/diff?repo=${encodeURIComponent(repo)}&staged=${staged}`);
+    emit(io, flags, res, () => res.result?.diff || res.result?.output || '(clean)');
+    return;
+  }
+  if (sub === 'stage') {
+    const paths = flagList(flags, 'path');
+    const payload = { repo, paths, expectedBranch: reqFlag(flags, 'branch'), expectedHead: reqFlag(flags, 'head') };
+    if (flagBool(flags, 'preview', 'dry-run')) { emit(io, flags, { preview: true, payload }); return; }
+    await ensureConfirmed(`Stage ${paths.length} file(s) in ${repo}`, flags, io);
+    const res = await client.request('POST', '/api/v1/git/stage', payload);
+    emit(io, flags, res, () => `Stage: ${res.result?.status || (res.ok ? 'OK' : 'FAILED')}`);
+    return;
+  }
+  if (sub === 'commit') {
+    const paths = flagList(flags, 'path');
+    const payload = {
+      repo,
+      ...(paths.length > 0 ? { paths } : {}),
+      message: reqFlag(flags, 'message'),
+      expectedBranch: reqFlag(flags, 'branch'),
+      expectedHead: reqFlag(flags, 'head')
+    };
+    if (flagBool(flags, 'preview', 'dry-run')) { emit(io, flags, { preview: true, payload }); return; }
+    await ensureConfirmed(`Commit on ${payload.expectedBranch} in ${repo}`, flags, io);
+    const res = await client.request('POST', '/api/v1/git/commit', payload);
+    emit(io, flags, res, () => `Commit: ${res.result?.status} (HEAD ${res.result?.afterHead || '-'})`);
+    return;
+  }
+  if (sub === 'push-review') {
+    const payload = {
+      repo,
+      expectedBranch: reqFlag(flags, 'branch'),
+      expectedHead: reqFlag(flags, 'head'),
+      reviewBranch: reqFlag(flags, 'review-branch', 'review/<name>')
+    };
+    if (flagBool(flags, 'preview', 'dry-run')) { emit(io, flags, { preview: true, payload }); return; }
+    await ensureConfirmed(`Non-force push HEAD to ${payload.reviewBranch}`, flags, io);
+    const res = await client.request('POST', '/api/v1/git/push-review', payload);
+    emit(io, flags, res, () => `Push review: ${res.result?.status}`);
+    return;
+  }
+  throw Object.assign(new Error(`Unknown git subcommand: ${sub}`), { exitCode: EXIT.USAGE });
+}
+
+async function handleJobs(client, args, flags, io) {
+  const sub = args[0] || 'list';
+  if (sub === 'list') {
+    const res = await client.request('GET', `/api/v1/jobs?limit=${encodeURIComponent(flagString(flags, 'limit', '25'))}`);
+    emit(io, flags, res, () => formatTable(
+      [
+        { label: 'JOB ID', get: j => j.jobId || j.id || '-' },
+        { label: 'STATUS', get: j => j.status || '-' },
+        { label: 'COMMAND', get: j => j.command || j.label || '-' }
+      ],
+      res.jobs || []
+    ));
+    return;
+  }
+  const jobId = args[1] || reqFlag(flags, 'id', 'job ID');
+  if (sub === 'status') {
+    const res = await client.request('GET', `/api/v1/jobs/${encodeURIComponent(jobId)}/status`);
+    emit(io, flags, res);
+    return;
+  }
+  if (sub === 'output') {
+    const offset = flagString(flags, 'offset', '0');
+    const maxBytes = flagString(flags, 'max-bytes', '16384');
+    const res = await client.request('GET', `/api/v1/jobs/${encodeURIComponent(jobId)}/output?offset=${encodeURIComponent(offset)}&maxBytes=${encodeURIComponent(maxBytes)}`);
+    emit(io, flags, res, () => res.result?.text || JSON.stringify(res.result, null, 2));
+    return;
+  }
+  if (sub === 'cancel') {
+    await ensureConfirmed(`Cancel durable job ${jobId}`, flags, io);
+    const res = await client.request('POST', `/api/v1/jobs/${encodeURIComponent(jobId)}/cancel`, {});
+    emit(io, flags, res, () => `Cancel job ${jobId}: ${res.result?.status || 'OK'}`);
+    return;
+  }
+  throw Object.assign(new Error(`Unknown jobs subcommand: ${sub}`), { exitCode: EXIT.USAGE });
+}
+
+async function handleServices(client, args, flags, io) {
+  const sub = args[0] || 'list';
+  if (sub === 'list') {
+    const res = await client.request('GET', '/api/v1/services');
+    emit(io, flags, res, () => formatTable(
+      [
+        { label: 'PROCESS ID', get: s => s.processId || s.id || '-' },
+        { label: 'STATUS', get: s => s.status || '-' },
+        { label: 'LABEL', get: s => s.label || s.command || '-' }
+      ],
+      res.services || []
+    ));
+    return;
+  }
+  const processId = args[1] || reqFlag(flags, 'id', 'process ID');
+  if (sub === 'output') {
+    const offset = flagString(flags, 'offset', '0');
+    const res = await client.request('GET', `/api/v1/services/output?processId=${encodeURIComponent(processId)}&offset=${encodeURIComponent(offset)}`);
+    emit(io, flags, res, () => res.result?.text || JSON.stringify(res.result, null, 2));
+    return;
+  }
+  if (sub === 'stop') {
+    await ensureConfirmed(`Stop managed service ${processId}`, flags, io);
+    const res = await client.request('POST', '/api/v1/services/stop', { processId });
+    emit(io, flags, res, () => `Stop service ${processId}: ${res.result?.status || 'OK'}`);
+    return;
+  }
+  throw Object.assign(new Error(`Unknown services subcommand: ${sub}`), { exitCode: EXIT.USAGE });
+}
+
+async function handleReceipts(client, args, flags, io) {
+  const sub = args[0] || 'list';
+  if (sub === 'list') {
+    const qs = new URLSearchParams({ limit: flagString(flags, 'limit', '50') });
+    if (flagBool(flags, 'needs-reconciliation')) qs.set('needsReconciliation', 'true');
+    const res = await client.request('GET', `/api/v1/receipts?${qs.toString()}`);
+    emit(io, flags, res, () => formatTable(
+      [
+        { label: 'RECEIPT ID', get: r => r.receiptId },
+        { label: 'OUTCOME', get: r => r.outcome },
+        { label: 'TOOL', get: r => r.tool },
+        { label: 'RECONCILE', get: r => r.needsReconciliation ? 'REQUIRED' : 'ok' }
+      ],
+      res.receipts || []
+    ));
+    return;
+  }
+  const receiptId = args[1] || reqFlag(flags, 'id', 'receipt ID');
+  if (sub === 'show') {
+    const res = await client.request('GET', `/api/v1/receipts/${encodeURIComponent(receiptId)}`);
+    emit(io, flags, res);
+    return;
+  }
+  if (sub === 'reconcile') {
+    const resolution = reqFlag(flags, 'resolution', 'CONFIRMED_APPLIED|CONFIRMED_NOT_APPLIED|ROLLED_BACK|DISMISSED');
+    const note = flagString(flags, 'note', '');
+    await ensureConfirmed(`Reconcile receipt ${receiptId} as ${resolution}`, flags, io);
+    const res = await client.request('POST', `/api/v1/receipts/${encodeURIComponent(receiptId)}/reconcile`, { resolution, note });
+    emit(io, flags, res, () => `Receipt ${receiptId} reconciled (${resolution}).`);
+    return;
+  }
+  throw Object.assign(new Error(`Unknown receipts subcommand: ${sub}`), { exitCode: EXIT.USAGE });
+}
+
+async function handlePrefs(client, args, flags, io) {
+  const sub = args[0] || 'list';
+  if (sub === 'list') {
+    const res = await client.request('GET', '/api/v1/memory/preferences');
+    emit(io, flags, res, () => formatTable(
+      [
+        { label: 'ID', get: p => p.id },
+        { label: 'SCOPE', get: p => p.scope },
+        { label: 'KEY', get: p => p.key },
+        { label: 'VALUE', get: p => p.value }
+      ],
+      res.preferences || []
+    ));
+    return;
+  }
+  if (sub === 'set') {
+    const payload = {
+      key: args[1] || reqFlag(flags, 'key'),
+      value: args[2] || reqFlag(flags, 'value'),
+      scope: flagString(flags, 'scope', 'global'),
+      ...(flagString(flags, 'repo') ? { repoPath: flagString(flags, 'repo') } : {}),
+      ...(flagString(flags, 'note') ? { note: flagString(flags, 'note') } : {})
+    };
+    const res = await client.request('POST', '/api/v1/memory/preferences', payload);
+    emit(io, flags, res, () => `Saved preference '${res.preference.key}' (${res.preference.id}).`);
+    return;
+  }
+  if (sub === 'forget') {
+    const id = args[1] || reqFlag(flags, 'id');
+    await ensureConfirmed(`Forget preference ${id}`, flags, io);
+    const res = await client.request('DELETE', `/api/v1/memory/preferences/${encodeURIComponent(id)}`);
+    emit(io, flags, res, () => `Removed preference ${id}.`);
+    return;
+  }
+  throw Object.assign(new Error(`Unknown prefs subcommand: ${sub}`), { exitCode: EXIT.USAGE });
+}
+
+async function handleSkills(client, args, flags, io) {
+  const sub = args[0] || 'list';
+  if (sub === 'list') {
+    const res = await client.request('GET', '/api/v1/memory/skills');
+    emit(io, flags, res, () => formatTable(
+      [
+        { label: 'SLUG', get: s => s.slug },
+        { label: 'VER', get: s => `v${s.version}` },
+        { label: 'TITLE', get: s => s.title },
+        { label: 'TAGS', get: s => (s.tags || []).join(', ') }
+      ],
+      res.skills || []
+    ));
+    return;
+  }
+  if (sub === 'show') {
+    const slug = args[1] || reqFlag(flags, 'slug');
+    const res = await client.request('GET', `/api/v1/memory/skills/${encodeURIComponent(slug)}`);
+    emit(io, flags, res, () => res.skill?.raw || JSON.stringify(res.skill, null, 2));
+    return;
+  }
+  if (sub === 'history') {
+    const slug = args[1] || reqFlag(flags, 'slug');
+    const res = await client.request('GET', `/api/v1/memory/skills/${encodeURIComponent(slug)}/history`);
+    emit(io, flags, res, () => `Skill '${slug}' current v${res.history?.currentVersion} · archived revisions: ${(res.history?.revisions || []).length}`);
+    return;
+  }
+  if (sub === 'save') {
+    const payload = {
+      slug: args[1] || reqFlag(flags, 'slug'),
+      title: reqFlag(flags, 'title'),
+      body: reqFlag(flags, 'body'),
+      tags: flagList(flags, 'tag')
+    };
+    const res = await client.request('POST', '/api/v1/memory/skills', payload);
+    emit(io, flags, res, () => `Saved skill '${res.skill.slug}' (v${res.skill.version}).`);
+    return;
+  }
+  if (sub === 'from-task') {
+    const taskId = args[1] || reqFlag(flags, 'task');
+    const res = await client.request('POST', '/api/v1/memory/skills/from-task', {
+      taskId,
+      ...(flagString(flags, 'slug') ? { slug: flagString(flags, 'slug') } : {}),
+      ...(flagString(flags, 'title') ? { title: flagString(flags, 'title') } : {})
+    });
+    emit(io, flags, res, () => `Drafted & saved skill '${res.skill.slug}' (v${res.skill.version}) from task ${taskId}.`);
+    return;
+  }
+  if (sub === 'delete') {
+    const slug = args[1] || reqFlag(flags, 'slug');
+    await ensureConfirmed(`Delete skill '${slug}'`, flags, io);
+    const res = await client.request('DELETE', `/api/v1/memory/skills/${encodeURIComponent(slug)}`);
+    emit(io, flags, res, () => `Deleted skill '${slug}'.`);
+    return;
+  }
+  throw Object.assign(new Error(`Unknown skills subcommand: ${sub}`), { exitCode: EXIT.USAGE });
+}
+
+async function handleSurface(client, surface, args, flags, io) {
+  const sub = args[0] || 'status';
+  if (sub === 'status') {
+    const res = await client.request('GET', `/api/v1/${surface}/status`);
+    emit(io, flags, res);
+    return;
+  }
+  if (sub === 'action') {
+    const rawJson = flagString(flags, 'args', '{}');
+    let parsed;
+    try { parsed = JSON.parse(rawJson); } catch {
+      throw Object.assign(new Error('Invalid JSON for --args'), { exitCode: EXIT.USAGE });
+    }
+    const actionName = args[1] || flagString(flags, 'action') || parsed.action;
+    const payload = { ...parsed, ...(actionName ? { action: actionName } : {}) };
+    const res = await client.request('POST', `/api/v1/${surface}/action`, payload);
+    emit(io, flags, res);
+    return;
+  }
+  throw Object.assign(new Error(`Unknown ${surface} subcommand: ${sub}`), { exitCode: EXIT.USAGE });
+}
+
 async function runCli(argv, io = { stdout: process.stdout, stderr: process.stderr, stdin: process.stdin }) {
   const { positionals, flags } = parseArgv(argv);
   const domain = positionals[0];
@@ -990,6 +1309,8 @@ async function runCli(argv, io = { stdout: process.stdout, stderr: process.stder
       await handleWorkspaceGrants(client, positionals.slice(1), flags, io);
     } else if (domain === 'repos') {
       await handleRepos(client, positionals.slice(1), flags, io);
+    } else if (domain === 'git') {
+      await handleGit(client, positionals.slice(1), flags, io);
     } else if (domain === 'clients') {
       await handleClients(client, positionals.slice(1), flags, io);
     } else if (domain === 'mcp') {
@@ -1002,6 +1323,18 @@ async function runCli(argv, io = { stdout: process.stdout, stderr: process.stder
       await handleProviders(client, positionals.slice(1), flags, io);
     } else if (domain === 'tasks') {
       await handleTasks(client, positionals.slice(1), flags, io);
+    } else if (domain === 'jobs') {
+      await handleJobs(client, positionals.slice(1), flags, io);
+    } else if (domain === 'services') {
+      await handleServices(client, positionals.slice(1), flags, io);
+    } else if (domain === 'receipts') {
+      await handleReceipts(client, positionals.slice(1), flags, io);
+    } else if (domain === 'prefs') {
+      await handlePrefs(client, positionals.slice(1), flags, io);
+    } else if (domain === 'skills') {
+      await handleSkills(client, positionals.slice(1), flags, io);
+    } else if (domain === 'browser' || domain === 'desktop') {
+      await handleSurface(client, domain, positionals.slice(1), flags, io);
     } else if (domain === 'audit') {
       await handleAudit(client, positionals.slice(1), flags, io);
     } else {

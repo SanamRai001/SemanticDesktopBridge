@@ -1,0 +1,30 @@
+{
+  "schema": "maple.ai-providers/1",
+  "storeVersion": 1,
+  "updatedAt": 1797324799605,
+  "costPolicy": {
+    "paidUsageEnabled": false,
+    "monetaryBudgetUsd": 0,
+    "spentUsd": 0,
+    "allowPaidFallback": false,
+    "reservations": [],
+    "updatedAt": 1797324799605
+  },
+  "providers": [
+    {
+      "providerId": "prv_3acaf22c9c11f9b827d6",
+      "kind": "ollama",
+      "name": "Local Ollama",
+      "pricingTier": "local_free",
+      "priority": 1,
+      "baseUrl": "http://127.0.0.1:11434",
+      "defaultModel": "llama3.2",
+      "enabled": true,
+      "selectionStrategy": "failover",
+      "lastTest": null,
+      "createdAt": 1797324799605,
+      "updatedAt": 1797324799605,
+      "credentials": []
+    }
+  ]
+}

@@ -42,7 +42,12 @@ export function AuthGate({
       <div className="auth-shell">
         <div className="row-between">
           <div className="row">
-            <span className="brand-mark">M</span>
+            <img
+              src="/assets/aistudio/maple-app-light-512_358f78c3.png"
+              alt="Maple"
+              className="brand-logo-lg"
+              referrerPolicy="no-referrer"
+            />
             <div>
               <div className="brand-title">Maple Control Center</div>
               <div className="brand-sub">Loopback-only owner console</div>

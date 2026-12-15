@@ -130,7 +130,7 @@ test('authz-catalog: aliases, mixed actions, malformed args, unknown ops, and Ra
   assert.equal(aliasEdit.riskRank, catalog.RISK_RANK.CONTROLLED);
   assert.equal(aliasEdit.reusableGrantAllowed, true);
 
-  // Critical boundaries: arbitrary host commands, custom scripts, git commit/push, desktop invoke, terminal
+  // Critical boundaries: arbitrary host commands, custom scripts, desktop invoke, terminal, signed-in browser DOM writes
   const rank3Cases = [
     ['maple_host_command', { action: 'run', program: 'cmd.exe' }],
     ['maple_host_job', { action: 'start', program: 'node.exe' }],
@@ -138,9 +138,8 @@ test('authz-catalog: aliases, mixed actions, malformed args, unknown ops, and Ra
     ['maple_host_job', { action: 'start_dev', check: { operation: 'npm_script', script: 'custom-unallowlisted' } }],
     ['maple_dev_check', { operation: 'npm_script', script: 'custom-unallowlisted' }],
     ['maple_managed_process', { action: 'start', program: 'node.exe' }],
-    ['maple_dev_git_commit', { paths: ['a.js'], message: 'msg' }],
-    ['maple_project_git_push_review', { reviewBranch: 'review/x' }],
     ['maple_desktop', { action: 'invoke', elementRef: 'a'.repeat(32) }],
+    ['maple_browser', { action: 'existing_step', existingStep: { op: 'dom_fill', tabRef: 'a'.repeat(32), selector: '#name', value: 'Maple' } }],
     ['maple_demo_workflow', { workflow: 'preview_health', after: 'shutdown_pc' }],
     ['maple_terminal', { action: 'open' }]
   ];
@@ -149,6 +148,18 @@ test('authz-catalog: aliases, mixed actions, malformed args, unknown ops, and Ra
     assert.equal(r.ok, true, `expected valid classification for ${tool}`);
     assert.equal(r.riskRank, catalog.RISK_RANK.CRITICAL, `${tool} ${JSON.stringify(args)} must be Rank 3`);
     assert.equal(r.reusableGrantAllowed, false, `Rank 3 ${tool} must NEVER be reusable`);
+    assert.equal(r.sensitiveAuditRequired, true);
+  }
+
+  // Opt-in Rank 2 guarded Git commit & non-force review push (non-protected branches only)
+  for (const [tool, args] of [
+    ['maple_dev_git_commit', { paths: ['a.js'], message: 'msg' }],
+    ['maple_project_git_push_review', { reviewBranch: 'review/x' }]
+  ]) {
+    const r = catalog.normalizeToolCall(tool, args);
+    assert.equal(r.ok, true, `expected valid classification for ${tool}`);
+    assert.equal(r.riskRank, catalog.RISK_RANK.CONTROLLED, `${tool} must be opt-in Rank 2`);
+    assert.equal(r.reusableGrantAllowed, true);
     assert.equal(r.sensitiveAuditRequired, true);
   }
 

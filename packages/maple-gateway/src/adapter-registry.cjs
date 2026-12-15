@@ -1,6 +1,7 @@
 'use strict';
 // Lightweight internal Adapter Registry unifying Maple's local execution capabilities
-// (dev workspace, terminal jobs, managed/existing browser, desktop UIA, outbound MCP)
+// (dev workspace, terminal jobs, managed/existing browser, desktop UIA, outbound MCP,
+// memory/receipts, plus honest deferred placeholders for Media, Creative Apps, and Android)
 // behind a uniform manifest & live preflight/health contract for Control Center and CLI.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -37,7 +38,10 @@ function createAdapterRegistry({
   policyStore = null,
   listDiscoveredRepos = null,
   httpDevWritesEnabled = false,
-  outboundMcpManager = null
+  outboundMcpManager = null,
+  existingBrowser = null,
+  receiptStore = null,
+  memoryStore = null
 } = {}) {
   function getFeatureState(name) {
     try {
@@ -51,10 +55,10 @@ function createAdapterRegistry({
   const adapters = [
     {
       id: 'dev-workspace',
-      name: 'Repository & Filesystem',
+      name: 'Repository & Guarded Git',
       domain: 'developer',
-      description: 'Scoped repository read, search, diff, branch, and authorized write operations.',
-      capabilities: ['dev.read', 'dev.search', 'dev.write', 'dev.git_commit'],
+      description: 'Scoped repository read, search, diff, stage, opt-in Rank 2 commit & review/* push.',
+      capabilities: ['dev.read', 'dev.search', 'source.edit', 'git.stage', 'git.commit', 'git.push_review'],
       checkHealth() {
         let repoCount = 0;
         try {
@@ -70,10 +74,10 @@ function createAdapterRegistry({
     },
     {
       id: 'terminal-jobs',
-      name: 'Bounded Terminal & Tests',
+      name: 'Durable Jobs & Managed Services',
       domain: 'developer',
-      description: 'Recipe-pinned test execution and bounded command jobs with durable logs.',
-      capabilities: ['dev.run_tests', 'terminal.exec'],
+      description: 'Recipe-pinned tests, durable background jobs, paged logs, and managed dev servers.',
+      capabilities: ['tests.run', 'command.exec', 'jobs.manage', 'services.manage'],
       checkHealth() {
         const state = getFeatureState('terminal');
         return {
@@ -87,7 +91,7 @@ function createAdapterRegistry({
       id: 'managed-browser',
       name: 'Managed Browser Sessions',
       domain: 'browser',
-      description: 'Isolated headless/headed Playwright sessions with domain policy enforcement.',
+      description: 'Isolated headless/headed Playwright sessions with domain policy and DOM verification.',
       capabilities: ['browser.navigate', 'browser.inspect', 'browser.interact'],
       checkHealth() {
         const playwrightAvailable = checkPlaywrightAvailable();
@@ -105,21 +109,48 @@ function createAdapterRegistry({
       }
     },
     {
+      id: 'existing-browser',
+      name: 'Signed-In Browser Pairing',
+      domain: 'browser',
+      description: 'Paired existing-browser channel supporting tabs and guarded DOM writes with key-only redaction.',
+      capabilities: ['browser.existing_session', 'browser.dom_observe', 'browser.dom_write'],
+      checkHealth() {
+        const featureState = getFeatureState('browser');
+        if (featureState === 'disabled') {
+          return {
+            status: 'disabled',
+            detail: 'Browser feature disabled by central policy',
+            metrics: { paired: false, featureState }
+          };
+        }
+        let st = null;
+        try { st = existingBrowser?.status?.() || null; } catch {}
+        const paired = Boolean(st?.pairedScopeVerified);
+        return {
+          status: 'ready',
+          detail: paired
+            ? 'Paired signed-in browser session active'
+            : 'Ready for local owner pairing (unpaired)',
+          metrics: { paired, featureState }
+        };
+      }
+    },
+    {
       id: 'desktop-uia',
       name: 'Windows Desktop UIA',
       domain: 'desktop',
-      description: 'Native Windows foreground observation, UI tree inspection, and guarded actions.',
-      capabilities: ['desktop.observe', 'desktop.inspect', 'desktop.act'],
+      description: 'Selected-window UIA inspection, safe keys allowlist, dry-run plans, and bounded PrintWindow capture.',
+      capabilities: ['desktop.observe', 'desktop.inspect', 'desktop.act', 'desktop.screenshot'],
       checkHealth() {
         const isWin = process.platform === 'win32';
         const scripts = checkObserverScripts();
         const readState = getFeatureState('desktop_read');
         const ctrlState = getFeatureState('desktop_control');
         let status = 'ready';
-        let detail = `observe-ui ready · read=${readState}, control=${ctrlState}`;
+        let detail = `UIA & bounded PrintWindow ready · read=${readState}, control=${ctrlState}`;
         if (!isWin) {
           status = 'unavailable';
-          detail = `Windows host required (current platform: ${process.platform})`;
+          detail = `Windows host required (current platform: ${process.platform}; cross-platform contract active)`;
         } else if (!scripts.observePath) {
           status = 'degraded';
           detail = 'observe-ui.ps1 script not found in runtime paths';
@@ -144,7 +175,7 @@ function createAdapterRegistry({
       id: 'outbound-mcp',
       name: 'Outbound MCP Integrations',
       domain: 'integrations',
-      description: 'Policy-gated client connections to external stdio and Streamable HTTP MCP servers.',
+      description: 'Policy-gated client connections to external stdio and Streamable HTTP MCP servers bridged into Agent Loop.',
       capabilities: ['mcp.outbound.list', 'mcp.outbound.call'],
       checkHealth() {
         if (!outboundMcpManager || typeof outboundMcpManager.listStatus !== 'function') {
@@ -161,8 +192,71 @@ function createAdapterRegistry({
         const status = errored > 0 ? 'degraded' : 'ready';
         return {
           status,
-          detail: `${connected}/${list.length} connected · ${tools} tools discovered`,
+          detail: `${connected}/${list.length} connected · ${tools} bridged tools`,
           metrics: { configured: list.length, connected, errored, tools }
+        };
+      }
+    },
+    {
+      id: 'memory-receipts',
+      name: 'Memory, Skills & Action Receipts',
+      domain: 'governance',
+      description: 'Lock-ordered atomic JSON owner preferences, versioned Markdown skills, and fail-closed action receipts.',
+      capabilities: ['memory.preferences', 'memory.skills', 'receipts.audit', 'receipts.reconcile'],
+      checkHealth() {
+        let prefCount = 0;
+        let skillCount = 0;
+        let pendingReconcile = 0;
+        try { prefCount = memoryStore?.listPreferences?.()?.length ?? 0; } catch {}
+        try { skillCount = memoryStore?.listSkills?.()?.length ?? 0; } catch {}
+        try { pendingReconcile = receiptStore?.getSummary?.()?.needsReconciliation ?? 0; } catch {}
+        return {
+          status: pendingReconcile > 0 ? 'degraded' : 'ready',
+          detail: `${prefCount} prefs · ${skillCount} skills${pendingReconcile > 0 ? ` · ${pendingReconcile} receipt(s) need reconciliation` : ''}`,
+          metrics: { prefCount, skillCount, pendingReconcile }
+        };
+      }
+    },
+    // Honestly reported deferred roadmap domains (kept read-only/deferred per owner decision)
+    {
+      id: 'media-playback',
+      name: 'Media Playback Control',
+      domain: 'media',
+      description: 'System media transport and Spotify/player automation (deferred until dedicated media phase).',
+      capabilities: [],
+      checkHealth() {
+        return {
+          status: 'deferred',
+          detail: 'Deferred by roadmap scope — no runtime playback hooks enabled.',
+          metrics: { deferred: true }
+        };
+      }
+    },
+    {
+      id: 'creative-apps',
+      name: 'Creative Apps Bridge',
+      domain: 'creative',
+      description: 'Blender, DaVinci Resolve, and Adobe creative suite scripting bridge (deferred).',
+      capabilities: [],
+      checkHealth() {
+        return {
+          status: 'deferred',
+          detail: 'Deferred by roadmap scope — read-only adapter placeholder.',
+          metrics: { deferred: true }
+        };
+      }
+    },
+    {
+      id: 'android-voice',
+      name: 'Android & Voice Companion',
+      domain: 'mobile',
+      description: 'Cross-device Android companion and local voice wake/dispatch surface (deferred).',
+      capabilities: [],
+      checkHealth() {
+        return {
+          status: 'deferred',
+          detail: 'Deferred by roadmap scope — Windows desktop & loopback Hub first.',
+          metrics: { deferred: true }
         };
       }
     }
@@ -196,6 +290,7 @@ function createAdapterRegistry({
       degraded: items.filter(a => a.status === 'degraded').length,
       disabled: items.filter(a => a.status === 'disabled').length,
       unavailable: items.filter(a => a.status === 'unavailable').length,
+      deferred: items.filter(a => a.status === 'deferred').length,
       adapters: items
     };
   }

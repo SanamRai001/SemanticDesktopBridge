@@ -115,7 +115,12 @@ export default function App() {
     <div className="app-shell">
       <aside className="sidebar" aria-label="Maple navigation">
         <div className="brand-row">
-          <span className="brand-mark">M</span>
+          <img
+            src="/assets/aistudio/maple-app-light-512_358f78c3.png"
+            alt="Maple"
+            className="brand-logo"
+            referrerPolicy="no-referrer"
+          />
           <div>
             <div className="brand-title">Maple</div>
             <div className="brand-sub">Control Center</div>
@@ -222,7 +227,7 @@ export default function App() {
           )}
 
           {activeTab === 'activity' && (
-            <ActivityView onError={handleError} />
+            <ActivityView onError={handleError} onInfo={handleInfo} />
           )}
         </main>
       </div>

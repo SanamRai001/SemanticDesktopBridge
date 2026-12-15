@@ -1,19 +1,20 @@
 'use strict';
 const {createRankWideBroker}=require('./rank-wide-broker.cjs');
 const {requestRankApproval}=require('./local-rank-approval.cjs');
-const {createGatewayChannel}=require('./existing-browser-channel.cjs');
+const {createGatewayChannel,sanitizeBrowserStepForReceipt}=require('./existing-browser-channel.cjs');
 const {showLocalPairing}=require('./existing-browser-pairing-ui.cjs');
 const exact=(x,k)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).sort().join(',')===k.slice().sort().join(',');
 const blocked=reason=>({status:'BLOCKED',reason});
 const origin=v=>{try{const u=new URL(v);return typeof v==='string'&&v.length<=160&&u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&!u.hostname.endsWith('.')&&u.origin===v}catch{return false}};
 const action='browser.existing_session';
+const ALLOWED_CHANNEL_OPS=new Set(['pair','tabs','tab_open','tab_select','tab_close','dom_observe','dom_verify','dom_fill','dom_click','dom_submit']);
 function createExistingBrowserBoundary({resolveTransport=null,approve=requestRankApproval,showPairing=showLocalPairing}={}){
  let closed=false,opening=false,epoch=0,scope=null,resource=null,paired=false;
  const broker=createRankWideBroker({resolveRequester:resolveTransport,eligibleActions:[action],
   authorizeTarget:r=>!closed&&scope!==null&&resource!==null&&r.action===action&&r.resource.kind==='browser_session'&&r.resource.id===resource.id&&r.path===null,
   approve:details=>{
    if(!scope||closed)return {status:'BLOCKED'};
-   return approve({...details,workspaceLabel:'Selected browser tab session',rankScopeNote:'Every client of this gateway can list the approved origins and manage tabs within the locally paired selected window. Individual requester identity is NOT verified. Eligible origins: '+JSON.stringify(scope.origins)+'\nOnly tab list, open, select and close of Maple-created inactive tabs. No page content, credentials, existing-tab closure, arbitrary clicks or scripts. Navigation may have external effects. A separate browser popup confirms the actual selected tab and sites. Allow all of this rank permits this exact session only.'});
+   return approve({...details,workspaceLabel:'Selected browser tab session',rankScopeNote:'Every client of this gateway can operate on approved origins within the locally paired selected window (tab management and guarded DOM observe/verify/fill/click/submit with key-only secret redaction). Individual requester identity is NOT verified. Eligible origins: '+JSON.stringify(scope.origins)+'\nNavigation and DOM writes may have external effects. A separate browser popup confirms the actual selected tab and sites. Allow all of this rank permits this exact session only.'});
   }});
  const requester=async()=>{try{return !closed&&resolveTransport?await resolveTransport():null}catch{return null}};
  const channel=createGatewayChannel({resolveRequester:requester,showPairing,
@@ -28,7 +29,7 @@ function createExistingBrowserBoundary({resolveTransport=null,approve=requestRan
     const r=await broker.authorize({action,resource,path:null},{ttlMs:1800000});
     if(r.status!=='ALLOW'||r.approvalMode!=='RANK'||closed||epoch!==e)return false;
    }
-   if(resource?.id!==target.id||!['pair','tabs','tab_open','tab_select','tab_close'].includes(operation.op))return false;
+   if(resource?.id!==target.id||!ALLOWED_CHANNEL_OPS.has(operation.op))return false;
    const r=await broker.check({action,resource,path:null});
    return !closed&&epoch===e&&r.status==='ALLOW'&&who===await requester()&&epoch===e;
   }});
@@ -55,7 +56,10 @@ function createExistingBrowserBoundary({resolveTransport=null,approve=requestRan
     try{const u=new URL(s.url);if(u.search||u.hash||!scope.origins.includes(u.origin))return blocked('url_outside_reviewed_scope')}catch{return blocked('invalid_tab_url')}
    }
    const r=await channel.dispatch(s);
-   if(['UNKNOWN','DISPATCHED_UNVERIFIED'].includes(r.status))clear();
+   if(['UNKNOWN','DISPATCHED_UNVERIFIED'].includes(r.status)&&!['dom_fill','dom_click','dom_submit'].includes(s?.op))clear();
+   if(s?.op&&s.op.startsWith('dom_')){
+    return {...r,redactedStep:sanitizeBrowserStepForReceipt(s)};
+   }
    return r;
   }
   return blocked('invalid_existing_browser_action');

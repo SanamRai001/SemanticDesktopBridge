@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
 const { loadAutonomyConfig } = require('./autonomy-config.cjs');
-const { normalizeToolCall, getHttpToolExposure } = require('./authz-catalog.cjs');
+const { normalizeToolCall, getHttpToolExposure, isOutboundMcpTool, parseOutboundMcpTool } = require('./authz-catalog.cjs');
 const { createAuthzEngine } = require('./authz-engine.cjs');
 const { createGrantStore } = require('./grant-store.cjs');
 const { createHubTokenStore } = require('./hub-tokens.cjs');
@@ -45,6 +45,8 @@ const HTTP_REPO_EXEC_TOOLS = new Set([
   'maple_dev_replace_text',
   'maple_dev_create_file',
   'maple_dev_git_stage',
+  'maple_dev_git_commit',
+  'maple_dev_git_push_review',
   'maple_dev_check'
 ]);
 
@@ -520,13 +522,15 @@ function createGatewayRuntime({
       additionalProperties: false,
       required: ['action'],
       properties: {
-        action: { type: 'string', enum: ['list', 'select', 'inspect', 'act', 'verify', 'release', 'invoke', 'set_text'] },
+        action: { type: 'string', enum: ['list', 'list_windows', 'select', 'select_operate', 'inspect', 'act', 'verify', 'release', 'close', 'invoke', 'click_control', 'set_text', 'focus', 'press_key', 'screenshot', 'plan'] },
         windowRef: { type: 'string', pattern: '^[a-f0-9]{32}$' },
         elementRef: { type: 'string', pattern: '^[a-f0-9]{32}$' },
         expected: { type: 'string', enum: ['on', 'off'] },
         value: { type: 'string', enum: ['on', 'off'] },
         expectedText: { type: 'string', maxLength: 256 },
-        text: { type: 'string', minLength: 1, maxLength: 256 }
+        text: { type: 'string', minLength: 1, maxLength: 256 },
+        key: { type: 'string', maxLength: 32 },
+        steps: { type: 'array', maxItems: 20, items: { type: 'object' } }
       }
     },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true }
@@ -1204,7 +1208,11 @@ function createGatewayRuntime({
         ? 'write'
         : (classified.capability === 'git.stage'
           ? 'stage'
-          : (classified.capability === 'tests.run' ? 'test' : null));
+          : (classified.capability === 'git.commit'
+            ? 'commit'
+            : (classified.capability === 'git.push_review'
+              ? 'push'
+              : (classified.capability === 'tests.run' ? 'test' : null))));
 
       let admitted;
       try {
@@ -1380,7 +1388,26 @@ function createGatewayRuntime({
       }
       if (!Object.hasOwn(msg, 'id')) return null;
       if (msg.method === 'tools/list') {
-        return forwardToChild(msg, ctx);
+        const baseReply = await forwardToChild(msg, ctx);
+        if (outboundMcpManager && typeof outboundMcpManager.listTools === 'function' && Array.isArray(baseReply?.result?.tools)) {
+          try {
+            const bridged = outboundMcpManager.listTools()
+              .filter(t => t && typeof t.serverId === 'string' && typeof t.name === 'string')
+              .map(t => ({
+                name: `mcp.${t.serverId}.${t.name}`,
+                description: `[Outbound MCP ${t.serverId}] ${t.description || ''}`.trim().slice(0, 200),
+                inputSchema: t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : { type: 'object', properties: {} }
+              }));
+            if (bridged.length > 0) {
+              return finalizeReply({
+                jsonrpc: '2.0',
+                id: msg.id,
+                result: { ...baseReply.result, tools: [...baseReply.result.tools, ...bridged] }
+              }, ctx);
+            }
+          } catch {}
+        }
+        return baseReply;
       }
       if (msg.method !== 'tools/call') {
         return finalizeReply({
@@ -1408,6 +1435,35 @@ function createGatewayRuntime({
           clientId: ctx.clientId,
           tool: rawName
         }, true);
+      }
+
+      // 1b. Bridged Outbound MCP tools (mcp.<serverId>.<tool>): policy-gated via authzEngine & outboundMcpManager.
+      if (isOutboundMcpTool(rawName)) {
+        const parsedOut = parseOutboundMcpTool(rawName);
+        if (!parsedOut || !outboundMcpManager || typeof outboundMcpManager.callTool !== 'function') {
+          return respondJson({ status: 'BLOCKED', reason: 'outbound_mcp_unavailable', clientId: ctx.clientId, tool: rawName }, true);
+        }
+        const authz = await authzEngine.authorizeCanonical({ tool: rawName, args: rawArgs, ctx });
+        if (!['ALLOW', 'NEEDS_APPROVAL'].includes(authz.outcome)) {
+          return respondJson({
+            status: authz.outcome === 'DENY' ? 'DENIED' : 'BLOCKED',
+            decisionOutcome: authz.outcome,
+            reason: authz.reason,
+            clientId: ctx.clientId,
+            tool: rawName
+          }, true);
+        }
+        const admitCheck = authzEngine.admitCanonicalAndExecute({ decision: authz, ctx, executeSync: () => true });
+        if (!admitCheck.admitted) {
+          return respondJson({ status: 'BLOCKED', reason: admitCheck.reason, clientId: ctx.clientId, tool: rawName }, true);
+        }
+        try {
+          const outRes = await outboundMcpManager.callTool(parsedOut.serverId, parsedOut.toolName, rawArgs, { ownerConfirmed: true });
+          const ok = outRes?.ok !== false && outRes?.status !== 'BLOCKED' && outRes?.status !== 'DENIED';
+          return respondJson({ status: ok ? 'OK' : (outRes?.status || 'FAILED'), ...outRes }, !ok);
+        } catch (err) {
+          return respondJson({ status: 'FAILED', reason: err?.message || 'outbound_mcp_call_failed', tool: rawName }, true);
+        }
       }
 
       // 2. Client-isolated maple_dev_repos (uses overlayManager, never global projectSelection).
@@ -1468,7 +1524,11 @@ function createGatewayRuntime({
           ? 'write'
           : (classified.capability === 'git.stage'
             ? 'stage'
-            : (classified.capability === 'tests.run' ? 'test' : null));
+            : (classified.capability === 'git.commit'
+              ? 'commit'
+              : (classified.capability === 'git.push_review'
+                ? 'push'
+                : (classified.capability === 'tests.run' ? 'test' : null))));
         let admitted;
         try {
           admitted = authzEngine.admitCanonicalAndExecute({
@@ -1944,6 +2004,10 @@ function createGatewayRuntime({
   if (typeof onAgentTaskBridge === 'function') {
     onAgentTaskBridge(bridge => { agentMcpBridge = bridge; });
   }
+  let outboundMcpManager = null;
+  function setOutboundMcpManager(mgr) {
+    outboundMcpManager = mgr || null;
+  }
 
   const effectiveDurableJobsRoot = (typeof durableJobsRoot === 'string' && path.isAbsolute(durableJobsRoot))
     ? durableJobsRoot
@@ -2058,7 +2122,15 @@ function createGatewayRuntime({
     authzEngine,
     gatewayVersion,
     grants,
-    auditLogger
+    auditLogger,
+    invoke,
+    repoConfig,
+    desktopSession,
+    existingBrowser,
+    browserRoute,
+    jobRoute: typeof longJob === 'function' ? longJob : (longJob && typeof longJob.handle === 'function' ? a => longJob.handle(a) : null),
+    managedProcesses: typeof managedProcesses !== 'undefined' ? managedProcesses : null,
+    setOutboundMcpManager
   });
 }
 

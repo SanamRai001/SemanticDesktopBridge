@@ -1,0 +1,93 @@
+{
+  "schema": "maple.agent-task/1",
+  "taskId": "tsk_e01b37f75886fca6b09a",
+  "requestKey": null,
+  "specHash": "176b04c7ef8f9cf374dc348eaa069d6b12325e4d7227ab7ca3b148f4cad2bcc7",
+  "ownerClientId": "owner-control-center",
+  "source": "control_center_chat",
+  "requesterClientId": null,
+  "requesterGeneration": null,
+  "providerId": null,
+  "allowFallback": true,
+  "allowedTools": null,
+  "goal": "Paused before plan",
+  "status": "COMPLETED",
+  "activeStepId": null,
+  "plan": [
+    {
+      "stepId": "s_res",
+      "title": "Status",
+      "tool": "maple_status",
+      "canonicalTool": "maple_status",
+      "riskRank": 1,
+      "capability": "host.status",
+      "args": {},
+      "expectedOutcome": "AVAILABLE",
+      "verificationHint": null
+    }
+  ],
+  "checkpoint": {
+    "stepIndex": 1,
+    "stepId": "s_res",
+    "summary": "maple_status: AVAILABLE",
+    "verifiedFacts": [
+      "s_res:maple_status:AVAILABLE"
+    ],
+    "updatedAt": 1797324799599
+  },
+  "pendingQuestion": null,
+  "pendingApprovalId": null,
+  "pendingApprovalExpiresAt": null,
+  "linkedJobRefs": [],
+  "pendingJobRequestHash": null,
+  "budgets": {
+    "maxSteps": 10,
+    "usedSteps": 1,
+    "maxStepDurationMs": 180000,
+    "maxTotalDurationMs": 1800000,
+    "activeExecutionMs": 11,
+    "activeSpanStartedAt": null,
+    "paidBudgetUsd": 0
+  },
+  "providerTrace": [
+    {
+      "phase": "planning",
+      "ok": true,
+      "providerId": "prv_b9fbc336c8cb2585b3cd",
+      "providerKind": "ollama",
+      "model": "llama3.2",
+      "latencyMs": null,
+      "inputTokens": "<redacted>",
+      "outputTokens": "<redacted>",
+      "chargedUsd": 0,
+      "errorCode": null,
+      "ts": 1797324799596
+    },
+    {
+      "phase": "verifying",
+      "ok": true,
+      "providerId": "prv_b9fbc336c8cb2585b3cd",
+      "providerKind": "ollama",
+      "model": "llama3.2",
+      "latencyMs": null,
+      "inputTokens": "<redacted>",
+      "outputTokens": "<redacted>",
+      "chargedUsd": 0,
+      "errorCode": null,
+      "ts": 1797324799604
+    }
+  ],
+  "verification": {
+    "status": "verified",
+    "summary": "Verified",
+    "evidence": [
+      "s_res:AVAILABLE"
+    ]
+  },
+  "lastReason": "verified_complete",
+  "cancelRequestedAt": null,
+  "createdAt": 1797324799591,
+  "updatedAt": 1797324799604,
+  "lastEventSeq": 9,
+  "version": 9
+}

@@ -7,7 +7,7 @@
 // - Rejects prototype-pollution keys, unknown top-level/step keys, unregistered tools,
 //   malformed tool arguments (via authz-catalog.cjs:normalizeToolCall), and spoofed identity fields.
 const crypto = require('node:crypto');
-const { DEFAULT_REGISTERED_TOOL_NAMES, normalizeToolCall } = require('./authz-catalog.cjs');
+const { DEFAULT_REGISTERED_TOOL_NAMES, normalizeToolCall, isOutboundMcpTool } = require('./authz-catalog.cjs');
 const { sanitizeValue } = require('./task-store.cjs');
 
 const PLAN_SCHEMA = 'maple.agent.plan/1';
@@ -137,7 +137,7 @@ function validateStepList(steps, { maxSteps, allowedTools = DEFAULT_TOOL_SET }) 
     if (typeof s.title !== 'string' || !s.title.trim() || s.title.trim().length > 200) {
       return { ok: false, error: `step_${i}_invalid_title`, steps: null };
     }
-    if (typeof s.tool !== 'string' || !allowedTools.has(s.tool)) {
+    if (typeof s.tool !== 'string' || (!allowedTools.has(s.tool) && !(isOutboundMcpTool(s.tool) && allowedTools.has(s.tool)))) {
       return { ok: false, error: `step_${i}_unregistered_tool:${String(s.tool || '')}`, steps: null };
     }
     const args = s.args === undefined ? {} : s.args;
@@ -334,8 +334,8 @@ function hashJobRequestKey(requestKey) {
 
 function summarizeToolCatalog(tools = []) {
   return (Array.isArray(tools) ? tools : [])
-    .filter(t => t && typeof t.name === 'string' && DEFAULT_TOOL_SET.has(t.name))
-    .slice(0, 60)
+    .filter(t => t && typeof t.name === 'string' && (DEFAULT_TOOL_SET.has(t.name) || isOutboundMcpTool(t.name)))
+    .slice(0, 80)
     .map(t => ({
       name: t.name,
       description: typeof t.description === 'string' ? t.description.slice(0, 160) : '',
@@ -343,7 +343,7 @@ function summarizeToolCatalog(tools = []) {
     }));
 }
 
-function buildPlannerMessages({ goal, maxSteps, toolSummary, ownerInputs = [] }) {
+function buildPlannerMessages({ goal, maxSteps, toolSummary, ownerInputs = [], memoryContext = null }) {
   const sys = [
     'You are Maple Planner. Return ONLY a single valid JSON object matching schema "maple.agent.plan/1".',
     'Never output JavaScript, shell scripts, or prose outside the JSON object.',
@@ -351,12 +351,18 @@ function buildPlannerMessages({ goal, maxSteps, toolSummary, ownerInputs = [] })
     'Each step must have keys: stepId, title, tool, args (object), expectedOutcome, optional verificationHint.',
     'Only select tools from the provided tool catalog.'
   ].join(' ');
-  const user = JSON.stringify(sanitizeValue({
+  const userPayload = {
     goal,
     maxSteps,
     ownerInputs: ownerInputs.slice(-5),
     tools: toolSummary
-  }));
+  };
+  if (memoryContext && typeof memoryContext === 'object' &&
+      ((Array.isArray(memoryContext.preferences) && memoryContext.preferences.length > 0) ||
+       (Array.isArray(memoryContext.skills) && memoryContext.skills.length > 0))) {
+    userPayload.memoryContext = memoryContext;
+  }
+  const user = JSON.stringify(sanitizeValue(userPayload));
   return [
     { role: 'system', content: sys },
     { role: 'user', content: user }

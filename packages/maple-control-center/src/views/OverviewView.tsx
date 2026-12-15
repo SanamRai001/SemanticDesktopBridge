@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   api,
   type AdapterStatusRecord,
+  type QualificationReport,
   type RuntimeStatusResponse
 } from '../api';
 import { LifecycleControls, type LifecycleConfirmRequest } from '../LifecycleControls';
@@ -19,9 +20,10 @@ function formatUptime(ms: number | null | undefined): string {
 }
 
 function toneForStatus(status: string): string {
-  if (['current', 'ready', 'RUNNING', 'active'].includes(status)) return 'status-text status-allow';
-  if (['degraded', 'stale', 'unknown', 'STARTING', 'RECOVERING'].includes(status)) return 'status-text status-ask';
-  if (['disabled', 'unavailable', 'missing', 'STOPPED', 'FAILED'].includes(status)) return 'status-text status-deny';
+  if (['current', 'ready', 'RUNNING', 'active', 'PASS'].includes(status)) return 'status-text status-allow';
+  if (['degraded', 'stale', 'unknown', 'STARTING', 'RECOVERING', 'WARN'].includes(status)) return 'status-text status-ask';
+  if (['disabled', 'unavailable', 'missing', 'STOPPED', 'FAILED', 'FAIL'].includes(status)) return 'status-text status-deny';
+  if (status === 'deferred') return 'status-text status-deferred';
   return 'status-text status-neutral';
 }
 
@@ -40,24 +42,28 @@ export function OverviewView({
 }) {
   const [runtime, setRuntime] = useState<RuntimeStatusResponse | null>(null);
   const [adapters, setAdapters] = useState<AdapterStatusRecord[]>([]);
+  const [qualification, setQualification] = useState<QualificationReport | null>(null);
   const [activeGrantCount, setActiveGrantCount] = useState<number | null>(null);
   const [activeClientCount, setActiveClientCount] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [rotating, setRotating] = useState(false);
+  const [qualifying, setQualifying] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [rt, ad, gr, cl] = await Promise.all([
+      const [rt, ad, gr, cl, qual] = await Promise.all([
         api.getRuntimeStatus(),
         api.getAdapters().catch(() => ({ adapters: [] })),
         api.listGrants().catch(() => ({ grants: [] })),
-        api.listClients().catch(() => ({ clients: [] }))
+        api.listClients().catch(() => ({ clients: [] })),
+        api.getQualificationStatus().catch(() => ({ qualification: null }))
       ]);
       setRuntime(rt);
       setAdapters(ad.adapters || []);
       setActiveGrantCount((gr.grants || []).filter(g => g.status === 'ACTIVE').length);
       setActiveClientCount((cl.clients || []).filter(c => !c.revokedAt).length);
+      setQualification(qual.qualification || null);
     } catch (err) {
       onError(err);
     } finally {
@@ -84,13 +90,31 @@ export function OverviewView({
     });
   }
 
+  async function handleRunQualification() {
+    setQualifying(true);
+    try {
+      const res = await api.runQualification();
+      setQualification(res.qualification);
+      onInfo(
+        `Qualification complete: ${res.qualification.overall} (${res.qualification.summary.passed} pass, ${res.qualification.summary.warned} warn, ${res.qualification.summary.failed} fail).`
+      );
+    } catch (err) {
+      onError(err);
+    } finally {
+      setQualifying(false);
+    }
+  }
+
+  const readyAdapters = adapters.filter(a => a.status === 'ready').length;
+  const deferredAdapters = adapters.filter(a => a.status === 'deferred').length;
+
   return (
     <div className="section-stack">
       <div className="page-header">
         <div>
           <h2>Runtime Overview</h2>
           <p>
-            Single-plane status of Maple Hub, supervisor lifecycle, execution adapters, and owner session security.
+            Single-plane status of Maple Hub, supervisor lifecycle, execution adapters, release qualification gates, and owner session security.
           </p>
         </div>
         <div className="row">
@@ -118,6 +142,19 @@ export function OverviewView({
             </span>
           </div>
           <div className="kpi-meta">Code freshness: {runtime?.codeFreshness.status || '—'}</div>
+        </div>
+        <div className="kpi-cell">
+          <div className="kpi-label">Release Qualification</div>
+          <div className="kpi-value">
+            <span className={toneForStatus(qualification?.overall || 'unknown')}>
+              {qualification?.overall || '—'}
+            </span>
+          </div>
+          <div className="kpi-meta">
+            {qualification
+              ? `${qualification.summary.passed}/${qualification.summary.total} gates passed · ${qualification.platform}`
+              : 'Not evaluated'}
+          </div>
         </div>
         <div className="kpi-cell">
           <div className="kpi-label">Active Grants</div>
@@ -157,17 +194,76 @@ export function OverviewView({
         onSessionInvalidated={onSessionInvalidated}
       />
 
+      {/* Release Qualification Scorecard */}
+      <div className="panel">
+        <div className="panel-header">
+          <div>
+            <h3>Release Qualification Scorecard</h3>
+            <p className="panel-subtitle">
+              Cross-platform contract verification across Rank 2 Git, fail-closed receipts, desktop/browser guards, MCP bridge, and host platform readiness.
+            </p>
+          </div>
+          <div className="row">
+            <span className="muted mono" style={{ fontSize: 11.5 }}>CLI: maple doctor --qualify</span>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => void handleRunQualification()}
+              disabled={qualifying}
+            >
+              {qualifying ? 'Running Gates…' : 'Run Qualification'}
+            </button>
+          </div>
+        </div>
+        {!qualification ? (
+          <div className="empty">Qualification report unavailable. Click Run Qualification to evaluate all 6 release gates.</div>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Gate</th>
+                  <th>Domain</th>
+                  <th>Status</th>
+                  <th className="num-col">Checks</th>
+                  <th>Detail</th>
+                </tr>
+              </thead>
+              <tbody>
+                {qualification.gates.map(g => {
+                  const passedChecks = g.checks.filter(c => c.pass).length;
+                  return (
+                    <tr key={g.id}>
+                      <td>
+                        <strong>{g.name}</strong>
+                        <div className="mono muted" style={{ fontSize: 11 }}>{g.id}</div>
+                      </td>
+                      <td className="muted">{g.domain}</td>
+                      <td>
+                        <span className={toneForStatus(g.status)}>{g.status}</span>
+                      </td>
+                      <td className="num-col mono">{passedChecks}/{g.checks.length}</td>
+                      <td style={{ fontSize: 12.5 }}>{g.detail}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
       {/* Execution Adapters Matrix */}
       <div className="panel">
         <div className="panel-header">
           <div>
             <h3>Execution Adapters</h3>
             <p className="panel-subtitle">
-              Live preflight health across Maple&apos;s workspace, terminal, browser, desktop UIA, and outbound MCP adapters.
+              Live preflight health across Maple&apos;s active execution adapters and honestly reported deferred roadmap domains.
             </p>
           </div>
           <span className="muted mono">
-            {adapters.filter(a => a.status === 'ready').length}/{adapters.length} ready
+            {readyAdapters} ready · {deferredAdapters} deferred · {adapters.length} total
           </span>
         </div>
         {adapters.length === 0 ? (

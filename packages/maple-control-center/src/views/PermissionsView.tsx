@@ -21,7 +21,7 @@ import {
 import type { ConfirmRequest } from '../components/ConfirmDialog';
 import { groupGrants, lifetimeLabel, workspaceGrantRemainingLabel } from '../grantPresentation';
 
-type PermTab = 'wizard' | 'folders' | 'blocks' | 'features' | 'autonomy' | 'simulator';
+type PermTab = 'wizard' | 'git' | 'folders' | 'blocks' | 'features' | 'autonomy' | 'simulator';
 
 const FOLDER_CAPS: FolderCapability[] = ['read', 'list', 'write', 'create', 'delete', 'execute'];
 
@@ -67,6 +67,20 @@ export function PermissionsView({
   const [preview, setPreview] = useState<GrantPreviewResult | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [issuing, setIssuing] = useState(false);
+  const [optInCommit, setOptInCommit] = useState(false);
+  const [optInPushReview, setOptInPushReview] = useState(false);
+
+  // Diff Review & Guarded Git state
+  const [gitRepo, setGitRepo] = useState('');
+  const [gitStatusData, setGitStatusData] = useState<{ protectedBranch: boolean | null; result: Record<string, unknown> } | null>(null);
+  const [gitDiffMode, setGitDiffMode] = useState<'working' | 'staged'>('working');
+  const [gitDiffText, setGitDiffText] = useState('');
+  const [gitLoading, setGitLoading] = useState(false);
+  const [stagePaths, setStagePaths] = useState('');
+  const [commitMessage, setCommitMessage] = useState('');
+  const [reviewBranch, setReviewBranch] = useState('review/maple-changes');
+  const [pushRemote, setPushRemote] = useState('origin');
+  const [gitBusy, setGitBusy] = useState(false);
 
   // Folder rule form
   const [newFolderPath, setNewFolderPath] = useState('');
@@ -113,12 +127,13 @@ export function PermissionsView({
       setStrictDefaultDeny(au.strictFolderDefaultDeny);
       if (!selClient && activeClients.length > 0) setSelClient(activeClients[0].clientId);
       if (!selRepo && (rp.repos || []).length > 0) setSelRepo(rp.repos[0].id);
+      if (!gitRepo && (rp.repos || []).length > 0) setGitRepo(rp.repos[0].id);
     } catch (err) {
       onError(err);
     } finally {
       setLoading(false);
     }
-  }, [onError, selClient, selRepo]);
+  }, [onError, selClient, selRepo, gitRepo]);
 
   useEffect(() => { void loadAll(); }, [loadAll]);
 
@@ -127,15 +142,49 @@ export function PermissionsView({
     void api.inspectRepo(selRepo).then(r => setRepoDetail(r.repo)).catch(() => setRepoDetail(null));
   }, [selRepo]);
 
+  const loadGitReview = useCallback(async (repoId: string, mode: 'working' | 'staged' = gitDiffMode) => {
+    if (!repoId) return;
+    setGitLoading(true);
+    try {
+      const [st, df] = await Promise.all([
+        api.gitStatus(repoId),
+        api.gitDiff(repoId, mode === 'staged')
+      ]);
+      setGitStatusData({ protectedBranch: st.protectedBranch, result: st.result });
+      const rawDiff = df.result?.diff ?? df.result?.stdout ?? df.result?.output ?? '';
+      setGitDiffText(typeof rawDiff === 'string' && rawDiff.trim() ? rawDiff : '(No diff lines)');
+    } catch (err) {
+      onError(err);
+    } finally {
+      setGitLoading(false);
+    }
+  }, [gitDiffMode, onError]);
+
+  useEffect(() => {
+    if (tab === 'git' && gitRepo) {
+      void loadGitReview(gitRepo, gitDiffMode);
+    }
+  }, [tab, gitRepo, gitDiffMode, loadGitReview]);
+
+  function optInCapabilities(): string[] {
+    if (selProfile !== 'development') return [];
+    const caps: string[] = [];
+    if (optInCommit) caps.push('git.commit');
+    if (optInPushReview) caps.push('git.push_review');
+    return caps;
+  }
+
   async function runPreview() {
     if (!selClient || !selRepo) return;
     setPreviewLoading(true);
     try {
       const ttlMs = lifetime === 'temporary' ? Math.max(1, Number(ttlHours) || 4) * 3600 * 1000 : null;
+      const extraCaps = optInCapabilities();
       const res = await api.previewGrants({
         clientId: selClient,
         repoId: selRepo,
         profile: selProfile,
+        ...(extraCaps.length > 0 ? { capabilities: extraCaps } : {}),
         lifetime,
         ...(lifetime === 'temporary' ? { ttlMs } : {})
       });
@@ -153,10 +202,12 @@ export function PermissionsView({
     setIssuing(true);
     try {
       const ttlMs = lifetime === 'temporary' ? Math.max(1, Number(ttlHours) || 4) * 3600 * 1000 : null;
+      const extraCaps = optInCapabilities();
       await api.createGrantBatch({
         clientId: selClient,
         repoId: selRepo,
         profile: selProfile,
+        ...(extraCaps.length > 0 ? { capabilities: extraCaps } : {}),
         lifetime,
         ...(lifetime === 'temporary' ? { ttlMs } : {}),
         expectedBranch: preview.branch,
@@ -173,6 +224,84 @@ export function PermissionsView({
     } finally {
       setIssuing(false);
     }
+  }
+
+  async function handleGitStage(e: React.FormEvent) {
+    e.preventDefault();
+    if (!gitRepo || !stagePaths.trim()) return;
+    const paths = stagePaths.split(/[,\n]/).map(s => s.trim()).filter(Boolean);
+    if (paths.length === 0) return;
+    setGitBusy(true);
+    try {
+      const branch = typeof gitStatusData?.result?.branch === 'string' ? gitStatusData.result.branch : undefined;
+      const head = typeof gitStatusData?.result?.head === 'string' ? gitStatusData.result.head : undefined;
+      await api.gitStage({ repo: gitRepo, paths, expectedBranch: branch, expectedHead: head });
+      setStagePaths('');
+      onInfo(`Staged ${paths.length} path(s) in ${gitRepo}.`);
+      await loadGitReview(gitRepo, 'staged');
+      setGitDiffMode('staged');
+    } catch (err) {
+      onError(err);
+    } finally {
+      setGitBusy(false);
+    }
+  }
+
+  function handleGitCommit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!gitRepo || !commitMessage.trim()) return;
+    const branch = typeof gitStatusData?.result?.branch === 'string' ? gitStatusData.result.branch : '';
+    const head = typeof gitStatusData?.result?.head === 'string' ? gitStatusData.result.head : '';
+    requestConfirm({
+      title: `Commit staged changes on "${branch || 'current branch'}"?`,
+      description: `Creates a local Rank 2 guarded Git commit in ${gitRepo} anchored to HEAD ${head.slice(0, 8) || 'unknown'}. Protected branches remain unconditionally blocked.`,
+      confirmLabel: 'Create Guarded Commit',
+      onConfirm: async () => {
+        setGitBusy(true);
+        try {
+          const res = await api.gitCommit({
+            repo: gitRepo,
+            message: commitMessage.trim(),
+            expectedBranch: branch,
+            expectedHead: head
+          });
+          setCommitMessage('');
+          const newHead = String(res.result?.afterHead || res.result?.head || '').slice(0, 8);
+          onInfo(`Committed cleanly on ${branch}${newHead ? ` (${newHead})` : ''}. Action receipt recorded.`);
+          await loadGitReview(gitRepo, gitDiffMode);
+        } finally {
+          setGitBusy(false);
+        }
+      }
+    });
+  }
+
+  function handleGitPushReview(e: React.FormEvent) {
+    e.preventDefault();
+    if (!gitRepo || !reviewBranch.trim()) return;
+    const branch = typeof gitStatusData?.result?.branch === 'string' ? gitStatusData.result.branch : '';
+    const head = typeof gitStatusData?.result?.head === 'string' ? gitStatusData.result.head : '';
+    requestConfirm({
+      title: `Push non-force review branch "${reviewBranch.trim()}"?`,
+      description: `Pushes current HEAD (${head.slice(0, 8)}) to ${pushRemote || 'origin'} ${reviewBranch.trim()} without --force. Only review/* destinations are permitted.`,
+      confirmLabel: 'Push Review Branch',
+      onConfirm: async () => {
+        setGitBusy(true);
+        try {
+          await api.gitPushReview({
+            repo: gitRepo,
+            remote: pushRemote.trim() || 'origin',
+            reviewBranch: reviewBranch.trim(),
+            expectedBranch: branch,
+            expectedHead: head
+          });
+          onInfo(`Pushed non-force review branch ${reviewBranch.trim()}. Action receipt recorded.`);
+          await loadGitReview(gitRepo, gitDiffMode);
+        } finally {
+          setGitBusy(false);
+        }
+      }
+    });
   }
 
   async function handleAddFolder(e: React.FormEvent) {
@@ -263,7 +392,8 @@ export function PermissionsView({
 
   const { active: activeGrants, expired: expiredGrants } = groupGrants(grants);
   const activeClients = clients.filter(c => !c.revokedAt);
-  const cliCommand = `maple auth grant --client ${selClient || '<client>'} --repo ${selRepo || '<repo>'} --profile ${selProfile} --lifetime ${lifetime}${lifetime === 'temporary' ? ` --ttl ${(Number(ttlHours) || 4) * 60}` : ''} --confirm`;
+  const extraCapFlags = optInCapabilities().map(c => ` --capability ${c}`).join('');
+  const cliCommand = `maple auth grant --client ${selClient || '<client>'} --repo ${selRepo || '<repo>'} --profile ${selProfile}${extraCapFlags} --lifetime ${lifetime}${lifetime === 'temporary' ? ` --ttl ${(Number(ttlHours) || 4) * 60}` : ''} --confirm`;
 
   return (
     <div className="section-stack">
@@ -302,6 +432,9 @@ export function PermissionsView({
       <div className="subtabs" role="tablist">
         <button type="button" className={`subtab ${tab === 'wizard' ? 'active' : ''}`} onClick={() => setTab('wizard')}>
           Guided Grant Wizard &amp; Ledger ({activeGrants.length})
+        </button>
+        <button type="button" className={`subtab ${tab === 'git' ? 'active' : ''}`} onClick={() => setTab('git')}>
+          Diff Review &amp; Git
         </button>
         <button type="button" className={`subtab ${tab === 'folders' ? 'active' : ''}`} onClick={() => setTab('folders')}>
           Folders ({folders.length})
@@ -409,6 +542,31 @@ export function PermissionsView({
                     </label>
                   )}
                 </div>
+                {selProfile === 'development' && (
+                  <div className="section-stack" style={{ gap: 8, paddingTop: 4 }}>
+                    <div className="muted" style={{ fontSize: 12 }}>
+                      Optional Rank 2 Git capabilities (opt-in; non-protected branches only — <code className="mono">main</code>, <code className="mono">master</code>, <code className="mono">production</code>, <code className="mono">release/*</code> remain unconditionally blocked):
+                    </div>
+                    <div className="row" style={{ gap: 18 }}>
+                      <label className="checkbox-label">
+                        <input
+                          type="checkbox"
+                          checked={optInCommit}
+                          onChange={e => setOptInCommit(e.target.checked)}
+                        />
+                        Include <code className="mono">git.commit</code> (local commit on feature/review branch)
+                      </label>
+                      <label className="checkbox-label">
+                        <input
+                          type="checkbox"
+                          checked={optInPushReview}
+                          onChange={e => setOptInPushReview(e.target.checked)}
+                        />
+                        Include <code className="mono">git.push_review</code> (non-force push to <code className="mono">review/*</code>)
+                      </label>
+                    </div>
+                  </div>
+                )}
                 <div className="code-well">
                   <code>{cliCommand}</code>
                   <button
@@ -566,7 +724,161 @@ export function PermissionsView({
         </div>
       )}
 
-      {/* SUBTAB 2: Folder Rules */}
+      {/* SUBTAB 2: Diff Review & Guarded Git Commit / Review Push */}
+      {tab === 'git' && (
+        <div className="section-stack">
+          <div className="panel section-stack">
+            <div className="panel-header" style={{ marginBottom: 0 }}>
+              <div>
+                <h3>Diff Review &amp; Guarded Git Operations</h3>
+                <p className="panel-subtitle">
+                  Inspect working or staged diffs, stage explicit paths, create Rank 2 guarded commits, and push non-force <code className="mono">review/*</code> branches with automatic Action Receipts.
+                </p>
+              </div>
+              <span className="muted mono" style={{ fontSize: 11.5 }}>CLI: maple git status / diff / commit / push-review</span>
+            </div>
+
+            <div className="grid-2" style={{ alignItems: 'end' }}>
+              <label className="field">
+                Repository
+                <select value={gitRepo} onChange={e => setGitRepo(e.target.value)}>
+                  <option value="">— Select repository —</option>
+                  {repos.map(r => (
+                    <option key={r.id} value={r.id}>{r.id} — {r.path}</option>
+                  ))}
+                </select>
+              </label>
+              <div className="row" style={{ justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${gitDiffMode === 'working' ? 'btn-primary' : ''}`}
+                  onClick={() => setGitDiffMode('working')}
+                >
+                  Working Diff
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${gitDiffMode === 'staged' ? 'btn-primary' : ''}`}
+                  onClick={() => setGitDiffMode('staged')}
+                >
+                  Staged Diff
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={!gitRepo || gitLoading}
+                  onClick={() => void loadGitReview(gitRepo, gitDiffMode)}
+                >
+                  {gitLoading ? 'Loading…' : 'Reload'}
+                </button>
+              </div>
+            </div>
+
+            {gitStatusData && (
+              <div className="code-well" style={{ justifyContent: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
+                <span>Branch: <strong>{String(gitStatusData.result?.branch || 'detached')}</strong></span>
+                <span>HEAD: <code className="mono">{String(gitStatusData.result?.head || '—').slice(0, 12)}</code></span>
+                <span>
+                  Status:{' '}
+                  <span className={gitStatusData.protectedBranch ? 'status-text status-deny' : 'status-text status-allow'}>
+                    {gitStatusData.protectedBranch ? 'Protected branch (commit/push blocked)' : 'Non-protected branch (Rank 2 eligible)'}
+                  </span>
+                </span>
+              </div>
+            )}
+
+            {gitStatusData?.protectedBranch && (
+              <div className="banner banner-warn" style={{ marginBottom: 0 }}>
+                Protected branches (<code className="mono">main</code>, <code className="mono">master</code>, <code className="mono">production</code>, <code className="mono">release/*</code>) are unconditionally blocked for commit and push. Switch to a feature or <code className="mono">review/*</code> branch first.
+              </div>
+            )}
+
+            <pre className="diff-pre">{gitLoading ? 'Loading git diff…' : (gitDiffText || 'Select a repository to inspect its diff.')}</pre>
+          </div>
+
+          <div className="grid-2" style={{ alignItems: 'start' }}>
+            <form className="panel section-stack" onSubmit={handleGitStage}>
+              <div>
+                <h3>Stage Explicit Paths</h3>
+                <p className="panel-subtitle">Comma- or newline-separated repo-relative file paths.</p>
+              </div>
+              <label className="field">
+                Paths to Stage
+                <textarea
+                  value={stagePaths}
+                  onChange={e => setStagePaths(e.target.value)}
+                  placeholder="src/index.ts, README.md"
+                />
+              </label>
+              <div>
+                <button type="submit" className="btn" disabled={gitBusy || !gitRepo || !stagePaths.trim()}>
+                  Stage Paths
+                </button>
+              </div>
+            </form>
+
+            <form className="panel section-stack" onSubmit={handleGitCommit}>
+              <div>
+                <h3>Guarded Commit (Rank 2)</h3>
+                <p className="panel-subtitle">HEAD-anchored local commit on non-protected branches only.</p>
+              </div>
+              <label className="field">
+                Commit Message
+                <input
+                  type="text"
+                  value={commitMessage}
+                  onChange={e => setCommitMessage(e.target.value)}
+                  placeholder="feat: describe verified change"
+                />
+              </label>
+              <div>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={gitBusy || !gitRepo || !commitMessage.trim() || Boolean(gitStatusData?.protectedBranch)}
+                >
+                  Review &amp; Commit
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <form className="panel section-stack" onSubmit={handleGitPushReview}>
+            <div>
+              <h3>Non-Force Review Push (<code className="mono">review/*</code>)</h3>
+              <p className="panel-subtitle">
+                Pushes verified HEAD to a remote <code className="mono">review/*</code> branch without <code className="mono">--force</code>.
+              </p>
+            </div>
+            <div className="grid-3" style={{ alignItems: 'end' }}>
+              <label className="field">
+                Remote
+                <input type="text" value={pushRemote} onChange={e => setPushRemote(e.target.value)} placeholder="origin" />
+              </label>
+              <label className="field">
+                Target Review Branch
+                <input
+                  type="text"
+                  value={reviewBranch}
+                  onChange={e => setReviewBranch(e.target.value)}
+                  placeholder="review/feature-summary"
+                />
+              </label>
+              <div>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={gitBusy || !gitRepo || !reviewBranch.trim().startsWith('review/') || Boolean(gitStatusData?.protectedBranch)}
+                >
+                  Push to review/*
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* SUBTAB 3: Folder Rules */}
       {tab === 'folders' && (
         <div className="section-stack">
           <form className="panel section-stack" onSubmit={handleAddFolder}>

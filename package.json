@@ -16,7 +16,8 @@
     "start": "node packages/maple-gateway/scripts/start-maple.cjs",
     "maple": "node packages/maple-gateway/scripts/maple-cli.cjs",
     "test:gateway": "npm --prefix packages/maple-gateway run test:serial",
+    "qualify": "node packages/maple-gateway/scripts/qualify-release.cjs",
     "build:ui": "npm --prefix packages/maple-control-center run build",
-    "verify": "npm run test:gateway && npm run build:ui"
+    "verify": "npm run test:gateway && npm run qualify && npm run build:ui"
   }
 }

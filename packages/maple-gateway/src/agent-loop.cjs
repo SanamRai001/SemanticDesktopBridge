@@ -138,6 +138,8 @@ function createAgentLoop({
   findDurableJobByRequestHash = null,
   gatewayRuntime = null,
   auditLogger = null,
+  receiptStore = null,
+  memoryStore = null,
   jobPollIntervalMs = DEFAULT_JOB_POLL_MS,
   cancelPollIntervalMs = 100,
   now = () => Date.now()
@@ -585,11 +587,16 @@ function createAgentLoop({
     // Phase A: Planning (when in PLANNING or when RUNNING without a persisted plan).
     if (task.status === TASK_STATES.PLANNING || planSteps.length === 0) {
       const remainingSteps = Math.max(1, task.budgets.maxSteps - task.budgets.usedSteps);
+      let memoryContext = null;
+      if (memoryStore && typeof memoryStore.buildAgentContext === 'function') {
+        try { memoryContext = memoryStore.buildAgentContext({ goal: task.goal }); } catch {}
+      }
       const planMessages = buildPlannerMessages({
         goal: task.goal,
         maxSteps: remainingSteps,
         toolSummary,
-        ownerInputs
+        ownerInputs,
+        memoryContext
       });
       const planRes = await invokeValidatedProviderTurn({
         taskId,
@@ -712,6 +719,35 @@ function createAgentLoop({
         payload: obs.payload
       });
       observations.push(compactObs);
+
+      if (receiptStore && typeof receiptStore.recordReceipt === 'function') {
+        try {
+          const outcomeMap = {
+            SUCCEEDED: 'OBSERVED_EXPECTED',
+            DENIED: 'DENIED',
+            BLOCKED: 'BLOCKED',
+            APPROVAL_UNAVAILABLE: 'BLOCKED',
+            FAILED: 'FAILED',
+            TIMEOUT: step.riskRank >= 2 ? 'UNKNOWN' : 'FAILED',
+            UNCERTAIN: 'UNKNOWN',
+            CANCELLED: 'CANCELLED'
+          };
+          receiptStore.recordReceipt({
+            clientId: ownerCtx.requesterClientId || ownerCtx.ownerClientId || 'owner-control-center',
+            taskId,
+            stepId: step.stepId,
+            tool: step.tool,
+            capability: step.capability || null,
+            riskRank: step.riskRank ?? 1,
+            outcome: outcomeMap[obs.category] || 'UNKNOWN',
+            reason: obs.reason || null,
+            summary: `${step.title}: ${obs.status || obs.category}`,
+            argsSummary: step.args || null,
+            evidence: { jobId: obs.jobId || null, status: obs.status || null },
+            retrySafe: step.riskRank < 2
+          });
+        } catch {}
+      }
 
       // Deterministic safety gates BEFORE consulting LLM:
       // 1. Uncertain or timed-out Rank 2/3 side effect -> immediate UNKNOWN (NEVER blind-retry!).

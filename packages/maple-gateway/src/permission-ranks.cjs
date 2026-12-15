@@ -12,10 +12,10 @@ const CATALOG=Object.freeze({
  'source.edit':{rank:RANK.DEVELOP,kind:'repository',path:true},
  'tests.run':{rank:RANK.DEVELOP,kind:'repository'},
  'git.stage':{rank:RANK.DEVELOP,kind:'repository'},
- // Publication is exact-approval-only in the canonical catalog. R4 prevents
- // these actions from ever entering a reusable rank grant.
- 'git.commit':{rank:RANK.CRITICAL,kind:'repository'},
- 'git.push_review':{rank:RANK.CRITICAL,kind:'repository'},
+ // Opt-in Rank 2 Git capabilities on non-protected branches only.
+ // Protected branches (main, master, production, release, release/*) and force pushes remain blocked.
+ 'git.commit':{rank:RANK.DEVELOP,kind:'repository'},
+ 'git.push_review':{rank:RANK.DEVELOP,kind:'repository'},
  'process.start_owned':{rank:RANK.OPERATE,kind:'owned_process'},
  'process.stop_owned':{rank:RANK.OPERATE,kind:'owned_process'},
  // Exact foreground window only; action-granting remains host-owned.
@@ -89,7 +89,8 @@ function createRankPolicy({now=()=>performance.now()}={}){
   if(rule.rank===RANK.CRITICAL)
    return decision('ASK_CRITICAL','exact_action_approval_required',RANK.CRITICAL);
   if(request.resource.kind==='repository'&&rule.rank>=RANK.DEVELOP&&
-   ['main','master','production','release'].includes(request.resource.branch.toLowerCase()))
+   (['main','master','production','release'].includes(request.resource.branch.toLowerCase())||
+    request.resource.branch.toLowerCase().startsWith('release/')))
    return decision('DENY','protected_branch');
   if(scope===null||scope===undefined)return decision('ASK_RANK','owner_rank_grant_required',rule.rank);
   if(!validScope(scope))return decision('DENY','invalid_trusted_scope');

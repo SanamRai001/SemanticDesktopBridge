@@ -27,7 +27,19 @@ const ALLOWED_PROJECT_SERVICE_SCRIPT_SET = new Set(ALLOWED_PROJECT_SERVICE_SCRIP
 // Capabilities an owner may grant via the Control API / grant store.
 // Single source of truth for owner grantable capabilities (used by authz-profiles
 // and control-api). Rank 3 capabilities are NEVER grantable.
-const OWNER_GRANTABLE_CAPABILITIES = Object.freeze(['source.edit', 'tests.run', 'git.stage']);
+const OWNER_GRANTABLE_CAPABILITIES = Object.freeze(['source.edit', 'tests.run', 'git.stage', 'git.commit', 'git.push_review']);
+const OUTBOUND_MCP_TOOL_RE = /^mcp\.([a-z0-9][a-z0-9_-]{0,47})\.([a-zA-Z0-9._:/-]{1,120})$/;
+
+function isOutboundMcpTool(name) {
+  return typeof name === 'string' && OUTBOUND_MCP_TOOL_RE.test(name);
+}
+
+function parseOutboundMcpTool(name) {
+  if (typeof name !== 'string') return null;
+  const m = OUTBOUND_MCP_TOOL_RE.exec(name);
+  if (!m) return null;
+  return { serverId: m[1], toolName: m[2] };
+}
 
 const PROJECT_ALIASES = Object.freeze({
   maple_project_git: 'maple_dev_git',
@@ -114,7 +126,7 @@ function isPlainObject(v) {
 }
 
 function isCatalogedTool(name) {
-  return typeof name === 'string' && PRIVATE_CATALOG_SET.has(name);
+  return typeof name === 'string' && (PRIVATE_CATALOG_SET.has(name) || isOutboundMcpTool(name));
 }
 
 function canonicalToolName(rawName) {
@@ -250,12 +262,22 @@ function classifyDevCheckOperation(canonical, checkArgs, { resourceConsent = fal
 }
 
 function normalizeToolCall(rawToolName, rawArgs = {}) {
-  if (typeof rawToolName !== 'string' || !PRIVATE_CATALOG_SET.has(rawToolName)) {
-    return fail('unclassified_operation');
-  }
   const args = rawArgs === undefined ? {} : rawArgs;
   if (!isPlainObject(args)) {
     return fail('invalid_arguments');
+  }
+  if (isOutboundMcpTool(rawToolName)) {
+    const parsed = parseOutboundMcpTool(rawToolName);
+    return ok(rawToolName, 'mcp.outbound.call', RISK_RANK.CONTROLLED, {
+      targetKind: 'mcp_server',
+      targetSpec: { serverId: parsed.serverId, toolName: parsed.toolName },
+      reusableGrantAllowed: false,
+      operationKey: parsed.toolName,
+      httpAvailability: 'unavailable'
+    });
+  }
+  if (typeof rawToolName !== 'string' || !PRIVATE_CATALOG_SET.has(rawToolName)) {
+    return fail('unclassified_operation');
   }
 
   const canonical = canonicalToolName(rawToolName);
@@ -445,18 +467,23 @@ function normalizeToolCall(rawToolName, rawArgs = {}) {
         httpAvailability: 'feature_gated'
       });
     case 'maple_dev_git_commit':
-      if (!Array.isArray(args.paths) || args.paths.length < 1 || typeof args.message !== 'string') return fail('invalid_arguments');
-      return ok(canonical, 'git.commit', RISK_RANK.CRITICAL, {
+      if (typeof args.message !== 'string' || !args.message.trim()) return fail('invalid_arguments');
+      if (args.paths !== undefined && (!Array.isArray(args.paths) || args.paths.length < 1)) return fail('invalid_arguments');
+      return ok(canonical, 'git.commit', RISK_RANK.CONTROLLED, {
         targetKind: 'repository',
         targetSpec: { repo: typeof args.repo === 'string' ? args.repo : null, branch: typeof args.expectedBranch === 'string' ? args.expectedBranch : null },
-        reusableGrantAllowed: false
+        reusableGrantAllowed: true,
+        operationKey: 'commit',
+        httpAvailability: 'feature_gated'
       });
     case 'maple_dev_git_push_review':
       if (typeof args.reviewBranch !== 'string' || !args.reviewBranch) return fail('invalid_arguments');
-      return ok(canonical, 'git.push_review', RISK_RANK.CRITICAL, {
+      return ok(canonical, 'git.push_review', RISK_RANK.CONTROLLED, {
         targetKind: 'repository',
         targetSpec: { repo: typeof args.repo === 'string' ? args.repo : null, branch: typeof args.expectedBranch === 'string' ? args.expectedBranch : null, reviewBranch: args.reviewBranch },
-        reusableGrantAllowed: false
+        reusableGrantAllowed: true,
+        operationKey: 'push_review',
+        httpAvailability: 'feature_gated'
       });
     case 'maple_dev_edit_test_once':
       if (typeof args.path !== 'string' || typeof args.testPath !== 'string') return fail('invalid_arguments');
@@ -574,13 +601,16 @@ function normalizeToolCall(rawToolName, rawArgs = {}) {
       }
       if (action === 'existing_step') {
         const op = args.existingStep?.op;
-        if (op === 'tabs' || op === 'tab_select') {
-          return ok(canonical, 'browser.existing.observe', RISK_RANK.CONTROLLED, { targetKind: 'browser_session', callerOwnershipRequired: true, consentOwner: 'resource' });
+        if (op === 'tabs' || op === 'tab_select' || op === 'dom_observe' || op === 'dom_verify') {
+          return ok(canonical, 'browser.existing.observe', RISK_RANK.CONTROLLED, { targetKind: 'browser_session', callerOwnershipRequired: true, consentOwner: 'resource', operationKey: op });
         }
         if (op === 'tab_open' || op === 'tab_close') {
-          // The local paired-session broker limits these to approved origins and
-          // Maple-created tabs; its scoped R3 grant is a controlled resource consent.
-          return ok(canonical, 'browser.existing.manage', RISK_RANK.CONTROLLED, { targetKind: 'browser_session', consentOwner: 'resource' });
+          return ok(canonical, 'browser.existing.manage', RISK_RANK.CONTROLLED, { targetKind: 'browser_session', consentOwner: 'resource', operationKey: op });
+        }
+        if (op === 'dom_fill' || op === 'dom_click' || op === 'dom_submit') {
+          // Signed-in existing-browser DOM writes are Rank 3 Critical with
+          // key-only secret redaction and origin/tab revalidation.
+          return ok(canonical, 'browser.existing.write', RISK_RANK.CRITICAL, { targetKind: 'browser_session', reusableGrantAllowed: false, consentOwner: 'resource', operationKey: op });
         }
         return fail('unclassified_operation');
       }
@@ -593,17 +623,17 @@ function normalizeToolCall(rawToolName, rawArgs = {}) {
 
     // --- Desktop ---
     case 'maple_desktop':
-      if (['list', 'inspect', 'verify', 'release'].includes(action)) {
+      if (['list', 'list_windows', 'inspect', 'verify', 'release', 'close', 'plan'].includes(action)) {
         return ok(canonical, 'desktop.observe', RISK_RANK.LOW, {
           targetKind: 'desktop_window',
-          callerOwnershipRequired: action !== 'list',
+          callerOwnershipRequired: !['list', 'list_windows', 'plan'].includes(action),
           reusableGrantAllowed: false,
           operationKey: action,
-          httpAvailability: action === 'list' ? 'always' : 'unavailable'
+          httpAvailability: ['list', 'list_windows', 'plan'].includes(action) ? 'always' : 'unavailable'
         });
       }
-      if (['select', 'act', 'set_text'].includes(action)) {
-        return ok(canonical, 'desktop.operate', RISK_RANK.CONTROLLED, { targetKind: 'desktop_window', callerOwnershipRequired: true, consentOwner: 'resource' });
+      if (['select', 'select_operate', 'focus', 'act', 'set_text', 'press_key', 'click_control', 'screenshot'].includes(action)) {
+        return ok(canonical, 'desktop.operate', RISK_RANK.CONTROLLED, { targetKind: 'desktop_window', callerOwnershipRequired: true, consentOwner: 'resource', operationKey: action });
       }
       if (action === 'invoke') {
         return ok(canonical, 'desktop.critical_invoke', RISK_RANK.CRITICAL, { targetKind: 'desktop_window', reusableGrantAllowed: false, consentOwner: 'resource' });
@@ -701,6 +731,8 @@ const HTTP_DISCOVERY_PROBES = Object.freeze({
   maple_dev_replace_text: [{ path: 'probe' }],
   maple_dev_create_file: [{ path: 'probe' }],
   maple_dev_git_stage: [{ paths: ['probe'] }],
+  maple_dev_git_commit: [{ paths: ['probe'], message: 'probe' }],
+  maple_dev_git_push_review: [{ reviewBranch: 'review/probe' }],
   maple_dev_check: [
     { operation: 'git_diff_check' },
     { operation: 'node_syntax' },
@@ -846,10 +878,13 @@ module.exports = {
   ALLOWED_BOUNDED_NPM_SCRIPTS,
   ALLOWED_PROJECT_SERVICE_SCRIPTS,
   OWNER_GRANTABLE_CAPABILITIES,
+  OUTBOUND_MCP_TOOL_RE,
   PROJECT_ALIASES,
   DEFAULT_REGISTERED_TOOL_NAMES,
   OPTIONAL_TOOL_NAMES,
   ALL_CATALOG_TOOL_NAMES,
+  isOutboundMcpTool,
+  parseOutboundMcpTool,
   isCatalogedTool,
   canonicalToolName,
   normalizeToolCall,

@@ -22,6 +22,7 @@ const {
 } = require('./authz-catalog.cjs');
 const {
   PROTECTED_BRANCHES,
+  isProtectedBranch,
   canonicalizeTargetPath,
   sameCanonicalPath
 } = require('./grant-store.cjs');
@@ -278,7 +279,7 @@ function createAuthzEngine({
         if (!liveBranch) {
           return { ok: false, reason: 'repository_branch_unavailable' };
         }
-        if (classification.riskRank >= RISK_RANK.CONTROLLED && PROTECTED_BRANCHES.has(liveBranch.toLowerCase())) {
+        if (classification.riskRank >= RISK_RANK.CONTROLLED && isProtectedBranch(liveBranch)) {
           return { ok: false, reason: 'protected_branch' };
         }
         if (typeof target.branch === 'string' && target.branch && target.branch !== liveBranch) {
@@ -975,8 +976,8 @@ function createAuthzEngine({
           }
         }
 
-        // MEDIUM-1: Enforce expectedHead inside authz-admission.lock for ALL git.stage admissions (grant-backed AND one-time).
-        if (authzReceipt.capability === 'git.stage' && resolvedContext?.resolvedArgs?.expectedHead && resolvedContext?.canonicalPath) {
+        // Enforce expectedHead inside authz-admission.lock for git.stage, git.commit, and git.push_review admissions.
+        if (['git.stage', 'git.commit', 'git.push_review'].includes(authzReceipt.capability) && resolvedContext?.resolvedArgs?.expectedHead && resolvedContext?.canonicalPath) {
           const liveHead = gitRead(resolvedContext.canonicalPath, ['rev-parse', 'HEAD']);
           if (!liveHead || liveHead !== resolvedContext.resolvedArgs.expectedHead) {
             denial = { admitted: false, status: 'BLOCKED', reason: 'head_mismatch' };

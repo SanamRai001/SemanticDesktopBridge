@@ -191,6 +191,68 @@ function createWinAppBackend({runner=execFile,env=process.env,platform=process.p
   const after=await editProperties(w,selector);
   return after&&after.value===text?{status:'OBSERVED_EXPECTED'}:{status:'UNKNOWN'};
  }
- return {list,inspect,resolve,toggle,invokeButton,setText};
+ async function clickControl(w,selector){return invokeButton(w,selector)}
+ const SENDKEYS_MAP=Object.freeze({
+  Enter:'{ENTER}',Tab:'{TAB}',Escape:'{ESC}',Space:' ',Backspace:'{BACKSPACE}',Delete:'{DELETE}',
+  Up:'{UP}',Down:'{DOWN}',Left:'{LEFT}',Right:'{RIGHT}',Home:'{HOME}',End:'{END}',PageUp:'{PGUP}',PageDown:'{PGDN}',
+  'Ctrl+A':'^a','Ctrl+C':'^c','Ctrl+V':'^v','Ctrl+Z':'^z','Ctrl+S':'^s'
+ });
+ async function focusWindow(w){
+  await guard(w);
+  const script=`Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public static class MFocus{[DllImport("user32.dll")]public static extern bool SetForegroundWindow(IntPtr h);[DllImport("user32.dll")]public static extern bool ShowWindow(IntPtr h,int c);}';$h=[IntPtr]::new(${w.hwnd});[void][MFocus]::ShowWindow($h,9);[void][MFocus]::SetForegroundWindow($h)`;
+  await powershell(script);
+  await guard(w);
+  return {status:'OBSERVED_EXPECTED'};
+ }
+ async function pressKey(w,key){
+  if(!Object.prototype.hasOwnProperty.call(SENDKEYS_MAP,key))throw Error('unsafe_key_blocked');
+  await focusWindow(w);
+  const seq=SENDKEYS_MAP[key];
+  const script=`Add-Type -AssemblyName System.Windows.Forms;[System.Windows.Forms.SendKeys]::SendWait('${seq}')`;
+  await powershell(script);
+  await guard(w);
+  return {status:'DISPATCHED_UNVERIFIED',key};
+ }
+ async function screenshot(w){
+  await guard(w);
+  const script=`
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class MShot {
+ [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L,T,R,B; }
+ [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+ [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+}
+"@
+$h=[IntPtr]::new(${w.hwnd})
+$r=New-Object MShot+RECT
+if(-not [MShot]::GetWindowRect($h,[ref]$r)){throw 'window_rect_failed'}
+$w0=[Math]::Max(1,$r.R-$r.L);$h0=[Math]::Max(1,$r.B-$r.T)
+$bmp=New-Object System.Drawing.Bitmap($w0,$h0)
+$g=[System.Drawing.Graphics]::FromImage($bmp)
+$hdc=$g.GetHdc()
+try{ $ok=[MShot]::PrintWindow($h,$hdc,2); if(-not $ok){[void][MShot]::PrintWindow($h,$hdc,0)} }finally{ $g.ReleaseHdc($hdc);$g.Dispose() }
+$maxDim=1280
+if($w0 -gt $maxDim -or $h0 -gt $maxDim){
+ $scale=[Math]::Min($maxDim/$w0,$maxDim/$h0)
+ $nw=[Math]::Max(1,[int]($w0*$scale));$nh=[Math]::Max(1,[int]($h0*$scale))
+ $resized=New-Object System.Drawing.Bitmap($bmp,$nw,$nh)
+ $bmp.Dispose();$bmp=$resized;$w0=$nw;$h0=$nh
+}
+$ms=New-Object System.IO.MemoryStream
+$bmp.Save($ms,[System.Drawing.Imaging.ImageFormat]::Png)
+$bmp.Dispose()
+$bytes=$ms.ToArray();$ms.Dispose()
+if($bytes.Length -gt 524288){throw 'screenshot_size_limit_exceeded'}
+@{mimeType='image/png';width=$w0;height=$h0;dataBase64=[Convert]::ToBase64String($bytes)} | ConvertTo-Json -Compress
+`;
+  const raw=JSON.parse((await powershell(script)).trim());
+  await guard(w);
+  return raw;
+ }
+ return {list,inspect,resolve,toggle,invokeButton,clickControl,setText,focusWindow,pressKey,screenshot};
 }
 module.exports={createWinAppBackend};

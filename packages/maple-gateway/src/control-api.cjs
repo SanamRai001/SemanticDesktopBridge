@@ -38,7 +38,8 @@ const {
   defaultGitRead,
   sameCanonicalPath,
   isPathWithinRoot,
-  PROTECTED_BRANCHES
+  PROTECTED_BRANCHES,
+  isProtectedBranch
 } = require('./grant-store.cjs');
 // Local Windows Yes/No consent dialog. This is the ONLY owner-approval mechanism used
 // for consent-gated grant issuance; a frontend boolean is never evidence of consent.
@@ -49,6 +50,7 @@ const { createAdapterRegistry } = require('./adapter-registry.cjs');
 const { createConfigRouteHandler } = require('./control-routes/config-routes.cjs');
 const { createOutboundMcpRouteHandler } = require('./control-routes/mcp-outbound-routes.cjs');
 const { createAdaptersRouteHandler, createClientProvisionHandler } = require('./control-routes/adapters-and-clients-routes.cjs');
+const { createRoadmapRouteHandler } = require('./control-routes/roadmap-routes.cjs');
 
 const STATIC_MIME = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -254,6 +256,10 @@ function createControlApiServer({
   configStore = null,
   outboundMcpManager = null,
   adapterRegistry = null,
+  receiptStore = null,
+  memoryStore = null,
+  gatewayRuntime = null,
+  hubUrl = 'http://127.0.0.1:47821/mcp',
   onBootstrapTokenRotated = null,
   isPidDeadFn = isPidDead,
   listDiscoveredRepos = null,
@@ -281,7 +287,10 @@ function createControlApiServer({
     policyStore,
     listDiscoveredRepos,
     httpDevWritesEnabled,
-    outboundMcpManager
+    outboundMcpManager,
+    existingBrowser: gatewayRuntime?.existingBrowser || null,
+    receiptStore,
+    memoryStore
   });
   if (host !== '127.0.0.1') {
     throw new Error('loopback_only_binding_required');
@@ -681,6 +690,25 @@ function createControlApiServer({
     sendJson,
     recordControlAudit
   });
+  const handleRoadmapRoutes = createRoadmapRouteHandler({
+    sendJson,
+    readJsonBody: async reqObj => {
+      try {
+        const value = await readBoundedJson(reqObj, maxBodyBytes);
+        return { ok: true, value };
+      } catch (err) {
+        return { ok: false, status: err?.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, error: err?.message || 'invalid_json' };
+      }
+    },
+    tokenStore,
+    auditLogger,
+    adapterRegistry: effectiveAdapterRegistry,
+    receiptStore,
+    memoryStore,
+    taskEngine,
+    gatewayRuntime,
+    hubUrl
+  });
 
   function getActiveGrantClient(clientId) {
     if (typeof tokenStore.getActiveClient !== 'function') {
@@ -722,7 +750,7 @@ function createControlApiServer({
       canonicalPath,
       branch,
       head,
-      protectedBranch: !branch || PROTECTED_BRANCHES.has(branch.toLowerCase())
+      protectedBranch: !branch || isProtectedBranch(branch)
     };
   }
 
@@ -963,6 +991,12 @@ function createControlApiServer({
       } else if (capability === 'git.stage') {
         policyTool = 'maple_dev_git_stage';
         policyArgs = { repo: repo.canonicalPath, paths: ['.'] };
+      } else if (capability === 'git.commit') {
+        policyTool = 'maple_dev_git_commit';
+        policyArgs = { repo: repo.canonicalPath, paths: ['.'], message: 'preview', expectedBranch: repo.branch, expectedHead: repo.head };
+      } else if (capability === 'git.push_review') {
+        policyTool = 'maple_dev_git_push_review';
+        policyArgs = { repo: repo.canonicalPath, expectedBranch: repo.branch, expectedHead: repo.head, reviewBranch: 'review/preview' };
       } else if (capability === 'tests.run') {
         const tc = buildTestConstraints({ capability, canonicalPath: repo.canonicalPath, branch: repo.branch, args: testArgs });
         if (!tc.ok) {
@@ -1341,6 +1375,7 @@ function createControlApiServer({
     if (await handleConfigRoutes(req, res, p, method)) return;
     if (await handleOutboundMcpRoutes(req, res, p, method)) return;
     if (await handleAdapterRoutes(req, res, p, method)) return;
+    if (await handleRoadmapRoutes(req, res, { method, p, urlObj })) return;
 
     // 2. Effective Permission Dry-Run Evaluator (/api/v1/security/effective)
     if (p === '/api/v1/security/effective') {
@@ -1812,7 +1847,7 @@ function createControlApiServer({
           if (top && sameCanonicalPath(top, canonicalPath)) {
             branch = gitRead(canonicalPath, ['branch', '--show-current']) || null;
             head = gitRead(canonicalPath, ['rev-parse', 'HEAD']) || null;
-            protectedBranch = !branch || PROTECTED_BRANCHES.has(branch.toLowerCase());
+            protectedBranch = !branch || isProtectedBranch(branch);
           }
           const pkgPath = path.join(canonicalPath, 'package.json');
           if (fs.existsSync(pkgPath) && !fs.lstatSync(pkgPath).isSymbolicLink()) {
@@ -1877,7 +1912,8 @@ function createControlApiServer({
         name: pf.name,
         description: pf.description,
         custom: pf.custom,
-        grantCapabilities: [...pf.grantCapabilities]
+        grantCapabilities: [...pf.grantCapabilities],
+        optionalCapabilities: [...(pf.optionalCapabilities || [])]
       }));
       const capabilities = {};
       for (const [key, meta] of Object.entries(CAPABILITY_METADATA)) {

@@ -304,24 +304,44 @@ function gitStage(args,ctx){
  const res=run(ctx.root,'git',['--literal-pathspecs','add','--',...args.paths],8000);
  return res.exitCode===0?ok({repo:ctx.id,execution:'SCOPED_GIT_STAGE',...res}):fail('git_stage_failed',res);
 }
+function isProtectedBranchName(branch){
+ if(typeof branch!=='string'||!branch.trim())return true;
+ const low=branch.trim().toLowerCase();
+ return ['main','master','production','release'].includes(low)||low.startsWith('release/');
+}
 function gitCommit(args,ctx){
- if(!grants.commit)return blocked('local_commit_approval_missing');
- if(!keys(args,['repo','paths','message','expectedBranch','expectedHead'],['paths','message','expectedBranch','expectedHead'])||
-  !Array.isArray(args.paths)||!args.paths.length||args.paths.length>10||args.paths.some(p=>typeof p!=='string')||
+ if(!isAuthorized('commit')&&!grants.commit)return blocked('local_commit_approval_missing');
+ if(!keys(args,['repo','paths','message','expectedBranch','expectedHead'],['message','expectedBranch','expectedHead'])||
   typeof args.message!=='string'||!args.message.trim()||args.message.length>150||/[\r\n]/.test(args.message))return blocked('invalid_arguments');
+ if(args.paths!==undefined&&(!Array.isArray(args.paths)||!args.paths.length||args.paths.length>20||args.paths.some(p=>typeof p!=='string')))return blocked('invalid_arguments');
+ if(isProtectedBranchName(args.expectedBranch))return blocked('protected_branch_blocked');
  if(!branchAndHead(ctx.root,args.expectedBranch,args.expectedHead))return blocked('git_state_changed');
- for(const p of args.paths)validPath(ctx.root,p,true);
- // --only prevents unrelated staged edits from being included in this commit.
- const res=run(ctx.root,'git',['commit','--only','-m',args.message,'--',...args.paths],15000);
- return res.exitCode===0?ok({repo:ctx.id,execution:'SCOPED_GIT_COMMIT',...res}):fail('git_commit_failed',res);
+ let commitArgs;
+ if(Array.isArray(args.paths)&&args.paths.length>0){
+  for(const p of args.paths)validPath(ctx.root,p,true);
+  // --only prevents unrelated staged edits from being included in this commit.
+  commitArgs=['commit','--only','-m',args.message.trim(),'--',...args.paths];
+ }else{
+  commitArgs=['commit','-m',args.message.trim()];
+ }
+ const res=run(ctx.root,'git',commitArgs,15000);
+ if(res.exitCode!==0)return fail('git_commit_failed',res);
+ const after=run(ctx.root,'git',['rev-parse','HEAD'],5000);
+ const afterHead=after.exitCode===0?after.output.trim():null;
+ return ok({repo:ctx.id,execution:'SCOPED_GIT_COMMIT',beforeHead:args.expectedHead,afterHead,commitMessage:args.message.trim(),...res});
 }
 function gitPushReview(args,ctx){
- if(!grants.push)return blocked('local_push_approval_missing');
- if(!keys(args,['repo','expectedBranch','expectedHead','reviewBranch'],['expectedBranch','expectedHead','reviewBranch'])||
-  !/^review\/[a-zA-Z0-9][a-zA-Z0-9._\/-]{1,100}$/.test(args.reviewBranch)||args.reviewBranch.includes('..')||args.reviewBranch.endsWith('.lock'))return blocked('invalid_arguments');
+ if(!isAuthorized('push')&&!grants.push)return blocked('local_push_approval_missing');
+ if(!keys(args,['repo','expectedBranch','expectedHead','reviewBranch'],['expectedBranch','expectedHead']))return blocked('invalid_arguments');
+ if(isProtectedBranchName(args.expectedBranch))return blocked('protected_branch_blocked');
+ const reviewBranch=typeof args.reviewBranch==='string'&&args.reviewBranch.trim()
+  ?args.reviewBranch.trim()
+  :`review/${args.expectedBranch.replace(/[^a-zA-Z0-9._/-]/g,'-')}`;
+ if(!/^review\/[a-zA-Z0-9][a-zA-Z0-9._\/-]{1,100}$/.test(reviewBranch)||reviewBranch.includes('..')||reviewBranch.endsWith('.lock')||reviewBranch.startsWith('+'))return blocked('invalid_arguments');
  if(!branchAndHead(ctx.root,args.expectedBranch,args.expectedHead))return blocked('git_state_changed');
- const res=run(ctx.root,'git',['push','origin',`${args.expectedHead}:refs/heads/${args.reviewBranch}`],30000);
- return res.exitCode===0?ok({repo:ctx.id,execution:'NON_FORCE_REVIEW_PUSH',...res}):fail(res.timedOut?'deadline_exceeded':'review_push_failed',res);
+ // Strictly non-force push (no --force, no '+' refspec prefix).
+ const res=run(ctx.root,'git',['push','origin',`${args.expectedHead}:refs/heads/${reviewBranch}`],30000);
+ return res.exitCode===0?ok({repo:ctx.id,execution:'NON_FORCE_REVIEW_PUSH',reviewBranch,pushedHead:args.expectedHead,...res}):fail(res.timedOut?'deadline_exceeded':'review_push_failed',res);
 }
 function invoke(name,args,opts=null){
  const started=Date.now();let result;

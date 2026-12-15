@@ -272,6 +272,7 @@ export interface ProfileDefinition {
   description: string;
   custom: boolean;
   grantCapabilities: string[];
+  optionalCapabilities?: string[];
 }
 
 export interface ProfilesResponse {
@@ -610,7 +611,7 @@ export class ControlApiClient {
   createGrant(payload: {
     clientId: string;
     repoId: string;
-    capability: 'source.edit' | 'tests.run' | 'git.stage';
+    capability: 'source.edit' | 'tests.run' | 'git.stage' | 'git.commit' | 'git.push_review';
     lifetime?: 'temporary' | 'persistent';
     ttlMs?: number | null;
     testOp?: 'npm_script' | 'node_test';
@@ -852,6 +853,7 @@ export class ControlApiClient {
       degraded: number;
       disabled: number;
       unavailable: number;
+      deferred?: number;
       adapters: AdapterStatusRecord[];
     }>('GET', '/api/v1/adapters');
   }
@@ -930,6 +932,185 @@ export class ControlApiClient {
   updateTunnelConfig(patch: Record<string, unknown>) {
     return this.request<ConfigTunnelsResponse>('PATCH', '/api/v1/config/tunnels', patch);
   }
+
+  // --- Client Config Generators (Zero Secrets) ---
+  listClientConfigFormats() {
+    return this.request<{ ok: boolean; formats: ClientConfigFormatInfo[] }>('GET', '/api/v1/clients/config-formats');
+  }
+
+  generateClientConfig(clientId: string, format: string, hubUrl?: string) {
+    const qs = new URLSearchParams({ format });
+    if (hubUrl) qs.set('hubUrl', hubUrl);
+    return this.request<{ ok: boolean; config: GeneratedClientConfig }>(
+      'GET', `/api/v1/clients/${encodeURIComponent(clientId)}/config?${qs.toString()}`
+    );
+  }
+
+  // --- Release Qualification Scorecard ---
+  getQualificationStatus() {
+    return this.request<{ ok: boolean; qualification: QualificationReport }>('GET', '/api/v1/qualification/status');
+  }
+
+  runQualification() {
+    return this.request<{ ok: boolean; qualification: QualificationReport }>('POST', '/api/v1/qualification/run', {});
+  }
+
+  // --- Action Receipts & Owner Reconciliation ---
+  listReceipts(params: { limit?: number; clientId?: string; taskId?: string; outcome?: string; needsReconciliation?: boolean } = {}) {
+    const qs = new URLSearchParams();
+    if (params.limit) qs.set('limit', String(params.limit));
+    if (params.clientId) qs.set('clientId', params.clientId);
+    if (params.taskId) qs.set('taskId', params.taskId);
+    if (params.outcome) qs.set('outcome', params.outcome);
+    if (params.needsReconciliation) qs.set('needsReconciliation', 'true');
+    const query = qs.toString();
+    return this.request<{ ok: boolean; receipts: ActionReceipt[]; summary: ReceiptSummary }>(
+      'GET', `/api/v1/receipts${query ? `?${query}` : ''}`
+    );
+  }
+
+  reconcileReceipt(
+    receiptId: string,
+    payload: { resolution: 'CONFIRMED_APPLIED' | 'CONFIRMED_NOT_APPLIED' | 'ROLLED_BACK' | 'DISMISSED'; note?: string }
+  ) {
+    return this.request<{ ok: boolean; receipt: ActionReceipt }>(
+      'POST', `/api/v1/receipts/${encodeURIComponent(receiptId)}/reconcile`, payload
+    );
+  }
+
+  // --- Owner Preferences & Versioned Markdown Skills ---
+  listPreferences(params: { includeSuperseded?: boolean; scope?: string } = {}) {
+    const qs = new URLSearchParams();
+    if (params.includeSuperseded) qs.set('includeSuperseded', 'true');
+    if (params.scope) qs.set('scope', params.scope);
+    const query = qs.toString();
+    return this.request<{ ok: boolean; preferences: OwnerPreference[] }>(
+      'GET', `/api/v1/memory/preferences${query ? `?${query}` : ''}`
+    );
+  }
+
+  setPreference(payload: { key: string; value: string; scope?: 'global' | 'repo'; repoPath?: string | null; note?: string }) {
+    return this.request<{ ok: boolean; preference: OwnerPreference }>('POST', '/api/v1/memory/preferences', payload);
+  }
+
+  forgetPreference(idOrKey: string) {
+    return this.request<{ ok: boolean; removed: boolean }>('DELETE', `/api/v1/memory/preferences/${encodeURIComponent(idOrKey)}`);
+  }
+
+  listSkills() {
+    return this.request<{ ok: boolean; skills: SavedSkill[] }>('GET', '/api/v1/memory/skills');
+  }
+
+  saveSkill(payload: { slug: string; title: string; description?: string; tags?: string[]; body: string }) {
+    return this.request<{ ok: boolean; skill: SavedSkill }>('POST', '/api/v1/memory/skills', payload);
+  }
+
+  draftSkillFromTask(payload: { taskId: string; slug?: string; title?: string; save?: boolean }) {
+    return this.request<{ ok: boolean; saved: boolean; skill: SavedSkill }>('POST', '/api/v1/memory/skills/from-task', payload);
+  }
+
+  getSkillHistory(slug: string) {
+    return this.request<{ ok: boolean; history: SkillHistory }>('GET', `/api/v1/memory/skills/${encodeURIComponent(slug)}/history`);
+  }
+
+  deleteSkill(slug: string) {
+    return this.request<{ ok: boolean; removed: boolean }>('DELETE', `/api/v1/memory/skills/${encodeURIComponent(slug)}`);
+  }
+
+  // --- Guarded Git Diff Review, Stage, Commit & Review/* Push ---
+  gitStatus(repo: string) {
+    return this.request<{ ok: boolean; protectedBranch: boolean | null; result: Record<string, unknown> }>(
+      'GET', `/api/v1/git/status?repo=${encodeURIComponent(repo)}`
+    );
+  }
+
+  gitDiff(repo: string, staged = false) {
+    return this.request<{ ok: boolean; protectedBranch: boolean | null; result: Record<string, unknown> }>(
+      'GET', `/api/v1/git/diff?repo=${encodeURIComponent(repo)}&staged=${staged ? 'true' : 'false'}`
+    );
+  }
+
+  gitStage(payload: { repo: string; paths: string[]; expectedBranch?: string; expectedHead?: string }) {
+    return this.request<{ ok: boolean; result: Record<string, unknown>; receipt?: ActionReceipt | null }>(
+      'POST', '/api/v1/git/stage', payload
+    );
+  }
+
+  gitCommit(payload: { repo: string; message: string; paths?: string[]; expectedBranch: string; expectedHead: string }) {
+    return this.request<{ ok: boolean; result: Record<string, unknown>; receipt?: ActionReceipt | null }>(
+      'POST', '/api/v1/git/commit', payload
+    );
+  }
+
+  gitPushReview(payload: { repo: string; remote?: string; reviewBranch: string; expectedBranch: string; expectedHead: string }) {
+    return this.request<{ ok: boolean; result: Record<string, unknown>; receipt?: ActionReceipt | null }>(
+      'POST', '/api/v1/git/push-review', payload
+    );
+  }
+
+  // --- Durable Jobs & Managed Services ---
+  listJobs(limit = 25) {
+    return this.request<{ ok: boolean; available: boolean; jobs: Array<Record<string, unknown>>; reason?: string }>(
+      'GET', `/api/v1/jobs?limit=${encodeURIComponent(String(limit))}`
+    );
+  }
+
+  getJobStatus(jobId: string) {
+    return this.request<{ ok: boolean; result: Record<string, unknown> }>(
+      'GET', `/api/v1/jobs/${encodeURIComponent(jobId)}/status`
+    );
+  }
+
+  getJobOutput(jobId: string, offset = 0, maxBytes = 16384) {
+    return this.request<{ ok: boolean; result: Record<string, unknown> }>(
+      'GET', `/api/v1/jobs/${encodeURIComponent(jobId)}/output?offset=${offset}&maxBytes=${maxBytes}`
+    );
+  }
+
+  cancelJob(jobId: string) {
+    return this.request<{ ok: boolean; result: Record<string, unknown> }>(
+      'POST', `/api/v1/jobs/${encodeURIComponent(jobId)}/cancel`, {}
+    );
+  }
+
+  listServices() {
+    return this.request<{ ok: boolean; available: boolean; services: Array<Record<string, unknown>>; reason?: string }>(
+      'GET', '/api/v1/services'
+    );
+  }
+
+  getServiceOutput(processId: string, offset = 0, maxBytes = 16384) {
+    return this.request<{ ok: boolean; result: Record<string, unknown> }>(
+      'GET', `/api/v1/services/output?processId=${encodeURIComponent(processId)}&offset=${offset}&maxBytes=${maxBytes}`
+    );
+  }
+
+  stopService(processId: string) {
+    return this.request<{ ok: boolean; result: Record<string, unknown> }>(
+      'POST', '/api/v1/services/stop', { processId }
+    );
+  }
+
+  // --- Desktop UIA & Managed/Signed-In Browser ---
+  getDesktopStatus() {
+    return this.request<{ ok: boolean; platform: string; windowsSupported: boolean; status: Record<string, unknown> }>(
+      'GET', '/api/v1/desktop/status'
+    );
+  }
+
+  desktopAction(payload: Record<string, unknown>) {
+    return this.request<{ ok: boolean; result: Record<string, unknown> }>('POST', '/api/v1/desktop/action', payload);
+  }
+
+  getBrowserStatus() {
+    return this.request<{ ok: boolean; managed: Record<string, unknown> | null; existing: Record<string, unknown> }>(
+      'GET', '/api/v1/browser/status'
+    );
+  }
+
+  browserAction(payload: Record<string, unknown>) {
+    return this.request<{ ok: boolean; result: Record<string, unknown> }>('POST', '/api/v1/browser/action', payload);
+  }
 }
 
 export interface AdapterStatusRecord {
@@ -938,9 +1119,107 @@ export interface AdapterStatusRecord {
   domain: string;
   description: string;
   capabilities: string[];
-  status: 'ready' | 'degraded' | 'disabled' | 'unavailable';
+  status: 'ready' | 'degraded' | 'disabled' | 'unavailable' | 'deferred';
   detail: string;
   metrics: Record<string, unknown>;
+}
+
+export interface ClientConfigFormatInfo {
+  id: string;
+  name: string;
+  transport: string;
+  filename: string;
+  description: string;
+}
+
+export interface GeneratedClientConfig {
+  format: string;
+  clientId: string;
+  clientName: string;
+  filename: string;
+  transport: string;
+  containsSecret: false;
+  configObject: Record<string, unknown>;
+  configText: string;
+  cliCommand: string | null;
+  instructions: string[];
+}
+
+export interface QualificationGate {
+  id: string;
+  name: string;
+  domain: string;
+  status: 'PASS' | 'WARN' | 'FAIL';
+  detail: string;
+  checks: Array<{ name: string; pass: boolean; detail: string }>;
+}
+
+export interface QualificationReport {
+  schema: string;
+  generatedAt: string;
+  platform: string;
+  nodeVersion: string;
+  overall: 'PASS' | 'WARN' | 'FAIL';
+  summary: { total: number; passed: number; warned: number; failed: number };
+  gates: QualificationGate[];
+}
+
+export interface ActionReceipt {
+  schema: string;
+  receiptId: string;
+  ts: string;
+  taskId: string | null;
+  stepId: string | null;
+  clientId: string;
+  tool: string;
+  capability: string | null;
+  riskRank: number;
+  outcome: string;
+  reason: string | null;
+  summary: string;
+  argsSummary: unknown;
+  evidence: unknown;
+  retryPolicy: 'SAFE_TO_RETRY' | 'RECONCILE_FIRST' | 'DO_NOT_RETRY';
+  needsReconciliation: boolean;
+  reconciliation: {
+    resolvedAt: string;
+    resolution: string;
+    note: string | null;
+  } | null;
+}
+
+export interface ReceiptSummary {
+  total: number;
+  needsReconciliation: number;
+  byOutcome: Record<string, number>;
+}
+
+export interface OwnerPreference {
+  id: string;
+  key: string;
+  value: string;
+  scope: 'global' | 'repo';
+  repoPath: string | null;
+  note: string | null;
+  createdAt: string;
+  updatedAt: string;
+  supersededAt: string | null;
+}
+
+export interface SavedSkill {
+  slug: string;
+  title: string;
+  description: string;
+  tags: string[];
+  version: number;
+  updatedAt: string;
+  body: string;
+}
+
+export interface SkillHistory {
+  slug: string;
+  currentVersion: number;
+  revisions: Array<{ version: number; file: string; raw: string }>;
 }
 
 export interface OutboundMcpToolRecord {

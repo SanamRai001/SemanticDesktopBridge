@@ -1,0 +1,80 @@
+{
+  "schema": "maple.agent-task/1",
+  "taskId": "tsk_fba39527c912899dee1b",
+  "requestKey": null,
+  "specHash": "4b6e55fedc42c15dabb7eced5deef910c6da8eb163415d1925b1a57805900bb7",
+  "ownerClientId": "owner-control-center",
+  "source": "control_center_chat",
+  "requesterClientId": null,
+  "requesterGeneration": null,
+  "providerId": null,
+  "allowFallback": true,
+  "allowedTools": null,
+  "goal": "Run and cancel durable job",
+  "status": "EXECUTING_STEP",
+  "activeStepId": "s_job1",
+  "plan": [
+    {
+      "stepId": "s_job1",
+      "title": "Start job",
+      "tool": "maple_host_job",
+      "canonicalTool": "maple_host_job",
+      "riskRank": 3,
+      "capability": "command.exec",
+      "args": {
+        "action": "start",
+        "program": "C:\\Windows\\System32\\cmd.exe",
+        "args": [
+          "/c",
+          "echo hi"
+        ],
+        "cwd": "C:\\Windows",
+        "timeoutMs": 30000
+      },
+      "expectedOutcome": "Job finishes",
+      "verificationHint": null
+    }
+  ],
+  "checkpoint": null,
+  "pendingQuestion": null,
+  "pendingApprovalId": null,
+  "pendingApprovalExpiresAt": null,
+  "linkedJobRefs": [
+    "9999999999999999999999999999999999999999999999999999999999999999"
+  ],
+  "pendingJobRequestHash": "8268ad005041b32cf4f8bdd5ca2be0d31029086f7ce4af71aaed11f3ad8d711f",
+  "budgets": {
+    "maxSteps": 10,
+    "usedSteps": 1,
+    "maxStepDurationMs": 180000,
+    "maxTotalDurationMs": 1800000,
+    "activeExecutionMs": 0,
+    "activeSpanStartedAt": 1797324799608,
+    "paidBudgetUsd": 0
+  },
+  "providerTrace": [
+    {
+      "phase": "planning",
+      "ok": true,
+      "providerId": "prv_3acaf22c9c11f9b827d6",
+      "providerKind": "ollama",
+      "model": "llama3.2",
+      "latencyMs": null,
+      "inputTokens": "<redacted>",
+      "outputTokens": "<redacted>",
+      "chargedUsd": 0,
+      "errorCode": null,
+      "ts": 1797324799612
+    }
+  ],
+  "verification": {
+    "status": "pending",
+    "evidence": null
+  },
+  "lastReason": "step:maple_host_job",
+  "cancelRequestedAt": null,
+  "createdAt": 1797324799606,
+  "updatedAt": 1797324799629,
+  "lastEventSeq": 5,
+  "version": 5
+}

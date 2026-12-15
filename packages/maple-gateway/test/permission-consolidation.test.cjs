@@ -12,25 +12,34 @@ const { createRankWideBroker } = require('../src/rank-wide-broker.cjs');
 const { createRankPolicy, RANK } = require('../src/permission-ranks.cjs');
 const { stagePin } = require('../src/git-stage-scope.cjs');
 
-test('permission tiers keep Git publication exact-only and rank brokers require explicit action sets', async () => {
+test('permission tiers keep opt-in Rank 2 Git commit/review-push guarded and block protected branches', async () => {
   const policy = createRankPolicy();
   for (const action of ['git.commit', 'git.push_review']) {
-    const decision = policy.evaluate({
+    const featDecision = policy.evaluate({
       action,
       resource: { kind: 'repository', id: 'demo', branch: 'feat/demo' },
       path: null
     }, null);
-    assert.equal(decision.status, 'ASK_CRITICAL', action);
-    assert.equal(decision.requiredRank, RANK.CRITICAL, action);
+    assert.equal(featDecision.status, 'ASK_RANK', action);
+    assert.equal(featDecision.requiredRank, RANK.DEVELOP, action);
+
+    const protectedDecision = policy.evaluate({
+      action,
+      resource: { kind: 'repository', id: 'demo', branch: 'main' },
+      path: null
+    }, null);
+    assert.equal(protectedDecision.status, 'DENY', `${action} on main`);
+  }
+  for (const criticalAction of ['git.force_push', 'repository.delete']) {
     assert.throws(() => createRankWideBroker({
       approve: async () => ({ status: 'ALLOW_RANK' }),
       authorizeTarget: () => true,
-      eligibleActions: [action]
-    }), /trusted_host_callbacks_required/, action);
+      eligibleActions: [criticalAction]
+    }), /trusted_host_callbacks_required/, criticalAction);
   }
 });
 
-test('rank-wide brokers require an explicit action set and do not inherit publication or host actions', async () => {
+test('rank-wide brokers require an explicit action set and never implicitly inherit unrequested actions', async () => {
   const dependencies = {
     approve: async () => ({ status: 'ALLOW_RANK' }),
     authorizeTarget: () => true
@@ -47,13 +56,7 @@ test('rank-wide brokers require an explicit action set and do not inherit public
     ];
     for (const request of requests) {
       const result = await broker.check({ ...request, path: null });
-      if (['git.commit', 'git.push_review'].includes(request.action)) {
-        assert.equal(result.status, 'ASK_CRITICAL', request.action);
-        assert.equal(result.reason, 'exact_action_approval_required', request.action);
-      } else {
-        assert.equal(result.status, 'DENY', request.action);
-        assert.equal(result.reason, 'feature_not_integrated', request.action);
-      }
+      assert.equal(result.status, 'DENY', request.action);
     }
   } finally {
     broker.shutdown();

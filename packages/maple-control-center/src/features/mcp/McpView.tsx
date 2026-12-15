@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   api,
+  type ClientConfigFormatInfo,
   type ClientRecord,
+  type GeneratedClientConfig,
   type OutboundMcpRuntimeStatus
 } from '../../api';
 import type {
@@ -79,22 +81,33 @@ export function McpView({
   const [cfUrl, setCfUrl] = useState('');
   const [cfName, setCfName] = useState('');
 
+  // Zero-Secret Client Config Generator state
+  const [configFormats, setConfigFormats] = useState<ClientConfigFormatInfo[]>([]);
+  const [genClientId, setGenClientId] = useState('');
+  const [genFormat, setGenFormat] = useState('claude-desktop');
+  const [generatedConfig, setGeneratedConfig] = useState<GeneratedClientConfig | null>(null);
+  const [generatingConfig, setGeneratingConfig] = useState(false);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [rt, cl, inb, outCfg, outLive, tun] = await Promise.all([
+      const [rt, cl, inb, outCfg, outLive, tun, fmts] = await Promise.all([
         api.getConfigRuntime().catch(() => null),
         api.listClients(),
         api.listMcpInboundLinks().catch(() => ({ links: [] })),
         api.listMcpOutboundServers().catch(() => ({ servers: [] })),
         api.listOutboundMcpStatus().catch(() => ({ servers: [] })),
-        api.getTunnelConfig().catch(() => null)
+        api.getTunnelConfig().catch(() => null),
+        api.listClientConfigFormats().catch(() => ({ formats: [] }))
       ]);
       setRuntimeCfg(rt?.runtime || null);
       setClients(cl.clients || []);
       setInboundLinks(inb.links || []);
       setOutboundServers(outCfg.servers || []);
       setOutboundStatus(outLive.servers || []);
+      setConfigFormats(fmts.formats || []);
+      const firstActive = (cl.clients || []).find(c => !c.revokedAt);
+      if (!genClientId && firstActive) setGenClientId(firstActive.clientId);
       if (tun?.tunnels) {
         setTunnels(tun.tunnels);
         setCfEnabled(tun.tunnels.cloudflare.enabled);
@@ -106,7 +119,7 @@ export function McpView({
     } finally {
       setLoading(false);
     }
-  }, [onError]);
+  }, [onError, genClientId]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -226,6 +239,32 @@ export function McpView({
     }
   }
 
+  async function handleGenerateConfig(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    if (!genClientId) return;
+    setGeneratingConfig(true);
+    try {
+      const res = await api.generateClientConfig(genClientId, genFormat, endpointUrl || undefined);
+      setGeneratedConfig(res.config);
+    } catch (err) {
+      onError(err);
+    } finally {
+      setGeneratingConfig(false);
+    }
+  }
+
+  function handleDownloadConfig() {
+    if (!generatedConfig) return;
+    const blob = new Blob([generatedConfig.configText], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = generatedConfig.filename || `${generatedConfig.format}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onInfo(`Downloaded ${generatedConfig.filename}.`);
+  }
+
   return (
     <div className="section-stack">
       <div className="page-header">
@@ -288,7 +327,7 @@ export function McpView({
               <div>
                 <h3>Add Outbound MCP Server</h3>
                 <p className="panel-subtitle">
-                  Connect external stdio (spawned with <code className="mono">shell: false</code>) or Streamable HTTP MCP servers. All tool calls remain governed by Maple policy.
+                  Connect external stdio (spawned with <code className="mono">shell: false</code>) or Streamable HTTP MCP servers. Connected tools are automatically bridged into Maple&apos;s Task Agent as <code className="mono">mcp.&lt;serverId&gt;.&lt;tool&gt;</code> under central policy.
                 </p>
               </div>
               <span className="muted mono" style={{ fontSize: 11.5 }}>CLI: maple mcp outbound add</span>
@@ -585,6 +624,95 @@ export function McpView({
               </div>
             )}
           </div>
+
+          {/* Zero-Secret Client Config Generator */}
+          <form className="panel section-stack" onSubmit={handleGenerateConfig}>
+            <div className="panel-header" style={{ marginBottom: 0 }}>
+              <div>
+                <h3>Client Config Generator (Claude, ChatGPT, Gemini &amp; Generic MCP)</h3>
+                <p className="panel-subtitle">
+                  Generate ready-to-paste MCP client snippets pointing at Maple Hub. Zero bearer tokens or secrets are ever embedded — supply tokens only via environment variables or OAuth.
+                </p>
+              </div>
+              <span className="status-text status-allow">Zero Secrets Included</span>
+            </div>
+
+            <div className="grid-3" style={{ alignItems: 'end' }}>
+              <label className="field">
+                Registered Client
+                <select value={genClientId} onChange={e => setGenClientId(e.target.value)}>
+                  <option value="">— Select active client —</option>
+                  {clients.filter(c => !c.revokedAt).map(c => (
+                    <option key={c.clientId} value={c.clientId}>{c.name || c.clientId} ({c.clientId})</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                Target Client Format
+                <select value={genFormat} onChange={e => setGenFormat(e.target.value)}>
+                  {configFormats.length > 0 ? configFormats.map(f => (
+                    <option key={f.id} value={f.id}>{f.name} ({f.transport})</option>
+                  )) : (
+                    <>
+                      <option value="claude-desktop">Claude Desktop</option>
+                      <option value="claude-code">Claude Code</option>
+                      <option value="chatgpt">ChatGPT</option>
+                      <option value="gemini-cli">Gemini CLI</option>
+                      <option value="generic-http">Generic HTTP MCP</option>
+                      <option value="generic-stdio">Generic Stdio MCP</option>
+                    </>
+                  )}
+                </select>
+              </label>
+              <div>
+                <button type="submit" className="btn btn-primary" disabled={!genClientId || generatingConfig}>
+                  {generatingConfig ? 'Generating…' : 'Generate Config'}
+                </button>
+              </div>
+            </div>
+
+            {generatedConfig && (
+              <div className="section-stack" style={{ gap: 10 }}>
+                <div className="row-between">
+                  <div className="mono muted" style={{ fontSize: 12 }}>
+                    File: <strong>{generatedConfig.filename}</strong> · Transport: {generatedConfig.transport} · Client: {generatedConfig.clientId}
+                  </div>
+                  <div className="row">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => { void navigator.clipboard?.writeText(generatedConfig.configText); onInfo('Copied client config JSON.'); }}
+                    >
+                      Copy Config
+                    </button>
+                    <button type="button" className="btn btn-sm" onClick={handleDownloadConfig}>
+                      Download {generatedConfig.filename}
+                    </button>
+                  </div>
+                </div>
+                <pre className="code-block">{generatedConfig.configText}</pre>
+                {generatedConfig.cliCommand && (
+                  <div className="code-well">
+                    <code>{generatedConfig.cliCommand}</code>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => { void navigator.clipboard?.writeText(generatedConfig.cliCommand!); onInfo('Copied setup command.'); }}
+                    >
+                      Copy CLI
+                    </button>
+                  </div>
+                )}
+                {generatedConfig.instructions.length > 0 && (
+                  <div className="muted" style={{ fontSize: 12.5 }}>
+                    {generatedConfig.instructions.map((step, i) => (
+                      <div key={i}>{i + 1}. {step}</div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </form>
 
           <form className="panel section-stack" onSubmit={handleAddPreset}>
             <div className="panel-header" style={{ marginBottom: 0 }}>

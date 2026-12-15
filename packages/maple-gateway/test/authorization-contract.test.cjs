@@ -54,11 +54,10 @@ test('catalog classifications expose stable canonical action and capability meta
 });
 
 test('catalog metadata keeps critical operations non-reusable and exact-approval only', () => {
-  const classification = normalizeToolCall('maple_dev_git_commit', {
+  const classification = normalizeToolCall('maple_dev_check', {
     repo: 'demo',
-    paths: ['src/index.cjs'],
-    message: 'reviewed change',
-    expectedBranch: 'feat/example'
+    operation: 'npm_script',
+    script: 'custom-unallowlisted'
   });
 
   assert.equal(classification.ok, true);
@@ -1108,12 +1107,11 @@ test('critical exact approval is one-run across supported local transports and s
         internalAgentCapability: true
       }
     ];
-    const tool = 'maple_dev_git_commit';
+    const tool = 'maple_dev_check';
     const args = {
       repo: 'contract-target',
-      paths: ['src/index.cjs'],
-      message: 'approved exact commit',
-      expectedBranch: 'feat/e3'
+      operation: 'npm_script',
+      script: 'custom-unallowlisted'
     };
     const target = { kind: 'repository', canonicalPath: repoDir, branch: 'feat/e3' };
     const classification = normalizeToolCall(tool, args);
@@ -1121,7 +1119,7 @@ test('critical exact approval is one-run across supported local transports and s
     assert.equal(classification.risk, 'critical');
     assert.equal(classification.consentPolicy.mode, 'exact_approval');
     assert.equal(classification.grantPolicy.mode, 'none');
-    assert.equal(classification.transportPolicy.http.availability, 'unavailable');
+    assert.equal(classification.transportPolicy.http.availability, 'conditional');
 
     const engine = createAuthzEngine({
       grantStore,

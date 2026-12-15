@@ -37,6 +37,11 @@ const SCHEMA = 'maple.grants/1';
 const MAX_STORE_BYTES = 512 * 1024;
 const VALID_LIFETIMES = new Set(['temporary', 'persistent']);
 const PROTECTED_BRANCHES = new Set(['main', 'master', 'production', 'release']);
+function isProtectedBranch(branch) {
+  if (typeof branch !== 'string' || !branch.trim()) return true;
+  const lower = branch.trim().toLowerCase();
+  return PROTECTED_BRANCHES.has(lower) || lower.startsWith('release/');
+}
 const GRANT_ID_RE = /^grt_[a-f0-9]{16,64}$/;
 
 function isPlainObject(v) {
@@ -148,7 +153,7 @@ function validateTarget(target) {
     if (typeof target.canonicalPath !== 'string' || !target.canonicalPath.trim()) return false;
     try { normalizeNativePath(target.canonicalPath); } catch { return false; }
     if (typeof target.branch !== 'string' || !target.branch.trim()) return false;
-    if (PROTECTED_BRANCHES.has(target.branch.toLowerCase())) return false;
+    if (isProtectedBranch(target.branch)) return false;
     return true;
   }
   if (target.kind === 'directory' || target.kind === 'file') {
@@ -485,7 +490,7 @@ function createGrantStore({
     if (g.target.kind === 'repository') {
       if (!sameCanonicalPath(g.target.canonicalPath, target.canonicalPath)) return false;
       if (g.target.branch !== target.branch) return false;
-      if (PROTECTED_BRANCHES.has(String(target.branch || '').toLowerCase())) return false;
+      if (isProtectedBranch(String(target.branch || ''))) return false;
     } else if (g.target.kind === 'directory' || g.target.kind === 'file') {
       if (!sameCanonicalPath(g.target.canonicalPath, target.canonicalPath)) return false;
     } else if (g.target.id !== target.id) {
@@ -695,7 +700,7 @@ function createGrantStore({
       if (!top || !sameCanonicalPath(top, liveCanonical)) {
         return Object.freeze({ allowed: false, reason: 'repository_root_mismatch' });
       }
-      if (!liveBranch || PROTECTED_BRANCHES.has(liveBranch.toLowerCase())) {
+      if (!liveBranch || isProtectedBranch(liveBranch)) {
         return Object.freeze({ allowed: false, reason: 'protected_or_detached_branch' });
       }
       if (liveBranch !== grant.target.branch) {
@@ -770,6 +775,7 @@ module.exports = {
   SCHEMA,
   MAX_STORE_BYTES,
   PROTECTED_BRANCHES,
+  isProtectedBranch,
   defaultGrantStorePath,
   normalizeNativePath,
   sameCanonicalPath,

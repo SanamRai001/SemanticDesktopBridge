@@ -16,6 +16,27 @@ const equal=(a,b)=>hex(a,64)&&hex(b,64)&&timingSafeEqual(Buffer.from(a,'hex'),Bu
 const pipe=id=>process.platform==='win32'?'\\\\.\\pipe\\maple-tabs-'+id:require('node:path').join(require('node:os').tmpdir(),'maple-tabs-'+id+'.sock');
 const frame=v=>{const p=Buffer.from(JSON.stringify(v));if(p.length>MAX)throw Error('native_frame_limit');const b=Buffer.alloc(4+p.length);b.writeUInt32LE(p.length);p.copy(b,4);return b};
 const write=(socket,v)=>{const b=Buffer.from(JSON.stringify(v)+'\n');if(b.length>MAX)throw Error('channel_frame_limit');socket.write(b)};
+const SENSITIVE_SELECTOR=/(?:password|passwd|passcode|secret|token|api[-_]?key|credit[-_]?card|cvv|ssn|otp|pin|auth)/i;
+const validSelector=s=>typeof s==='string'&&s.length>=1&&s.length<=200&&!/[\u0000-\u001f\u007f]/.test(s)&&!/javascript:/i.test(s);
+const validDomText=s=>typeof s==='string'&&s.length<=512&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(s);
+
+function sanitizeBrowserStepForReceipt(step){
+ if(!plain(step))return null;
+ const out={op:step.op||null};
+ if(typeof step.tabRef==='string')out.tabRef=step.tabRef;
+ if(typeof step.url==='string')out.url=step.url;
+ if(typeof step.selector==='string')out.selector=step.selector;
+ if(step.op==='dom_fill'){
+  out.fieldKey=typeof step.selector==='string'?step.selector:null;
+  out.valueRedacted=true;
+  out.sensitiveSelector=Boolean(typeof step.selector==='string'&&SENSITIVE_SELECTOR.test(step.selector));
+ }
+ if(step.op==='dom_verify'&&typeof step.expectedText==='string'){
+  out.hasExpectedText=true;
+ }
+ return out;
+}
+
 function lines(socket,receive,stop){
  let buf=Buffer.alloc(0);
  socket.on('data',part=>{
@@ -35,6 +56,30 @@ function operation(a){
  if(a.op==='tab_open'&&exact(a,['op','url'])&&typeof a.url==='string'&&a.url.length<=2048&&!/[\u0000-\u0020\u007f]/.test(a.url)){
   try{const u=new URL(a.url);return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&!u.hostname.endsWith('.')}catch{}
  }
+ if(a.op==='dom_observe'){
+  const keys=Object.keys(a).sort().join(',');
+  if(keys!=='op,tabRef'&&keys!=='op,selector,tabRef')return false;
+  if(!ref(a.tabRef))return false;
+  if(a.selector!==undefined&&!validSelector(a.selector))return false;
+  return true;
+ }
+ if(a.op==='dom_verify'){
+  const keys=Object.keys(a).sort().join(',');
+  if(keys!=='op,selector,tabRef'&&keys!=='expectedText,op,selector,tabRef')return false;
+  if(!ref(a.tabRef)||!validSelector(a.selector))return false;
+  if(a.expectedText!==undefined&&!validDomText(a.expectedText))return false;
+  return true;
+ }
+ if(a.op==='dom_fill'){
+  const keys=Object.keys(a).sort().join(',');
+  if(keys!=='op,selector,tabRef,value'&&keys!=='expectedText,op,selector,tabRef,value')return false;
+  if(!ref(a.tabRef)||!validSelector(a.selector)||!validDomText(a.value))return false;
+  if(a.expectedText!==undefined&&!validDomText(a.expectedText))return false;
+  return true;
+ }
+ if(a.op==='dom_click'||a.op==='dom_submit'){
+  return exact(a,['op','tabRef','selector'])&&ref(a.tabRef)&&validSelector(a.selector);
+ }
  return false;
 }
 function origin(s){try{const u=new URL(s);return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&u.origin===s}catch{return false}}
@@ -52,6 +97,9 @@ function receipt(v,op){
   (exact(v,['status','tabRef','reason'])&&v.status==='DISPATCHED_UNVERIFIED'&&ref(v.tabRef)&&v.reason==='navigation_or_scope_unverified');
  if(op==='tab_select')return exact(v,['status','tab'])&&v.status==='VERIFIED_TAB_SELECTED'&&tab(v.tab)&&v.tab.active;
  if(op==='tab_close')return exact(v,['status','tabRef'])&&v.status==='VERIFIED_TAB_CLOSED'&&ref(v.tabRef);
+ if(op==='dom_observe')return v.status==='OBSERVED_DOM'&&ref(v.tabRef)&&Array.isArray(v.elements)&&v.elements.length<=100;
+ if(op==='dom_verify')return ['OBSERVED_EXPECTED','OBSERVED_DIFFERENT'].includes(v.status)&&ref(v.tabRef);
+ if(['dom_fill','dom_click','dom_submit'].includes(op))return ['OBSERVED_EXPECTED','DISPATCHED_UNVERIFIED'].includes(v.status)&&ref(v.tabRef);
  return false;
 }
 function createGatewayChannel({resolveRequester,checkRank,showPairing,now=()=>Date.now(),pairingMs=120000,validateScope=()=>false,onEnd=()=>{}}={}){
@@ -179,4 +227,4 @@ function connectNativeChannel({code,input,output,initialData=Buffer.alloc(0)}={}
  if(initialData.length)onData(initialData);
  return {stop};
 }
-module.exports={SCHEMA,createGatewayChannel,connectNativeChannel,frame};
+module.exports={SCHEMA,createGatewayChannel,connectNativeChannel,frame,sanitizeBrowserStepForReceipt,operation,receipt};

@@ -2,7 +2,7 @@
 // A one-invocation, in-memory capability. No MCP arguments can create it.
 const {AsyncLocalStorage}=require('node:async_hooks');
 const scope=new AsyncLocalStorage();
-const ACTIONS=new Set(['write','stage','test']);
+const ACTIONS=new Set(['write','stage','test','commit','push']);
 function runAuthorized(operation,fn){
  if(!ACTIONS.has(operation)||typeof fn!=='function')
    throw TypeError('invalid_runtime_grant');

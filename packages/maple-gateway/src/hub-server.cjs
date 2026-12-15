@@ -24,6 +24,8 @@ const { createRuntimeRegistry } = require('./runtime-registry.cjs');
 const { createConfigStore } = require('./config-store.cjs');
 const { createOutboundMcpManager } = require('./outbound-mcp-manager.cjs');
 const { createAdapterRegistry } = require('./adapter-registry.cjs');
+const { createReceiptStore } = require('./receipt-store.cjs');
+const { createMemoryStore } = require('./memory-store.cjs');
 const {
   createHubTokenStore,
   validateTokenOutputPath,
@@ -473,16 +475,24 @@ async function main() {
       const controlUiDir = parseArg('--control-ui-dir') || (fs.existsSync(path.join(defaultUiDist, 'index.html')) ? defaultUiDist : null);
       providerStore = createProviderCredentialStore({ coordinationDir });
       configStore = createConfigStore({ coordinationDir, providerStore });
+      const receiptStore = createReceiptStore({ coordinationDir });
+      const memoryStore = createMemoryStore({ coordinationDir });
       outboundMcpManager = createOutboundMcpManager({
         configStore,
         authzEngine: runtime.authzEngine,
         auditLogger: runtime.auditLogger
       });
+      if (typeof runtime.setOutboundMcpManager === 'function') {
+        runtime.setOutboundMcpManager(outboundMcpManager);
+      }
       const executionAdapterRegistry = createAdapterRegistry({
         policyStore: runtime.policyStore,
         listDiscoveredRepos: runtime.listDiscoveredRepos,
         httpDevWritesEnabled: runtime.httpDevWritesEnabled,
-        outboundMcpManager
+        outboundMcpManager,
+        existingBrowser: runtime.existingBrowser,
+        receiptStore,
+        memoryStore
       });
       const adapterRegistry = createLiveProviderAdapterRegistry();
       const providerRouter = createProviderRouter({ providerStore, adapterRegistry });
@@ -504,7 +514,9 @@ async function main() {
           dispatchAgentTool: bindAgentDispatcher(taskEngine),
           inspectDurableJob: runtime.inspectDurableJob,
           findDurableJobByRequestHash: runtime.findDurableJobByRequestHash,
-          auditLogger: runtime.auditLogger
+          auditLogger: runtime.auditLogger,
+          receiptStore,
+          memoryStore
         });
       } else {
         process.stderr.write('[Maple Hub] WARNING: agent task dispatcher unavailable; task creation will return 503.\n');
@@ -540,6 +552,10 @@ async function main() {
         configStore,
         outboundMcpManager,
         adapterRegistry: executionAdapterRegistry,
+        receiptStore,
+        memoryStore,
+        gatewayRuntime: runtime,
+        hubUrl: addr.url,
         onBootstrapTokenRotated: nextToken => writeBootstrapFile(nextToken),
         listDiscoveredRepos: runtime.listDiscoveredRepos,
         findDiscoveredRepos: runtime.findDiscoveredRepos,

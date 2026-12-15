@@ -31,9 +31,9 @@ const lifecycleTokenPath = process.env.MAPLE_LIFECYCLE_TOKEN_FILE
 const contentSecurityPolicy = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline'",
-  "style-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "img-src 'self' data:",
-  "font-src 'self' data:",
+  "font-src 'self' data: https://fonts.gstatic.com",
   `connect-src 'self' ws: wss: ws://127.0.0.1:${uiPort}`,
   "object-src 'none'",
   "base-uri 'self'",
@@ -70,6 +70,7 @@ export default defineConfig({
     host: '0.0.0.0',
     port: uiPort,
     allowedHosts: true,
+    hmr: process.env.DISABLE_HMR !== 'true',
     headers: {
       'Content-Security-Policy': contentSecurityPolicy,
       'X-Content-Type-Options': 'nosniff',
