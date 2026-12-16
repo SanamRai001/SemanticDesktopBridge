@@ -187,6 +187,11 @@ test('Phase 5 Control API & Mobile Companion HTTP round-trip + workspace-grants 
     const grantsRes = await httpJson(addr.port, 'GET', '/api/v1/security/workspace-grants', { headers: ownerHeaders });
     assert.equal(grantsRes.status, 200);
 
+    // 2b. LAN endpoint auto-discovery is exposed on GET /api/v1/devices
+    const devicesRes = await httpJson(addr.port, 'GET', '/api/v1/devices', { headers: ownerHeaders });
+    assert.equal(devicesRes.status, 200);
+    assert.ok(Array.isArray(devicesRes.json.lanEndpoints));
+
     // 3. Owner creates a pairing code for Maple Android
     const codeRes = await httpJson(addr.port, 'POST', '/api/v1/devices/pair-code', {
       headers: ownerHeaders,
@@ -194,6 +199,7 @@ test('Phase 5 Control API & Mobile Companion HTTP round-trip + workspace-grants 
     });
     assert.equal(codeRes.status, 201);
     const pairCode = codeRes.json.pairing.code;
+    assert.ok(codeRes.json.pairing.qrPayload.includes('maple.device-pair/1'));
 
     // 4. Android pairs over /api/v1/mobile/pair
     const pairRes = await httpJson(addr.port, 'POST', '/api/v1/mobile/pair', {
@@ -235,7 +241,7 @@ test('Phase 5 Control API & Mobile Companion HTTP round-trip + workspace-grants 
     assert.equal(syncRes.status, 200);
     assert.ok(syncRes.json.workspace.tasks.some(t => t.title === 'Verify Android companion sync'));
 
-    // 6. Ask endpoint: safe read executes immediately; mutating action queues approval card (202)
+    // 6. Ask endpoint: safe read executes immediately; mutating action queues approval card (202) with frozen executionPlan
     const safeAsk = await httpJson(addr.port, 'POST', '/api/v1/mobile/ask', {
       headers: mobileHeaders,
       body: { prompt: 'Check terminal status', agentId: 'terminal', action: 'status' }
@@ -245,13 +251,13 @@ test('Phase 5 Control API & Mobile Companion HTTP round-trip + workspace-grants 
 
     const mutAsk = await httpJson(addr.port, 'POST', '/api/v1/mobile/ask', {
       headers: mobileHeaders,
-      body: { prompt: 'Run build script on host', agentId: 'terminal', action: 'run_command' }
+      body: { prompt: 'Run build script on host', agentId: 'terminal', action: 'run_command', args: { command: 'echo ok' } }
     });
     assert.equal(mutAsk.status, 202);
     assert.equal(mutAsk.json.status, 'WAITING_APPROVAL');
     const approvalId = mutAsk.json.approval.approvalId;
 
-    // 7. Activity shows pending approval; Android approves it and records an Action Receipt
+    // 7. Activity shows pending approval; approving it auto-executes the frozen plan ONCE and blocks replay
     const actBefore = await httpJson(addr.port, 'GET', '/api/v1/mobile/activity', { headers: mobileHeaders });
     assert.equal(actBefore.status, 200);
     assert.equal(actBefore.json.pendingApprovals.length, 1);
@@ -262,6 +268,16 @@ test('Phase 5 Control API & Mobile Companion HTTP round-trip + workspace-grants 
     });
     assert.equal(resolved.status, 200);
     assert.equal(resolved.json.approval.status, 'approved');
+    assert.ok(resolved.json.executionResult && typeof resolved.json.executionResult.status === 'string');
+    assert.ok(typeof resolved.json.approval.executionStatus === 'string' && resolved.json.approval.executionStatus.length > 0);
+
+    // Replay resolve MUST fail so approved plans can never double-execute
+    const replayResolve = await httpJson(addr.port, 'POST', `/api/v1/mobile/approvals/${approvalId}/resolve`, {
+      headers: mobileHeaders,
+      body: { decision: 'approved', note: 'Replay attempt' }
+    });
+    assert.equal(replayResolve.status, 400);
+    assert.equal(replayResolve.json.error, 'approval_already_resolved');
 
     const actAfter = await httpJson(addr.port, 'GET', '/api/v1/mobile/activity', { headers: mobileHeaders });
     assert.equal(actAfter.status, 200);

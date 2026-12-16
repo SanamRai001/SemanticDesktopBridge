@@ -39,6 +39,8 @@ const { createWorkflowScheduler } = require('./modules/workspace/workflow-schedu
 const { createDeviceRegistry } = require('./modules/connectivity/device-registry.cjs');
 const { createCapabilityPackageManager } = require('./modules/f8/capability-packages.cjs');
 const { createEvolutionCapabilities } = require('./modules/f8/evolution-capabilities.cjs');
+const { createUnifiedToolHub } = require('./modules/ai-agent/unified-tool-hub.cjs');
+const { createMapleCodingAgent } = require('./modules/ai-agent/maple-coding-agent.cjs');
 const { createDevRankDispatcher } = require('./dev-rank-dispatcher.cjs');
 const { createControlApiServer } = require('./control-api.cjs');
 
@@ -133,6 +135,7 @@ async function ensureEmbeddedDevGateway({
     agentOrchestrator,
     receiptStore
   });
+  workflowScheduler.startBackgroundTicker({ intervalMs: 60_000 });
   const deviceRegistry = createDeviceRegistry({
     coordinationDir: baseDir,
     receiptStore,
@@ -150,8 +153,33 @@ async function ensureEmbeddedDevGateway({
     personalWorkspaceStore,
     agentOrchestrator,
     deviceRegistry,
+    providerRouter,
     receiptStore,
     auditLogger
+  });
+  const unifiedToolHub = createUnifiedToolHub({
+    workspaceRoot,
+    agentOrchestrator,
+    personalWorkspaceStore,
+    catalogStore,
+    hybridSearch,
+    pluginsHub,
+    skillfulTools,
+    workflowScheduler,
+    deviceRegistry,
+    capabilityPackageManager,
+    outboundMcpManager,
+    receiptStore,
+    auditLogger
+  });
+  if (typeof extensionBridge.setUnifiedToolHub === 'function') {
+    extensionBridge.setUnifiedToolHub(unifiedToolHub);
+  }
+  const codingAgent = createMapleCodingAgent({
+    coordinationDir: baseDir,
+    unifiedToolHub,
+    providerRouter,
+    workspaceRoot
   });
   const workspaceGrantDispatcher = createDevRankDispatcher({
     invoke: () => ({ status: 'BLOCKED', reason: 'preview_host_dispatch_disabled' }),
@@ -202,6 +230,8 @@ async function ensureEmbeddedDevGateway({
     deviceRegistry,
     capabilityPackageManager,
     evolutionCapabilities,
+    unifiedToolHub,
+    codingAgent,
     allowDevPreviewSession: true,
     host: '127.0.0.1',
     port: controlPort,
@@ -218,6 +248,7 @@ async function ensureEmbeddedDevGateway({
     baseDir,
     bootstrapFile,
     close: async () => {
+      try { workflowScheduler.stopBackgroundTicker(); } catch {}
       try { agentOrchestrator.shutdown(); } catch {}
       try { await controlApi.close(); } catch {}
       activeInstance = null;

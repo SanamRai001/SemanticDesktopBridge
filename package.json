@@ -19,5 +19,8 @@
     "qualify": "node packages/maple-gateway/scripts/qualify-release.cjs",
     "build:ui": "npm --prefix packages/maple-control-center run build",
     "verify": "npm run test:gateway && npm run qualify && npm run build:ui"
+  },
+  "dependencies": {
+    "@google/genai": "^3.10.0"
   }
 }

@@ -55,6 +55,7 @@ const { createEcosystemRouteHandler } = require('./control-routes/ecosystem-rout
 const { createWorkspaceRouteHandler } = require('./control-routes/workspace-routes.cjs');
 const { createConnectivityRouteHandler } = require('./control-routes/connectivity-routes.cjs');
 const { createPhase6RouteHandler } = require('./control-routes/phase6-routes.cjs');
+const { createAiAgentRouteHandler } = require('./control-routes/ai-agent-routes.cjs');
 
 const STATIC_MIME = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -274,6 +275,8 @@ function createControlApiServer({
   deviceRegistry = null,
   capabilityPackageManager = null,
   evolutionCapabilities = null,
+  unifiedToolHub = null,
+  codingAgent = null,
   allowDevPreviewSession = false,
   gatewayRuntime = null,
   hubUrl = 'http://127.0.0.1:47821/mcp',
@@ -750,6 +753,8 @@ function createControlApiServer({
     personalWorkspaceStore,
     agentOrchestrator,
     receiptStore,
+    codingAgent,
+    unifiedToolHub,
     sendJson,
     readBoundedJson,
     maxBodyBytes: Math.max(maxBodyBytes, 256 * 1024)
@@ -757,6 +762,13 @@ function createControlApiServer({
   const phase6Routes = createPhase6RouteHandler({
     capabilityPackageManager,
     evolutionCapabilities,
+    sendJson,
+    readBoundedJson,
+    maxBodyBytes: Math.max(maxBodyBytes, 512 * 1024)
+  });
+  const handleAiAgentRoutes = createAiAgentRouteHandler({
+    unifiedToolHub,
+    codingAgent,
     sendJson,
     readBoundedJson,
     maxBodyBytes: Math.max(maxBodyBytes, 512 * 1024)
@@ -1477,6 +1489,7 @@ function createControlApiServer({
     if (await handleWorkspaceRoutes(req, res, urlObj)) return;
     if (await connectivityRoutes.handleOwnerRoute(req, res, urlObj)) return;
     if (await phase6Routes.handleOwnerRoute(req, res, urlObj)) return;
+    if (await handleAiAgentRoutes(req, res, urlObj)) return;
 
     // 2. Effective Permission Dry-Run Evaluator (/api/v1/security/effective)
     if (p === '/api/v1/security/effective') {

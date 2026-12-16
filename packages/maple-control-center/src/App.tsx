@@ -2,14 +2,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError } from './api';
 import { AuthGate } from './components/AuthGate';
 import { ConfirmDialog, type ConfirmRequest } from './components/ConfirmDialog';
-import { McpView } from './features/mcp/McpView';
 import { MyMapleWorkspace } from './features/workspace/MyMapleWorkspace';
 import { PRIMARY_NAV_ITEMS, type TabId } from './navigation';
-import { ActivityView } from './views/ActivityView';
-import { OverviewView } from './views/OverviewView';
+import { AgentView } from './views/AgentView';
+import { ConnectView } from './views/ConnectView';
 import { PermissionsView } from './views/PermissionsView';
-import { ProvidersView } from './views/ProvidersView';
-import { TasksView } from './views/TasksView';
+import { SystemView } from './views/SystemView';
 
 function formatError(err: unknown): string {
   if (err instanceof ApiError) {
@@ -29,10 +27,11 @@ function getInitialTheme(): 'light' | 'dark' {
 
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(getInitialTheme);
-  const [surface, setSurface] = useState<'control-center' | 'my-maple'>('control-center');
+  const [surface, setSurface] = useState<'control-center' | 'my-maple'>('my-maple');
   const [authenticated, setAuthenticated] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<TabId>('overview');
+  const [activeTab, setActiveTab] = useState<TabId>('agent');
+  const [handoffAgentSessionId, setHandoffAgentSessionId] = useState<string | null>(null);
 
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [infoBanner, setInfoBanner] = useState<string | null>(null);
@@ -51,6 +50,22 @@ export default function App() {
       setAuthenticated(false);
       setAuthNotice('Your owner session expired or the Gateway restarted. Sign in again to continue.');
     });
+  }, []);
+
+  // Quietly establish a local dev preview session in the background if available
+  // so My Maple syncs seamlessly without blocking the default dashboard.
+  useEffect(() => {
+    let active = true;
+    void api.getPreviewStatus().then(async res => {
+      if (!active || !res.devPreviewAvailable) return;
+      try {
+        await api.loginPreview();
+        if (active) setAuthenticated(true);
+      } catch {
+        // Stay gracefully in local mode
+      }
+    }).catch(() => {});
+    return () => { active = false; };
   }, []);
 
   const toggleTheme = useCallback(() => {
@@ -95,6 +110,13 @@ export default function App() {
     }
   }, [confirmReq, handleError]);
 
+  const handleOpenAgent = useCallback((sessionId?: string | null) => {
+    setHandoffAgentSessionId(sessionId || null);
+    setActiveTab('agent');
+    setSurface('control-center');
+    setErrorBanner(null);
+  }, []);
+
   if (surface === 'my-maple') {
     return (
       <MyMapleWorkspace
@@ -102,6 +124,7 @@ export default function App() {
         theme={theme}
         onToggleTheme={toggleTheme}
         onSwitchToControlCenter={() => setSurface('control-center')}
+        onOpenAgent={handleOpenAgent}
         onError={handleError}
         onInfo={handleInfo}
       />
@@ -160,14 +183,11 @@ export default function App() {
         </nav>
 
         <div className="sidebar-footer">
-          <div className="muted mono" style={{ fontSize: 11, padding: '0 6px' }}>
-            127.0.0.1 · Owner Session
-          </div>
           <button type="button" className="btn btn-primary btn-sm" onClick={() => setSurface('my-maple')}>
-            Open My Maple
+            My Maple
           </button>
           <button type="button" className="btn btn-sm" onClick={toggleTheme}>
-            {theme === 'dark' ? 'Switch to Light' : 'Switch to Dark'}
+            {theme === 'dark' ? 'Light Theme' : 'Dark Theme'}
           </button>
           <button type="button" className="btn btn-sm" onClick={() => void handleLogout()}>
             Sign Out
@@ -178,14 +198,14 @@ export default function App() {
       <div className="main-column">
         <header className="topbar">
           <div className="topbar-left">
-            <span className="topbar-crumb">Maple</span>
+            <span className="topbar-crumb">Control Center</span>
             <span className="meta-sep">/</span>
             <span className="topbar-title">{currentNav.label}</span>
-            <span className="meta-sep">·</span>
-            <span className="topbar-crumb">{currentNav.subtitle}</span>
           </div>
           <div className="topbar-right">
-            <span className="status-text status-allow">Session Active</span>
+            <button type="button" className="btn btn-sm" onClick={() => setSurface('my-maple')}>
+              Back to My Maple
+            </button>
           </div>
         </header>
 
@@ -203,13 +223,13 @@ export default function App() {
             </div>
           )}
 
-          {activeTab === 'overview' && (
-            <OverviewView
-              onNavigate={setActiveTab}
+          {activeTab === 'agent' && (
+            <AgentView
+              initialSessionId={handoffAgentSessionId}
+              onClearInitialSession={() => setHandoffAgentSessionId(null)}
               onError={handleError}
               onInfo={handleInfo}
               requestConfirm={setConfirmReq}
-              onSessionInvalidated={handleSessionInvalidated}
             />
           )}
 
@@ -221,32 +241,22 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'mcp' && (
-            <McpView
+          {activeTab === 'connect' && (
+            <ConnectView
               onError={handleError}
               onInfo={handleInfo}
               requestConfirm={setConfirmReq}
             />
           )}
 
-          {activeTab === 'tasks' && (
-            <TasksView
+          {activeTab === 'system' && (
+            <SystemView
+              onNavigate={setActiveTab}
               onError={handleError}
               onInfo={handleInfo}
               requestConfirm={setConfirmReq}
+              onSessionInvalidated={handleSessionInvalidated}
             />
-          )}
-
-          {activeTab === 'providers' && (
-            <ProvidersView
-              onError={handleError}
-              onInfo={handleInfo}
-              requestConfirm={setConfirmReq}
-            />
-          )}
-
-          {activeTab === 'activity' && (
-            <ActivityView onError={handleError} onInfo={handleInfo} />
           )}
         </main>
       </div>

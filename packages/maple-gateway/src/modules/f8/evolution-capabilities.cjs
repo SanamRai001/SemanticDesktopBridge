@@ -62,17 +62,26 @@ function createEvolutionCapabilities({
   personalWorkspaceStore = null,
   agentOrchestrator = null,
   deviceRegistry = null,
+  providerRouter = null,
   receiptStore = null,
   auditLogger = null
 } = {}) {
   function getEvolutionStatus() {
     const isWin = process.platform === 'win32';
+    let providerAvailable = false;
+    try {
+      const sel = providerRouter?.selectCandidates?.({});
+      providerAvailable = Array.isArray(sel?.candidates) && sel.candidates.length > 0;
+    } catch {}
     return {
       voiceDispatch: {
         status: 'ready',
-        mode: 'browser-speech-plus-guarded-parser',
+        mode: providerAvailable ? 'provider-assisted-with-local-fallback' : 'local-guarded-parser',
+        providerAssisted: providerAvailable,
         requiresConfirmation: true,
-        detail: 'Supports browser Web Speech API dictation or typed transcript; always previews parsed intent and risk rank before execution.'
+        detail: providerAvailable
+          ? 'Configured AI provider assists natural-language intent parsing with local fallback; explicit owner confirmation is always required.'
+          : 'Browser speech dictation + deterministic local intent parser active; explicit owner confirmation is always required.'
       },
       visualFallback: {
         status: isWin ? 'ready' : 'unavailable',
@@ -171,6 +180,8 @@ function createEvolutionCapabilities({
 
     return {
       transcript: clean,
+      parserMode: 'local-rules',
+      providerId: null,
       intent: {
         kind: 'specialist.approval_required',
         label: `Queue guarded ${targetAgent} approval: "${clean.slice(0, 72)}"`,
@@ -178,10 +189,115 @@ function createEvolutionCapabilities({
         requiresApprovalCard: true,
         params: {
           agentId: targetAgent,
+          action: targetAgent === 'terminal' ? 'status' : targetAgent === 'browser' ? 'list_sessions' : 'list_windows',
           prompt: clean
         }
       }
     };
+  }
+
+  async function parseVoiceCommandSmart({ transcript, useProvider = true } = {}) {
+    const fallback = parseVoiceCommand({ transcript });
+    if (!useProvider || !providerRouter || typeof providerRouter.selectCandidates !== 'function' || typeof providerRouter.executeCompletion !== 'function') {
+      return { ...fallback, parserMode: 'local-rules', providerId: null };
+    }
+    try {
+      const sel = providerRouter.selectCandidates({});
+      if (!Array.isArray(sel?.candidates) || sel.candidates.length === 0) {
+        return { ...fallback, parserMode: 'local-rules', providerId: null };
+      }
+      const res = await providerRouter.executeCompletion({
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Classify the user voice transcript into strictly ONE JSON object with keys: kind ("workspace.add_task"|"workspace.daily_summary"|"specialist.read"|"specialist.approval_required"), title (string optional), priority ("p1"|"p2" optional), agentId ("terminal"|"browser"|"desktop" optional), action ("status"|"list_sessions"|"list_windows" optional). Return JSON only.'
+          },
+          { role: 'user', content: fallback.transcript }
+        ],
+        maxTokens: 160,
+        temperature: 0
+      });
+      const rawText = String(res?.outputText || res?.content || res?.text || '').trim();
+      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+      if (!res?.ok || !jsonMatch) {
+        return { ...fallback, parserMode: 'local-rules', providerId: null };
+      }
+      const parsed = JSON.parse(jsonMatch[0]);
+      const kind = parsed?.kind;
+      if (kind === 'workspace.add_task' && typeof parsed.title === 'string' && parsed.title.trim().length >= 2) {
+        const title = scrubSecrets(parsed.title.trim()).slice(0, 180);
+        return {
+          transcript: fallback.transcript,
+          parserMode: 'provider',
+          providerId: res.providerId || null,
+          intent: {
+            kind: 'workspace.add_task',
+            label: `Add task to My Maple: "${title}"`,
+            riskRank: 1,
+            requiresApprovalCard: false,
+            params: { title, priority: parsed.priority === 'p1' ? 'p1' : 'p2' }
+          }
+        };
+      }
+      if (kind === 'workspace.daily_summary') {
+        return {
+          transcript: fallback.transcript,
+          parserMode: 'provider',
+          providerId: res.providerId || null,
+          intent: {
+            kind: 'workspace.daily_summary',
+            label: 'Generate My Maple Daily Summary',
+            riskRank: 1,
+            requiresApprovalCard: false,
+            params: {}
+          }
+        };
+      }
+      if (kind === 'specialist.read' && ['terminal', 'browser', 'desktop'].includes(parsed.agentId)) {
+        const allowedAction = parsed.agentId === 'terminal'
+          ? 'status'
+          : parsed.agentId === 'browser'
+          ? 'list_sessions'
+          : 'list_windows';
+        return {
+          transcript: fallback.transcript,
+          parserMode: 'provider',
+          providerId: res.providerId || null,
+          intent: {
+            kind: 'specialist.read',
+            label: `Inspect ${parsed.agentId} agent (${allowedAction}, read-only)`,
+            riskRank: 1,
+            requiresApprovalCard: false,
+            params: { agentId: parsed.agentId, action: allowedAction }
+          }
+        };
+      }
+      if (kind === 'specialist.approval_required') {
+        const targetAgent = ['terminal', 'browser', 'desktop'].includes(parsed.agentId)
+          ? parsed.agentId
+          : (fallback.intent?.params?.agentId || 'terminal');
+        return {
+          transcript: fallback.transcript,
+          parserMode: 'provider',
+          providerId: res.providerId || null,
+          intent: {
+            kind: 'specialist.approval_required',
+            label: `Queue guarded ${targetAgent} approval: "${fallback.transcript.slice(0, 72)}"`,
+            riskRank: 2,
+            requiresApprovalCard: true,
+            params: {
+              agentId: targetAgent,
+              action: targetAgent === 'terminal' ? 'status' : targetAgent === 'browser' ? 'list_sessions' : 'list_windows',
+              prompt: fallback.transcript
+            }
+          }
+        };
+      }
+      return { ...fallback, parserMode: 'local-rules', providerId: null };
+    } catch {
+      return { ...fallback, parserMode: 'local-rules', providerId: null };
+    }
   }
 
   async function executeVoiceIntent({ intent, confirmed = false }) {
@@ -249,14 +365,24 @@ function createEvolutionCapabilities({
       const agentId = ['terminal', 'browser', 'desktop'].includes(intent.params?.agentId)
         ? intent.params.agentId
         : 'terminal';
+      const defaultAction = agentId === 'terminal' ? 'status' : agentId === 'browser' ? 'list_sessions' : 'list_windows';
+      const action = typeof intent.params?.action === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(intent.params.action)
+        ? intent.params.action
+        : defaultAction;
       const prompt = scrubSecrets(String(intent.params?.prompt || intent.label || 'Voice action')).slice(0, 200);
       const created = deviceRegistry.createApprovalRequest({
         title: `Voice request: ${prompt.slice(0, 80)}`,
-        summary: `Owner voice dispatch queued ${agentId} action for explicit review.`,
+        summary: `Owner voice dispatch queued ${agentId}.${action} for explicit review.`,
         tool: `maple_agent_${agentId}`,
         riskRank: 2,
-        target: agentId,
-        requestedBy: 'owner-voice-dispatch'
+        target: `${agentId}.${action}`,
+        requestedBy: 'owner-voice-dispatch',
+        executionPlan: {
+          kind: 'specialist',
+          agentId,
+          action,
+          args: {}
+        }
       });
       if (auditLogger && typeof auditLogger.recordAuthzDecision === 'function') {
         try {
@@ -288,6 +414,7 @@ function createEvolutionCapabilities({
   return Object.freeze({
     getEvolutionStatus,
     parseVoiceCommand,
+    parseVoiceCommandSmart,
     executeVoiceIntent
   });
 }

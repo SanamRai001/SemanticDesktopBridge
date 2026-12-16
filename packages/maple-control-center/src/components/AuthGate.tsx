@@ -84,10 +84,10 @@ export function AuthGate({
           </div>
           <div className="row">
             <button type="button" className="btn btn-sm" onClick={onOpenMyMaple}>
-              Open My Maple (Offline)
+              Back to My Maple
             </button>
             <button type="button" className="btn btn-sm" onClick={onToggleTheme}>
-              {theme === 'dark' ? 'Light theme' : 'Dark theme'}
+              {theme === 'dark' ? 'Light' : 'Dark'}
             </button>
           </div>
         </div>

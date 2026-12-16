@@ -40,6 +40,8 @@ const { createWorkflowScheduler } = require('./modules/workspace/workflow-schedu
 const { createDeviceRegistry } = require('./modules/connectivity/device-registry.cjs');
 const { createCapabilityPackageManager } = require('./modules/f8/capability-packages.cjs');
 const { createEvolutionCapabilities } = require('./modules/f8/evolution-capabilities.cjs');
+const { createUnifiedToolHub } = require('./modules/ai-agent/unified-tool-hub.cjs');
+const { createMapleCodingAgent } = require('./modules/ai-agent/maple-coding-agent.cjs');
 const {
   createHubTokenStore,
   validateTokenOutputPath,
@@ -323,6 +325,7 @@ async function main() {
   let outboundMcpManager = null;
   let taskEngine = null;
   let agentLoop = null;
+  let workflowScheduler = null;
   let stopping = false;
   let cleanupPromise = null;
 
@@ -361,6 +364,9 @@ async function main() {
   const cleanupResources = () => {
     if (cleanupPromise) return cleanupPromise;
     cleanupPromise = (async () => {
+      if (workflowScheduler) {
+        try { workflowScheduler.stopBackgroundTicker(); } catch {}
+      }
       if (agentLoop) {
         try { agentLoop.shutdown(); } catch {}
       }
@@ -543,13 +549,14 @@ async function main() {
         memoryStore,
         receiptStore
       });
-      const workflowScheduler = createWorkflowScheduler({
+      workflowScheduler = createWorkflowScheduler({
         coordinationDir,
         personalWorkspaceStore,
         skillfulTools,
         agentOrchestrator,
         receiptStore
       });
+      workflowScheduler.startBackgroundTicker({ intervalMs: 60_000 });
       const deviceRegistry = createDeviceRegistry({
         coordinationDir,
         receiptStore,
@@ -567,8 +574,44 @@ async function main() {
         personalWorkspaceStore,
         agentOrchestrator,
         deviceRegistry,
+        providerRouter,
         receiptStore,
         auditLogger: runtime.auditLogger
+      });
+      const unifiedToolHub = createUnifiedToolHub({
+        workspaceRoot: process.cwd(),
+        agentOrchestrator,
+        personalWorkspaceStore,
+        catalogStore,
+        hybridSearch,
+        pluginsHub,
+        skillfulTools,
+        workflowScheduler,
+        deviceRegistry,
+        capabilityPackageManager,
+        outboundMcpManager,
+        listDiscoveredRepos: () => {
+          try {
+            const inv = runtime.listDiscoveredRepos();
+            return Array.isArray(inv?.repos) ? inv.repos : [];
+          } catch {
+            return [];
+          }
+        },
+        receiptStore,
+        auditLogger: runtime.auditLogger
+      });
+      if (typeof runtime.setUnifiedToolHub === 'function') {
+        runtime.setUnifiedToolHub(unifiedToolHub);
+      }
+      if (typeof extensionBridge.setUnifiedToolHub === 'function') {
+        extensionBridge.setUnifiedToolHub(unifiedToolHub);
+      }
+      const codingAgent = createMapleCodingAgent({
+        coordinationDir,
+        unifiedToolHub,
+        providerRouter,
+        workspaceRoot: process.cwd()
       });
       const taskStore = createTaskStore({ coordinationDir });
       taskEngine = createTaskEngine({
@@ -640,6 +683,8 @@ async function main() {
         deviceRegistry,
         capabilityPackageManager,
         evolutionCapabilities,
+        unifiedToolHub,
+        codingAgent,
         gatewayRuntime: runtime,
         hubUrl: addr.url,
         onBootstrapTokenRotated: nextToken => writeBootstrapFile(nextToken),

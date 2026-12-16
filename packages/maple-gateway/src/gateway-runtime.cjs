@@ -1058,6 +1058,54 @@ function createGatewayRuntime({
       return respondJson(result, !['CREATED', 'EXISTS', 'OK'].includes(result?.status));
     }
 
+    // 0b. Unified Maple Tool Hub dispatch (when attached via setUnifiedToolHub in Hub runtime).
+    //     Preserves exact 50-tool behavior when unifiedToolHub is not attached.
+    if (unifiedToolHub && typeof unifiedToolHub.getToolDescriptor === 'function') {
+      const unifiedDesc = unifiedToolHub.getToolDescriptor(rawName);
+      if (unifiedDesc) {
+        const centralPolicy = authzEngine.evaluateCentralPolicy({ tool: rawName, args: rawArgs });
+        if (centralPolicy.decision === 'DENY') {
+          return respondJson({
+            status: 'DENIED',
+            decisionOutcome: 'DENY',
+            reason: centralPolicy.reason,
+            transport: 'http',
+            clientId: ctx.clientId,
+            tool: rawName
+          }, true);
+        }
+        if (unifiedDesc.requiresApproval && !effectiveHttpDevWrites) {
+          return respondJson({
+            status: 'BLOCKED',
+            decisionOutcome: 'BLOCKED',
+            reason: 'http_unified_write_requires_dev_writes_or_owner_approval',
+            transport: 'http',
+            clientId: ctx.clientId,
+            tool: rawName,
+            domain: unifiedDesc.domain,
+            riskRank: unifiedDesc.riskRank,
+            httpPolicy: 'PHASE2_TIER_A_READ_ONLY_DEFAULT'
+          }, true);
+        }
+        try {
+          const execRes = await unifiedToolHub.executeTool({
+            name: unifiedDesc.name,
+            args: rawArgs,
+            requester: `mcp-http:${ctx.clientId || 'unknown'}`
+          });
+          return respondJson(execRes, !execRes.ok);
+        } catch (err) {
+          return respondJson({
+            status: 'FAILED',
+            reason: err?.message || 'unified_tool_execution_failed',
+            transport: 'http',
+            clientId: ctx.clientId,
+            tool: rawName
+          }, true);
+        }
+      }
+    }
+
     // 1. Exhaustive catalog classification (fail closed on unknown/malformed).
     const classified = normalizeToolCall(rawName, rawArgs);
     if (!classified.ok) {
@@ -1389,23 +1437,47 @@ function createGatewayRuntime({
       if (!Object.hasOwn(msg, 'id')) return null;
       if (msg.method === 'tools/list') {
         const baseReply = await forwardToChild(msg, ctx);
-        if (outboundMcpManager && typeof outboundMcpManager.listTools === 'function' && Array.isArray(baseReply?.result?.tools)) {
-          try {
-            const bridged = outboundMcpManager.listTools()
-              .filter(t => t && typeof t.serverId === 'string' && typeof t.name === 'string')
-              .map(t => ({
-                name: `mcp.${t.serverId}.${t.name}`,
-                description: `[Outbound MCP ${t.serverId}] ${t.description || ''}`.trim().slice(0, 200),
-                inputSchema: t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : { type: 'object', properties: {} }
-              }));
-            if (bridged.length > 0) {
-              return finalizeReply({
-                jsonrpc: '2.0',
-                id: msg.id,
-                result: { ...baseReply.result, tools: [...baseReply.result.tools, ...bridged] }
-              }, ctx);
-            }
-          } catch {}
+        if (Array.isArray(baseReply?.result?.tools)) {
+          let mergedTools = [...baseReply.result.tools];
+          const seenNames = new Set(mergedTools.map(t => t && t.name).filter(Boolean));
+          if (outboundMcpManager && typeof outboundMcpManager.listTools === 'function') {
+            try {
+              const bridged = outboundMcpManager.listTools()
+                .filter(t => t && typeof t.serverId === 'string' && typeof t.name === 'string')
+                .map(t => ({
+                  name: `mcp.${t.serverId}.${t.name}`,
+                  description: `[Outbound MCP ${t.serverId}] ${t.description || ''}`.trim().slice(0, 200),
+                  inputSchema: t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : { type: 'object', properties: {} }
+                }));
+              for (const b of bridged) {
+                if (!seenNames.has(b.name)) {
+                  seenNames.add(b.name);
+                  mergedTools.push(b);
+                }
+              }
+            } catch {}
+          }
+          if (unifiedToolHub && typeof unifiedToolHub.listTools === 'function') {
+            try {
+              for (const u of unifiedToolHub.listTools({ scope: 'all' })) {
+                if (u && typeof u.name === 'string' && !seenNames.has(u.name)) {
+                  seenNames.add(u.name);
+                  mergedTools.push({
+                    name: u.name,
+                    description: `[Maple ${u.domain}] ${u.description || ''}`.trim().slice(0, 220),
+                    inputSchema: u.inputSchema && typeof u.inputSchema === 'object' ? u.inputSchema : { type: 'object', properties: {} }
+                  });
+                }
+              }
+            } catch {}
+          }
+          if (mergedTools.length !== baseReply.result.tools.length) {
+            return finalizeReply({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: { ...baseReply.result, tools: mergedTools }
+            }, ctx);
+          }
         }
         return baseReply;
       }
@@ -1424,6 +1496,40 @@ function createGatewayRuntime({
       const rawName = typeof msg.params?.name === 'string' ? msg.params.name : '';
       const rawArgs = msg.params?.arguments ?? {};
       const canonical = projectAliases[rawName] || rawName;
+
+      // 0b. Unified Maple Tool Hub dispatch for internal control-center-agent.
+      if (unifiedToolHub && typeof unifiedToolHub.getToolDescriptor === 'function') {
+        const unifiedDesc = unifiedToolHub.getToolDescriptor(rawName);
+        if (unifiedDesc) {
+          const centralPolicy = authzEngine.evaluateCentralPolicy({ tool: rawName, args: rawArgs });
+          if (centralPolicy.decision === 'DENY') {
+            return respondJson({
+              status: 'DENIED',
+              decisionOutcome: 'DENY',
+              reason: centralPolicy.reason,
+              transport: 'control-center-agent',
+              clientId: ctx.clientId,
+              tool: rawName
+            }, true);
+          }
+          try {
+            const execRes = await unifiedToolHub.executeTool({
+              name: unifiedDesc.name,
+              args: rawArgs,
+              requester: `control-center-agent:${ctx.clientId || 'owner'}`
+            });
+            return respondJson(execRes, !execRes.ok);
+          } catch (err) {
+            return respondJson({
+              status: 'FAILED',
+              reason: err?.message || 'unified_tool_execution_failed',
+              transport: 'control-center-agent',
+              clientId: ctx.clientId,
+              tool: rawName
+            }, true);
+          }
+        }
+      }
 
       // 1. Exhaustive catalog classification (fail closed on unknown/malformed).
       const classified = normalizeToolCall(rawName, rawArgs);
@@ -1616,6 +1722,33 @@ function createGatewayRuntime({
       }
       if (msg.method === 'tools/call') {
         return handleHttpToolCall(msg, ctx);
+      }
+      if (msg.method === 'tools/list' && unifiedToolHub && typeof unifiedToolHub.listTools === 'function') {
+        const baseReply = await forwardToChild(msg, ctx);
+        if (Array.isArray(baseReply?.result?.tools)) {
+          const seen = new Set(baseReply.result.tools.map(t => t && t.name).filter(Boolean));
+          const extra = [];
+          try {
+            for (const u of unifiedToolHub.listTools({ scope: 'all' })) {
+              if (!u || typeof u.name !== 'string' || seen.has(u.name)) continue;
+              if (u.requiresApproval && !effectiveHttpDevWrites) continue;
+              seen.add(u.name);
+              extra.push({
+                name: u.name,
+                description: `[Maple ${u.domain}] ${u.description || ''}`.trim().slice(0, 220),
+                inputSchema: u.inputSchema && typeof u.inputSchema === 'object' ? u.inputSchema : { type: 'object', properties: {} }
+              });
+            }
+          } catch {}
+          if (extra.length > 0) {
+            return finalizeReply({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: { ...baseReply.result, tools: [...baseReply.result.tools, ...extra] }
+            }, ctx);
+          }
+        }
+        return baseReply;
       }
       return forwardToChild(msg, ctx);
     }
@@ -2008,6 +2141,10 @@ function createGatewayRuntime({
   function setOutboundMcpManager(mgr) {
     outboundMcpManager = mgr || null;
   }
+  let unifiedToolHub = null;
+  function setUnifiedToolHub(hub) {
+    unifiedToolHub = hub || null;
+  }
 
   const effectiveDurableJobsRoot = (typeof durableJobsRoot === 'string' && path.isAbsolute(durableJobsRoot))
     ? durableJobsRoot
@@ -2130,7 +2267,8 @@ function createGatewayRuntime({
     browserRoute,
     jobRoute: typeof longJob === 'function' ? longJob : (longJob && typeof longJob.handle === 'function' ? a => longJob.handle(a) : null),
     managedProcesses: typeof managedProcesses !== 'undefined' ? managedProcesses : null,
-    setOutboundMcpManager
+    setOutboundMcpManager,
+    setUnifiedToolHub
   });
 }
 

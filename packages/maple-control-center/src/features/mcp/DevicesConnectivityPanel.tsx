@@ -3,6 +3,7 @@ import {
   api,
   type ConnectivitySettings,
   type DevicePairingCodeRecord,
+  type LanEndpointRecord,
   type MobileApprovalRecord,
   type PairedDeviceRecord
 } from '../../api';
@@ -19,6 +20,7 @@ export function DevicesConnectivityPanel({
 }) {
   const [settings, setSettings] = useState<ConnectivitySettings | null>(null);
   const [devices, setDevices] = useState<PairedDeviceRecord[]>([]);
+  const [lanEndpoints, setLanEndpoints] = useState<LanEndpointRecord[]>([]);
   const [approvals, setApprovals] = useState<MobileApprovalRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -40,6 +42,7 @@ export function DevicesConnectivityPanel({
       setSettings(devRes.settings);
       setRelayUrlDraft(devRes.settings.remoteRelayUrl || '');
       setDevices(devRes.devices || []);
+      setLanEndpoints(devRes.lanEndpoints || []);
       setApprovals(aprRes.approvals || []);
     } catch (err) {
       onError(err);
@@ -143,7 +146,9 @@ export function DevicesConnectivityPanel({
   async function handleResolve(approvalId: string, decision: 'approved' | 'denied') {
     try {
       const res = await api.resolveApproval(approvalId, decision);
-      onInfo(`Marked approval ${decision}${res.receiptId ? ` (${res.receiptId})` : ''}.`);
+      const execStatus = res.approval?.executionStatus;
+      const execSuffix = execStatus ? ` · Auto-execution: ${execStatus}` : '';
+      onInfo(`Marked approval ${decision}${res.receiptId ? ` (${res.receiptId})` : ''}${execSuffix}.`);
       await load();
     } catch (err) {
       onError(err);
@@ -177,6 +182,28 @@ export function DevicesConnectivityPanel({
                   {settings.localWifiEnabled ? 'Enabled' : 'Disabled'}
                 </span>
               </div>
+              {lanEndpoints.length > 0 && (
+                <div className="section-stack" style={{ marginTop: 8, gap: 6 }}>
+                  <div className="muted" style={{ fontSize: 11.5 }}>Detected Local Wi-Fi / LAN Endpoints:</div>
+                  {lanEndpoints.slice(0, 3).map(ep => (
+                    <div key={ep.url} className="row-between" style={{ gap: 8 }}>
+                      <code className="mono" style={{ fontSize: 12 }}>
+                        {ep.url} <span className="muted">({ep.interface})</span>
+                      </code>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(ep.url);
+                          onInfo(`Copied LAN URL ${ep.url} to clipboard.`);
+                        }}
+                      >
+                        Copy URL
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div style={{ borderTop: '1px solid var(--border)', paddingTop: 10 }}>
@@ -231,10 +258,24 @@ export function DevicesConnectivityPanel({
           <div className="banner banner-info section-stack" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
             <div className="row-between">
               <strong>Single-Use Pairing Code (Expires in 5m)</strong>
-              <code className="mono" style={{ fontSize: 16, fontWeight: 700 }}>{pairing.code}</code>
+              <div className="row">
+                <code className="mono" style={{ fontSize: 16, fontWeight: 700 }}>{pairing.code}</code>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(pairing.qrPayload);
+                    onInfo('Copied QR pairing JSON payload for Maple Android.');
+                  }}
+                >
+                  Copy Pairing JSON
+                </button>
+              </div>
             </div>
             <div className="muted mono" style={{ fontSize: 12 }}>
-              {pairing.label} · {pairing.transport} · expires {new Date(pairing.expiresAt).toLocaleTimeString()}
+              {pairing.label} · {pairing.transport}
+              {pairing.endpoint ? ` · ${pairing.endpoint}` : ''}
+              {' · '}expires {new Date(pairing.expiresAt).toLocaleTimeString()}
             </div>
             <pre className="code-block" style={{ margin: 0 }}>{pairing.qrPayload}</pre>
           </div>
@@ -292,7 +333,14 @@ export function DevicesConnectivityPanel({
                     <div className="muted mono" style={{ fontSize: 12 }}>
                       Rank {apr.riskRank} · {apr.tool} · {apr.status.toUpperCase()}
                       {apr.receiptId ? ` · ${apr.receiptId}` : ''}
+                      {apr.executionStatus ? ` · Exec: ${apr.executionStatus}` : ''}
                     </div>
+                    {apr.executionSummary && (
+                      <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>
+                        {apr.executionSummary}
+                        {apr.executionReceiptId ? ` (${apr.executionReceiptId})` : ''}
+                      </div>
+                    )}
                   </div>
                   {apr.status === 'pending' && (
                     <div className="row">

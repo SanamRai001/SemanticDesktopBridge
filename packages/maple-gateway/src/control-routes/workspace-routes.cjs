@@ -183,7 +183,11 @@ function createWorkspaceRouteHandler({
       }
 
       if (p === '/api/v1/workflows' && method === 'GET') {
-        sendJson(res, 200, { ok: true, workflows: workflowScheduler.listWorkflows() });
+        sendJson(res, 200, {
+          ok: true,
+          workflows: workflowScheduler.listWorkflows(),
+          ticker: typeof workflowScheduler.getTickerStatus === 'function' ? workflowScheduler.getTickerStatus() : null
+        });
         return true;
       }
 

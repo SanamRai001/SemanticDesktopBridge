@@ -47,6 +47,8 @@ Domains:
   receipts <list|show|reconcile>
   prefs <list|set|forget>
   skills <list|show|save|from-task|history|delete>
+  agent <status|sessions|show|ask|approve|deny|delete>
+  tools <list|run>
   browser <status|action>
   desktop <status|action>
   audit <list|tail>
@@ -1272,6 +1274,162 @@ async function handleSurface(client, surface, args, flags, io) {
   throw Object.assign(new Error(`Unknown ${surface} subcommand: ${sub}`), { exitCode: EXIT.USAGE });
 }
 
+async function handleTools(client, args, flags, io) {
+  const sub = args[0] || 'list';
+  if (sub === 'list') {
+    const scope = flagString(flags, 'scope', 'all');
+    const domain = flagString(flags, 'domain', '');
+    const qs = new URLSearchParams();
+    if (scope) qs.set('scope', scope);
+    if (domain) qs.set('domain', domain);
+    const res = await client.request('GET', `/api/v1/tools/catalog?${qs.toString()}`);
+    emit(io, flags, res, () => formatTable(
+      [
+        { label: 'TOOL', get: t => t.name },
+        { label: 'DOMAIN', get: t => t.domain },
+        { label: 'RANK', get: t => `R${t.riskRank}` },
+        { label: 'MODE', get: t => (t.requiresApproval ? 'approval' : 'auto-read') },
+        { label: 'DESCRIPTION', get: t => String(t.description || '').slice(0, 60) }
+      ],
+      res.tools || []
+    ));
+    return;
+  }
+  if (sub === 'run') {
+    const toolName = args[1] || reqFlag(flags, 'tool', 'unified Maple tool name');
+    const rawArgs = flagString(flags, 'args', '{}');
+    let parsedArgs;
+    try {
+      parsedArgs = JSON.parse(rawArgs);
+    } catch {
+      throw Object.assign(new Error('Invalid JSON for --args'), { exitCode: EXIT.USAGE });
+    }
+    const approved = flagBool(flags, 'confirm') || flagBool(flags, 'yes');
+    const workspaceRoot = flagString(flags, 'repo') || flagString(flags, 'workspace') || undefined;
+    try {
+      const res = await client.request('POST', '/api/v1/tools/execute', {
+        tool: toolName,
+        args: parsedArgs,
+        approved,
+        ...(workspaceRoot ? { workspaceRoot } : {})
+      });
+      emit(io, flags, res, () => {
+        const out = res.result || res;
+        return `Tool '${toolName}' (${out.status || (res.ok ? 'OK' : 'FAILED')})${out.receiptId ? ` · receipt ${out.receiptId}` : ''}\n${JSON.stringify(out.data ?? out, null, 2)}`;
+      });
+    } catch (err) {
+      if (err.status === 409) {
+        throw Object.assign(
+          new Error(`Tool '${toolName}' requires owner approval (Risk Rank 2+). Re-run with --confirm to execute.`),
+          { exitCode: EXIT.POLICY_DENIED || EXIT.ERROR, status: 409 }
+        );
+      }
+      throw err;
+    }
+    return;
+  }
+  throw Object.assign(new Error(`Unknown tools subcommand: ${sub}`), { exitCode: EXIT.USAGE });
+}
+
+function formatAgentSessionHuman(session) {
+  const lines = [
+    `Session: ${session.sessionId} · ${session.title || 'Maple Agent'}`,
+    `Status: ${session.status} · Engine: ${session.activeEngine || session.engineMode} · Scope: ${session.scope}`
+  ];
+  const messages = session.messages || [];
+  for (const m of messages) {
+    if (m.role === 'user') {
+      lines.push(`\n[YOU] ${m.text || ''}`);
+    } else if (m.role === 'tool') {
+      lines.push(`  [TOOL ${m.tool}] ${m.error ? `ERROR: ${m.error}` : `${m.status || 'VERIFIED'}${m.receiptId ? ` (${m.receiptId})` : ''}`}`);
+    } else if (m.role === 'approval_request') {
+      lines.push(`  [APPROVAL PAUSED ${m.approvalId}] ${m.tool}: ${m.summary || ''}`);
+    } else if (m.role === 'assistant') {
+      lines.push(`\n[MAPLE] ${m.text || ''}`);
+    }
+  }
+  if (session.pendingApproval) {
+    const p = session.pendingApproval;
+    lines.push(
+      '',
+      `Pending approval: ${p.approvalId} (${p.tool}, Risk Rank ${p.riskRank})`,
+      `Summary: ${p.summary}`,
+      `Approve: maple agent approve ${session.sessionId} ${p.approvalId}`,
+      `Deny:    maple agent deny ${session.sessionId} ${p.approvalId}`
+    );
+  }
+  return lines.join('\n');
+}
+
+async function handleAgent(client, args, flags, io) {
+  const sub = args[0] || 'status';
+  if (sub === 'status') {
+    const res = await client.request('GET', '/api/v1/agent/status');
+    emit(io, flags, res, () => [
+      `Gemini primary: ${res.geminiConfigured ? `ready (${res.geminiModel})` : 'not configured'}`,
+      `Local fallback: ${res.localFallbackAvailable ? 'available' : 'unavailable'} · Default mode: ${res.defaultMode}`,
+      `Unified tools: ${res.toolCount}`
+    ].join('\n'));
+    return;
+  }
+  if (sub === 'sessions' || sub === 'list') {
+    const res = await client.request('GET', '/api/v1/agent/sessions');
+    emit(io, flags, res, () => formatTable(
+      [
+        { label: 'SESSION ID', get: s => s.sessionId },
+        { label: 'STATUS', get: s => s.hasPendingApproval ? 'WAITING_APPROVAL' : s.status },
+        { label: 'SCOPE', get: s => s.scope },
+        { label: 'MSGS', get: s => String(s.messageCount) },
+        { label: 'TITLE', get: s => String(s.title || '').slice(0, 48) }
+      ],
+      res.sessions || []
+    ));
+    return;
+  }
+  if (sub === 'show') {
+    const sid = args[1] || reqFlag(flags, 'session', 'agent session ID');
+    const res = await client.request('GET', `/api/v1/agent/sessions/${encodeURIComponent(sid)}`);
+    emit(io, flags, res, () => formatAgentSessionHuman(res.session));
+    return;
+  }
+  if (sub === 'ask') {
+    const text = args.slice(1).join(' ').trim() || flagString(flags, 'prompt') || flagString(flags, 'text');
+    if (!text) {
+      throw Object.assign(new Error('Prompt text is required. Example: maple agent ask "Summarize today"'), { exitCode: EXIT.USAGE });
+    }
+    const payload = {
+      text,
+      ...(flagString(flags, 'session') ? { sessionId: flagString(flags, 'session') } : {}),
+      ...(flagString(flags, 'engine') ? { engineMode: flagString(flags, 'engine') } : {}),
+      ...(flagString(flags, 'scope') ? { scope: flagString(flags, 'scope') } : {}),
+      ...(flagString(flags, 'repo') ? { activeRepoPath: flagString(flags, 'repo') } : {})
+    };
+    const res = await client.request('POST', '/api/v1/agent/ask', payload);
+    emit(io, flags, res, () => formatAgentSessionHuman(res.session));
+    return;
+  }
+  if (sub === 'approve' || sub === 'deny') {
+    const sid = args[1] || reqFlag(flags, 'session', 'agent session ID');
+    const approvalId = args[2] || reqFlag(flags, 'approval', 'pending approval ID');
+    const decision = sub === 'approve' ? 'approve' : 'deny';
+    const res = await client.request(
+      'POST',
+      `/api/v1/agent/sessions/${encodeURIComponent(sid)}/approvals/${encodeURIComponent(approvalId)}`,
+      { decision }
+    );
+    emit(io, flags, res, () => formatAgentSessionHuman(res.session));
+    return;
+  }
+  if (sub === 'delete') {
+    const sid = args[1] || reqFlag(flags, 'session', 'agent session ID');
+    await ensureConfirmed(`Delete agent session '${sid}'`, flags, io);
+    const res = await client.request('DELETE', `/api/v1/agent/sessions/${encodeURIComponent(sid)}`);
+    emit(io, flags, res, () => `Deleted agent session '${sid}'.`);
+    return;
+  }
+  throw Object.assign(new Error(`Unknown agent subcommand: ${sub}`), { exitCode: EXIT.USAGE });
+}
+
 async function runCli(argv, io = { stdout: process.stdout, stderr: process.stderr, stdin: process.stdin }) {
   const { positionals, flags } = parseArgv(argv);
   const domain = positionals[0];
@@ -1333,6 +1491,10 @@ async function runCli(argv, io = { stdout: process.stdout, stderr: process.stder
       await handlePrefs(client, positionals.slice(1), flags, io);
     } else if (domain === 'skills') {
       await handleSkills(client, positionals.slice(1), flags, io);
+    } else if (domain === 'tools') {
+      await handleTools(client, positionals.slice(1), flags, io);
+    } else if (domain === 'agent') {
+      await handleAgent(client, positionals.slice(1), flags, io);
     } else if (domain === 'browser' || domain === 'desktop') {
       await handleSurface(client, domain, positionals.slice(1), flags, io);
     } else if (domain === 'audit') {

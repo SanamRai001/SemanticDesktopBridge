@@ -80,7 +80,9 @@ function createPhase6RouteHandler({
       const body = await readJson(req, res);
       if (!body) return true;
       try {
-        const parsed = evolutionCapabilities.parseVoiceCommand({ transcript: body.transcript });
+        const parsed = typeof evolutionCapabilities.parseVoiceCommandSmart === 'function'
+          ? await evolutionCapabilities.parseVoiceCommandSmart({ transcript: body.transcript, useProvider: body.useProvider !== false })
+          : evolutionCapabilities.parseVoiceCommand({ transcript: body.transcript });
         sendJson(res, 200, { ok: true, ...parsed });
       } catch (err) {
         sendJson(res, 400, { error: scrubSecrets(err?.message || 'voice_parse_failed') });

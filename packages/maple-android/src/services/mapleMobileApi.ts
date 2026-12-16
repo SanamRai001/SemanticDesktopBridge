@@ -31,6 +31,9 @@ export interface MobileApprovalCard {
   resolvedAt: string | null;
   resolvedBy: string | null;
   resolutionNote: string | null;
+  executionStatus?: string | null;
+  executionReceiptId?: string | null;
+  executionSummary?: string | null;
 }
 
 export interface MobileReceiptEntry {
@@ -106,6 +109,68 @@ async function mobileFetch<T>(
   return parsed as T;
 }
 
+export interface MobileAgentEngineStatus {
+  geminiConfigured: boolean;
+  geminiModel: string;
+  localFallbackAvailable: boolean;
+  defaultMode: 'auto' | 'local';
+  toolCount: number;
+}
+
+export interface MobileAgentSessionSummary {
+  sessionId: string;
+  title: string;
+  engineMode: 'auto' | 'gemini' | 'local';
+  activeEngine: string | null;
+  scope: 'all' | 'coding' | 'personal';
+  status: string;
+  messageCount: number;
+  hasPendingApproval: boolean;
+  updatedAt: string;
+}
+
+export interface MobileAgentPendingApproval {
+  approvalId: string;
+  callId: string;
+  tool: string;
+  domain: string;
+  riskRank: number;
+  args: Record<string, unknown>;
+  summary: string;
+  createdAt: string;
+}
+
+export interface MobileAgentMessageItem {
+  id: string;
+  role: 'user' | 'assistant' | 'tool' | 'approval_request';
+  text?: string;
+  engine?: string | null;
+  tool?: string;
+  domain?: string;
+  riskRank?: number;
+  status?: string;
+  durationMs?: number;
+  receiptId?: string | null;
+  error?: string | null;
+  approvalId?: string;
+  summary?: string;
+  createdAt: string;
+}
+
+export interface MobileAgentSessionDetail {
+  sessionId: string;
+  title: string;
+  engineMode: 'auto' | 'gemini' | 'local';
+  activeEngine: string | null;
+  scope: 'all' | 'coding' | 'personal';
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: MobileAgentMessageItem[];
+  pendingApproval: MobileAgentPendingApproval | null;
+  lastError: string | null;
+}
+
 export const mapleMobileApi = {
   pairDevice(hostUrl: string, code: string, deviceName: string) {
     return mobileFetch<{
@@ -144,6 +209,69 @@ export const mapleMobileApi = {
       token,
       body: { snapshot }
     });
+  },
+
+  getAgentStatus(hostUrl: string, token: string) {
+    return mobileFetch<{ ok: boolean } & MobileAgentEngineStatus>(
+      hostUrl,
+      '/api/v1/mobile/agent/status',
+      { token }
+    );
+  },
+
+  listAgentSessions(hostUrl: string, token: string) {
+    return mobileFetch<{ ok: boolean; sessions: MobileAgentSessionSummary[] }>(
+      hostUrl,
+      '/api/v1/mobile/agent/sessions',
+      { token }
+    );
+  },
+
+  getAgentSession(hostUrl: string, token: string, sessionId: string) {
+    return mobileFetch<{ ok: boolean; session: MobileAgentSessionDetail }>(
+      hostUrl,
+      `/api/v1/mobile/agent/sessions/${encodeURIComponent(sessionId)}`,
+      { token }
+    );
+  },
+
+  askAgent(
+    hostUrl: string,
+    token: string,
+    payload: {
+      text: string;
+      sessionId?: string | null;
+      scope?: 'all' | 'coding' | 'personal';
+      engineMode?: 'auto' | 'gemini' | 'local';
+    }
+  ) {
+    return mobileFetch<{ ok: boolean; session: MobileAgentSessionDetail }>(
+      hostUrl,
+      '/api/v1/mobile/agent/ask',
+      {
+        method: 'POST',
+        token,
+        body: payload
+      }
+    );
+  },
+
+  resolveAgentApproval(
+    hostUrl: string,
+    token: string,
+    sessionId: string,
+    approvalId: string,
+    decision: 'approved' | 'denied'
+  ) {
+    return mobileFetch<{ ok: boolean; session: MobileAgentSessionDetail }>(
+      hostUrl,
+      `/api/v1/mobile/agent/sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(approvalId)}`,
+      {
+        method: 'POST',
+        token,
+        body: { decision }
+      }
+    );
   },
 
   askHost(
@@ -189,6 +317,7 @@ export const mapleMobileApi = {
     return mobileFetch<{
       ok: boolean;
       approval: MobileApprovalCard;
+      executionResult?: Record<string, unknown> | null;
     }>(hostUrl, `/api/v1/mobile/approvals/${encodeURIComponent(approvalId)}/resolve`, {
       method: 'POST',
       token,

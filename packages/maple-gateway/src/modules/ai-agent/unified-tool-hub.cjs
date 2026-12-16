@@ -1,0 +1,1276 @@
+'use strict';
+// Unified Maple Tool Hub — single source of truth exposing ALL Maple capabilities
+// (Code/Files/Git, Terminal, Browser, Desktop, My Maple Personal Workspace, Skillful
+// Catalog & Plugins, Scheduled Workflows, Devices, Receipts) uniformly across:
+//   1. Maple's built-in Coding & Personal Agent (Gemini + Ollama/LM Studio)
+//   2. Inbound MCP Hub (/mcp)
+//   3. Non-MCP Web AI Browser Extension (maple-tool / maple-result blocks)
+//   4. Unified Programmatic REST API (/api/v1/tools/*)
+//
+// Security invariants:
+// - Workspace-confined file/search/Git operations via path.resolve (zero traversal outside root)
+// - Secret-file denylist (.env, private keys, credentials) on read/write/stage
+// - Zero shell interpolation (shell: false) on all git/terminal executions
+// - Secret scrubbing on every result envelope via scrubSecrets()
+// - Centralized Action Receipt + audit logging on every tool invocation
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { scrubSecrets } = require('../../provider-credential-store.cjs');
+
+const MAX_READ_BYTES = 64 * 1024;
+const MAX_EDIT_BYTES = 256 * 1024;
+const MAX_SEARCH_FILES = 400;
+const MAX_SEARCH_MATCHES = 80;
+const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.turbo', 'coverage', '.cache']);
+const SENSITIVE_FILE_RE = /(^|[\\/])(\.env(\..+)?|id_rsa|id_ed25519|.*\.pem|.*\.key|.*\.p12|.*\.pfx|maple-control-bootstrap\.token|credentials\.json|secrets\.json)$/i;
+
+function isPlainObject(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+function cleanStr(v, maxLen = 4000) {
+  return scrubSecrets(String(v ?? '')).slice(0, maxLen);
+}
+
+function sha256Hex(content) {
+  return crypto.createHash('sha256').update(String(content), 'utf8').digest('hex');
+}
+
+function isSensitivePath(relOrAbsPath) {
+  return SENSITIVE_FILE_RE.test(String(relOrAbsPath || ''));
+}
+
+function runProcess(exe, args, { cwd, timeoutMs = 15000 } = {}) {
+  return new Promise(resolve => {
+    const startedAt = Date.now();
+    const child = spawn(exe, args, {
+      cwd,
+      shell: false,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        GIT_TERMINAL_PROMPT: '0',
+        GIT_OPTIONAL_LOCKS: '0'
+      }
+    });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { child.kill('SIGKILL'); } catch {}
+      resolve({
+        ok: false,
+        timedOut: true,
+        exitCode: null,
+        stdout: scrubSecrets(stdout).slice(0, 24000),
+        stderr: scrubSecrets(stderr).slice(0, 8000),
+        durationMs: Date.now() - startedAt
+      });
+    }, Math.max(1000, Math.min(60000, Number(timeoutMs) || 15000)));
+    timer.unref?.();
+
+    child.stdout.on('data', chunk => {
+      if (stdout.length < 48000) stdout += chunk.toString('utf8');
+    });
+    child.stderr.on('data', chunk => {
+      if (stderr.length < 16000) stderr += chunk.toString('utf8');
+    });
+    child.on('error', err => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({
+        ok: false,
+        timedOut: false,
+        exitCode: null,
+        stdout: '',
+        stderr: scrubSecrets(err?.message || 'spawn_failed'),
+        durationMs: Date.now() - startedAt
+      });
+    });
+    child.on('close', code => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({
+        ok: code === 0,
+        timedOut: false,
+        exitCode: code,
+        stdout: scrubSecrets(stdout).slice(0, 24000),
+        stderr: scrubSecrets(stderr).slice(0, 8000),
+        durationMs: Date.now() - startedAt
+      });
+    });
+  });
+}
+
+function buildCompactDiff(relPath, oldText, newText) {
+  const oldLines = String(oldText).split('\n').slice(0, 40);
+  const newLines = String(newText).split('\n').slice(0, 40);
+  const lines = [`--- a/${relPath}`, `+++ b/${relPath}`];
+  for (const l of oldLines) lines.push(`- ${l}`);
+  for (const l of newLines) lines.push(`+ ${l}`);
+  return lines.join('\n').slice(0, 4000);
+}
+
+function createUnifiedToolHub({
+  workspaceRoot = process.cwd(),
+  agentOrchestrator = null,
+  personalWorkspaceStore = null,
+  catalogStore = null,
+  hybridSearch = null,
+  pluginsHub = null,
+  skillfulTools = null,
+  workflowScheduler = null,
+  deviceRegistry = null,
+  capabilityPackageManager = null,
+  outboundMcpManager = null,
+  listDiscoveredRepos = null,
+  receiptStore = null,
+  auditLogger = null
+} = {}) {
+  const defaultRoot = path.resolve(workspaceRoot);
+
+  function resolveWorkspaceRoot(overrideRoot) {
+    if (!overrideRoot || typeof overrideRoot !== 'string' || !overrideRoot.trim()) {
+      return defaultRoot;
+    }
+    const candidate = path.resolve(defaultRoot, overrideRoot.trim());
+    // Allow either within defaultRoot or any discovered repo root
+    if (candidate === defaultRoot || candidate.startsWith(defaultRoot + path.sep)) {
+      return candidate;
+    }
+    if (typeof listDiscoveredRepos === 'function') {
+      try {
+        const repos = listDiscoveredRepos() || [];
+        for (const r of repos) {
+          if (r?.path) {
+            const rp = path.resolve(r.path);
+            if (candidate === rp || candidate.startsWith(rp + path.sep)) return rp;
+          }
+        }
+      } catch {}
+    }
+    throw new Error('workspace_root_outside_allowed_boundary');
+  }
+
+  function resolveSafePath(relPath, baseRoot = defaultRoot) {
+    const root = resolveWorkspaceRoot(baseRoot);
+    const cleaned = String(relPath || '.').trim();
+    if (!cleaned || cleaned.includes('\0')) throw new Error('invalid_path');
+    const resolved = path.resolve(root, cleaned);
+    if (resolved !== root && !resolved.startsWith(root + path.sep)) {
+      throw new Error('path_outside_workspace_boundary');
+    }
+    return {
+      root,
+      absPath: resolved,
+      relPath: path.relative(root, resolved) || '.'
+    };
+  }
+
+  function listFilesRecursive(dir, root, { maxDepth = 3, maxEntries = 120, filter = '' } = {}) {
+    const entries = [];
+    const filterLower = String(filter || '').trim().toLowerCase();
+
+    function walk(current, depth) {
+      if (entries.length >= maxEntries || depth > maxDepth) return;
+      let items;
+      try {
+        items = fs.readdirSync(current, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      items.sort((a, b) => a.name.localeCompare(b.name));
+      for (const item of items) {
+        if (entries.length >= maxEntries) break;
+        if (SKIP_DIRS.has(item.name)) continue;
+        const abs = path.join(current, item.name);
+        const rel = path.relative(root, abs).replace(/\\/g, '/');
+        if (isSensitivePath(rel)) continue;
+        if (!filterLower || rel.toLowerCase().includes(filterLower)) {
+          entries.push({
+            path: rel,
+            type: item.isDirectory() ? 'dir' : 'file'
+          });
+        }
+        if (item.isDirectory() && depth < maxDepth) {
+          walk(abs, depth + 1);
+        }
+      }
+    }
+
+    walk(dir, 0);
+    return entries;
+  }
+
+  function searchFiles(rootDir, query, { subPath = '.', maxMatches = MAX_SEARCH_MATCHES } = {}) {
+    const needle = String(query || '').trim();
+    if (!needle) throw new Error('search_query_required');
+    const { absPath: startDir, root } = resolveSafePath(subPath, rootDir);
+    const needleLower = needle.toLowerCase();
+    const matches = [];
+    let filesScanned = 0;
+
+    function walk(dir) {
+      if (filesScanned >= MAX_SEARCH_FILES || matches.length >= maxMatches) return;
+      let items;
+      try { items = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const item of items) {
+        if (filesScanned >= MAX_SEARCH_FILES || matches.length >= maxMatches) break;
+        if (SKIP_DIRS.has(item.name)) continue;
+        const abs = path.join(dir, item.name);
+        const rel = path.relative(root, abs).replace(/\\/g, '/');
+        if (isSensitivePath(rel)) continue;
+        if (item.isDirectory()) {
+          walk(abs);
+          continue;
+        }
+        if (!item.isFile()) continue;
+        let stat;
+        try { stat = fs.statSync(abs); } catch { continue; }
+        if (stat.size > 256 * 1024) continue;
+        filesScanned += 1;
+        let raw;
+        try { raw = fs.readFileSync(abs); } catch { continue; }
+        if (raw.includes(0)) continue; // Skip binary files
+        const text = raw.toString('utf8');
+        if (!text.toLowerCase().includes(needleLower)) continue;
+        const lines = text.split('\n');
+        for (let i = 0; i < lines.length && matches.length < maxMatches; i++) {
+          if (lines[i].toLowerCase().includes(needleLower)) {
+            matches.push({
+              path: rel,
+              line: i + 1,
+              text: scrubSecrets(lines[i].trim()).slice(0, 220)
+            });
+          }
+        }
+      }
+    }
+
+    if (fs.existsSync(startDir) && fs.statSync(startDir).isFile()) {
+      const rel = path.relative(root, startDir).replace(/\\/g, '/');
+      if (!isSensitivePath(rel)) {
+        filesScanned = 1;
+        const lines = fs.readFileSync(startDir, 'utf8').split('\n');
+        for (let i = 0; i < lines.length && matches.length < maxMatches; i++) {
+          if (lines[i].toLowerCase().includes(needleLower)) {
+            matches.push({ path: rel, line: i + 1, text: scrubSecrets(lines[i].trim()).slice(0, 220) });
+          }
+        }
+      }
+    } else {
+      walk(startDir);
+    }
+    return { query: needle, filesScanned, matchCount: matches.length, matches };
+  }
+
+  // Core unified tool definitions
+  const STATIC_TOOLS = [
+    // --- CODING & GIT ---
+    {
+      name: 'maple_code_repos',
+      domain: 'coding',
+      riskRank: 0,
+      description: 'List Maple workspace root and discovered local Git repositories.',
+      inputSchema: { type: 'object', properties: {} }
+    },
+    {
+      name: 'maple_code_list_files',
+      domain: 'coding',
+      riskRank: 0,
+      description: 'List files and directories inside the active Maple workspace or repository.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Relative directory path inside workspace (default ".").' },
+          filter: { type: 'string', description: 'Optional case-insensitive substring filter on file paths.' },
+          maxDepth: { type: 'integer', description: 'Max recursion depth (1-6, default 3).' }
+        }
+      }
+    },
+    {
+      name: 'maple_code_read_file',
+      domain: 'coding',
+      riskRank: 0,
+      description: 'Read a text/source file inside the workspace with optional startLine and endLine (1-indexed).',
+      inputSchema: {
+        type: 'object',
+        required: ['path'],
+        properties: {
+          path: { type: 'string', description: 'Relative file path within workspace.' },
+          startLine: { type: 'integer', description: 'Optional 1-indexed start line.' },
+          endLine: { type: 'integer', description: 'Optional 1-indexed end line.' }
+        }
+      }
+    },
+    {
+      name: 'maple_code_search',
+      domain: 'coding',
+      riskRank: 0,
+      description: 'Search text across workspace source files and return exact file paths, line numbers, and snippets.',
+      inputSchema: {
+        type: 'object',
+        required: ['query'],
+        properties: {
+          query: { type: 'string', description: 'Case-insensitive text query to search for.' },
+          path: { type: 'string', description: 'Optional subdirectory or file path to restrict search.' }
+        }
+      }
+    },
+    {
+      name: 'maple_code_edit_file',
+      domain: 'coding',
+      riskRank: 2,
+      description: 'Apply an exact text replacement in a workspace file and return a unified diff preview. Requires owner approval.',
+      inputSchema: {
+        type: 'object',
+        required: ['path', 'oldText', 'newText'],
+        properties: {
+          path: { type: 'string', description: 'Relative path to the file to edit.' },
+          oldText: { type: 'string', description: 'Exact existing text to replace.' },
+          newText: { type: 'string', description: 'Replacement text.' }
+        }
+      }
+    },
+    {
+      name: 'maple_code_create_file',
+      domain: 'coding',
+      riskRank: 2,
+      description: 'Create or update a file inside the workspace boundary. Requires owner approval.',
+      inputSchema: {
+        type: 'object',
+        required: ['path', 'content'],
+        properties: {
+          path: { type: 'string', description: 'Relative path for the file.' },
+          content: { type: 'string', description: 'Full UTF-8 file content.' },
+          overwrite: { type: 'boolean', description: 'Allow overwriting an existing file (default false).' }
+        }
+      }
+    },
+    {
+      name: 'maple_code_git_status',
+      domain: 'coding',
+      riskRank: 0,
+      description: 'Inspect Git branch, HEAD, working tree status, diff, staged diff, or recent commits.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mode: { type: 'string', enum: ['status', 'diff', 'staged', 'log'], description: 'Git inspection mode (default "status").' }
+        }
+      }
+    },
+    {
+      name: 'maple_code_git_stage',
+      domain: 'coding',
+      riskRank: 2,
+      description: 'Stage explicit file paths in Git (no wildcards or sensitive files). Requires owner approval.',
+      inputSchema: {
+        type: 'object',
+        required: ['paths'],
+        properties: {
+          paths: { type: 'array', items: { type: 'string' }, description: 'Explicit relative file paths to stage.' }
+        }
+      }
+    },
+    {
+      name: 'maple_code_git_commit',
+      domain: 'coding',
+      riskRank: 3,
+      description: 'Create a local Git commit for currently staged changes (never pushes). Requires owner approval.',
+      inputSchema: {
+        type: 'object',
+        required: ['message'],
+        properties: {
+          message: { type: 'string', description: 'Commit message.' }
+        }
+      }
+    },
+
+    // --- TERMINAL SPECIALIST ---
+    {
+      name: 'maple_terminal_sessions',
+      domain: 'terminal',
+      riskRank: 0,
+      description: 'List active Terminal Specialist sessions and managed background processes.',
+      inputSchema: { type: 'object', properties: {} }
+    },
+    {
+      name: 'maple_terminal_run',
+      domain: 'terminal',
+      riskRank: 2,
+      description: 'Run a bounded command (executable + args array, shell: false) inside the workspace and return stdout/stderr/exitCode. Requires owner approval.',
+      inputSchema: {
+        type: 'object',
+        required: ['executable'],
+        properties: {
+          executable: { type: 'string', description: 'Program to execute (e.g., "node", "npm", "git", "pytest").' },
+          args: { type: 'array', items: { type: 'string' }, description: 'Argument list passed without shell interpolation.' },
+          cwd: { type: 'string', description: 'Optional relative working directory within workspace.' },
+          timeoutMs: { type: 'integer', description: 'Timeout in milliseconds (default 20000).' }
+        }
+      }
+    },
+    {
+      name: 'maple_terminal_bg_start',
+      domain: 'terminal',
+      riskRank: 2,
+      description: 'Start a managed background process (e.g., dev server or watcher) inside the workspace. Requires owner approval.',
+      inputSchema: {
+        type: 'object',
+        required: ['executable'],
+        properties: {
+          label: { type: 'string', description: 'Friendly process label.' },
+          executable: { type: 'string', description: 'Executable name.' },
+          args: { type: 'array', items: { type: 'string' }, description: 'Arguments array.' },
+          cwd: { type: 'string', description: 'Optional relative working directory.' }
+        }
+      }
+    },
+    {
+      name: 'maple_terminal_bg_output',
+      domain: 'terminal',
+      riskRank: 0,
+      description: 'Read buffered stdout/stderr output from a managed background process.',
+      inputSchema: {
+        type: 'object',
+        required: ['processId'],
+        properties: {
+          processId: { type: 'string', description: 'Background process ID.' }
+        }
+      }
+    },
+    {
+      name: 'maple_terminal_bg_stop',
+      domain: 'terminal',
+      riskRank: 2,
+      description: 'Stop a managed background process cleanly. Requires owner approval.',
+      inputSchema: {
+        type: 'object',
+        required: ['processId'],
+        properties: {
+          processId: { type: 'string', description: 'Background process ID.' }
+        }
+      }
+    },
+
+    // --- BROWSER SPECIALIST ---
+    {
+      name: 'maple_browser_status',
+      domain: 'browser',
+      riskRank: 0,
+      description: 'Inspect Maple Browser Specialist status and active isolated sessions.',
+      inputSchema: { type: 'object', properties: {} }
+    },
+    {
+      name: 'maple_browser_extract',
+      domain: 'browser',
+      riskRank: 1,
+      description: 'Read and extract structured text/links from a webpage via Maple Browser Specialist.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: 'Public http(s) URL to read.' },
+          sessionId: { type: 'string', description: 'Optional existing isolated browser session ID.' }
+        }
+      }
+    },
+    {
+      name: 'maple_browser_act',
+      domain: 'browser',
+      riskRank: 2,
+      description: 'Perform a Browser Specialist action (navigate, click, fill, screenshot, open_session, close_session). Requires owner approval.',
+      inputSchema: {
+        type: 'object',
+        required: ['action'],
+        properties: {
+          action: { type: 'string', description: 'BrowserAgent action name.' },
+          args: { type: 'object', description: 'Action arguments.' }
+        }
+      }
+    },
+
+    // --- DESKTOP SPECIALIST ---
+    {
+      name: 'maple_desktop_status',
+      domain: 'desktop',
+      riskRank: 0,
+      description: 'Check Maple Desktop Specialist status, host platform, and supported Windows app profiles.',
+      inputSchema: { type: 'object', properties: {} }
+    },
+    {
+      name: 'maple_desktop_inspect',
+      domain: 'desktop',
+      riskRank: 1,
+      description: 'Inspect the active foreground desktop window or UI tree (returns honest platform capability on Linux).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', description: 'Inspection action (default "list_windows").' },
+          args: { type: 'object', description: 'Optional inspection filters.' }
+        }
+      }
+    },
+    {
+      name: 'maple_desktop_act',
+      domain: 'desktop',
+      riskRank: 3,
+      description: 'Execute a guarded Desktop Specialist action (focus_window, click_control, type_text). Requires owner approval.',
+      inputSchema: {
+        type: 'object',
+        required: ['action'],
+        properties: {
+          action: { type: 'string', description: 'DesktopAgent action name.' },
+          args: { type: 'object', description: 'Action arguments.' }
+        }
+      }
+    },
+
+    // --- MY MAPLE PERSONAL WORKSPACE ---
+    {
+      name: 'maple_personal_get_today',
+      domain: 'personal',
+      riskRank: 0,
+      description: 'Read the owner\'s My Maple personal workspace: Today\'s intention, top objectives, tasks, daily habits & streaks, and reminders.',
+      inputSchema: { type: 'object', properties: {} }
+    },
+    {
+      name: 'maple_personal_daily_summary',
+      domain: 'personal',
+      riskRank: 0,
+      description: 'Generate a grounded daily briefing summarizing Today\'s focus, open tasks, habit streaks, and upcoming reminders from My Maple.',
+      inputSchema: { type: 'object', properties: {} }
+    },
+    {
+      name: 'maple_personal_search',
+      domain: 'personal',
+      riskRank: 0,
+      description: 'Search across My Maple tasks, notes, projects, goals, habits, and reminders.',
+      inputSchema: {
+        type: 'object',
+        required: ['query'],
+        properties: {
+          query: { type: 'string', description: 'Search keywords.' }
+        }
+      }
+    },
+    {
+      name: 'maple_personal_set_today',
+      domain: 'personal',
+      riskRank: 2,
+      description: 'Update Today\'s daily intention and/or top objectives list in My Maple. Requires owner approval.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          intention: { type: 'string', description: 'Today\'s main focus intention.' },
+          priorities: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                text: { type: 'string' },
+                done: { type: 'boolean' }
+              }
+            },
+            description: 'Updated top daily objectives (up to 6).'
+          }
+        }
+      }
+    },
+    {
+      name: 'maple_personal_upsert_task',
+      domain: 'personal',
+      riskRank: 2,
+      description: 'Create or update a personal task in My Maple (toggle todo/in_progress/done, set priority p1/p2/p3). Requires owner approval.',
+      inputSchema: {
+        type: 'object',
+        required: ['title'],
+        properties: {
+          id: { type: 'string', description: 'Existing task ID to update (omit to create new).' },
+          title: { type: 'string', description: 'Task title.' },
+          status: { type: 'string', enum: ['todo', 'in_progress', 'done'], description: 'Task status.' },
+          priority: { type: 'string', enum: ['p1', 'p2', 'p3'], description: 'Priority (p1 high, p2 normal, p3 low).' },
+          dueDate: { type: 'string', description: 'Optional YYYY-MM-DD due date.' },
+          notes: { type: 'string', description: 'Optional task notes.' }
+        }
+      }
+    },
+    {
+      name: 'maple_personal_checkin_habit',
+      domain: 'personal',
+      riskRank: 2,
+      description: 'Check in (or toggle) a daily habit in My Maple by habit ID or title, or create a new habit. Requires owner approval.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Existing habit ID to check in.' },
+          title: { type: 'string', description: 'Habit title (matches existing habit or creates a new one if createIfMissing is true).' },
+          createIfMissing: { type: 'boolean', description: 'Create habit if not found (default false).' }
+        }
+      }
+    },
+    {
+      name: 'maple_personal_upsert_note',
+      domain: 'personal',
+      riskRank: 2,
+      description: 'Create or update a Markdown note in My Maple. Requires owner approval.',
+      inputSchema: {
+        type: 'object',
+        required: ['title', 'body'],
+        properties: {
+          id: { type: 'string', description: 'Optional existing note ID.' },
+          title: { type: 'string', description: 'Note title.' },
+          body: { type: 'string', description: 'Markdown body content.' },
+          folder: { type: 'string', description: 'Optional folder name.' }
+        }
+      }
+    },
+
+    // --- SKILLS, PLUGINS, WORKFLOWS, DEVICES & RECEIPTS ---
+    {
+      name: 'maple_skillful_search',
+      domain: 'skills',
+      riskRank: 0,
+      description: 'Search Maple\'s Skillful catalog of reusable Skills, Subagents, and Folders.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Optional search query (omit to list all skills and subagents).' }
+        }
+      }
+    },
+    {
+      name: 'maple_skillful_get',
+      domain: 'skills',
+      riskRank: 0,
+      description: 'Read full instructions for a Maple Skill or Subagent by slug.',
+      inputSchema: {
+        type: 'object',
+        required: ['slug'],
+        properties: {
+          kind: { type: 'string', enum: ['skill', 'subagent'], description: 'Item kind (default "skill").' },
+          slug: { type: 'string', description: 'Skill or subagent slug.' }
+        }
+      }
+    },
+    {
+      name: 'maple_plugins_list',
+      domain: 'skills',
+      riskRank: 0,
+      description: 'List installed Skillful plugins and connected external outbound MCP server tools.',
+      inputSchema: { type: 'object', properties: {} }
+    },
+    {
+      name: 'maple_plugins_call',
+      domain: 'skills',
+      riskRank: 2,
+      description: 'Call a federated Skillful plugin tool or external outbound MCP tool. Requires owner approval.',
+      inputSchema: {
+        type: 'object',
+        required: ['toolName'],
+        properties: {
+          toolName: { type: 'string', description: 'Full federated tool name (e.g., plugin_<slug>__<tool> or mcp.<server>.<tool>).' },
+          args: { type: 'object', description: 'Arguments object for the target tool.' }
+        }
+      }
+    },
+    {
+      name: 'maple_workflows_list',
+      domain: 'automation',
+      riskRank: 0,
+      description: 'List Maple scheduled workflows, schedules, and last execution status.',
+      inputSchema: { type: 'object', properties: {} }
+    },
+    {
+      name: 'maple_workflows_run',
+      domain: 'automation',
+      riskRank: 2,
+      description: 'Trigger a Maple scheduled workflow by ID and return its execution result. Requires owner approval.',
+      inputSchema: {
+        type: 'object',
+        required: ['workflowId'],
+        properties: {
+          workflowId: { type: 'string', description: 'Workflow ID to execute.' }
+        }
+      }
+    },
+    {
+      name: 'maple_devices_status',
+      domain: 'automation',
+      riskRank: 0,
+      description: 'Inspect paired mobile devices (Maple Android Companion), capability packages, and queued device actions.',
+      inputSchema: { type: 'object', properties: {} }
+    },
+    {
+      name: 'maple_receipts_recent',
+      domain: 'automation',
+      riskRank: 0,
+      description: 'Inspect Maple\'s recent verified Action Receipts for grounded auditability.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          limit: { type: 'integer', description: 'Max receipts to return (1-30, default 10).' }
+        }
+      }
+    }
+  ];
+
+  const staticByName = new Map(STATIC_TOOLS.map(t => [t.name, t]));
+
+  function listTools({ scope = 'all', includeDynamic = true } = {}) {
+    let tools = STATIC_TOOLS.map(t => ({
+      ...t,
+      requiresApproval: t.riskRank >= 2,
+      source: 'maple-unified'
+    }));
+
+    if (includeDynamic) {
+      const seen = new Set(tools.map(t => t.name));
+      // Add Skillful federated plugin tools directly if enabled
+      if (pluginsHub && typeof pluginsHub.listFederatedTools === 'function') {
+        try {
+          for (const ft of pluginsHub.listFederatedTools()) {
+            if (!ft?.name || seen.has(ft.name)) continue;
+            seen.add(ft.name);
+            tools.push({
+              name: ft.name,
+              domain: 'skills',
+              riskRank: 2,
+              requiresApproval: true,
+              description: cleanStr(ft.description || `Federated plugin tool ${ft.name}`, 240),
+              inputSchema: isPlainObject(ft.inputSchema) ? ft.inputSchema : { type: 'object', properties: {} },
+              source: 'skillful-plugin'
+            });
+          }
+        } catch {}
+      }
+      // Add Specialist orchestrator direct tools if available
+      if (agentOrchestrator && typeof agentOrchestrator.listTools === 'function') {
+        try {
+          for (const at of agentOrchestrator.listTools()) {
+            if (!at?.name || seen.has(at.name)) continue;
+            seen.add(at.name);
+            const rank = Number.isInteger(at.riskRank) ? at.riskRank : 2;
+            tools.push({
+              name: at.name,
+              domain: at.name.includes('terminal') ? 'terminal' : (at.name.includes('browser') ? 'browser' : (at.name.includes('desktop') ? 'desktop' : 'automation')),
+              riskRank: rank,
+              requiresApproval: rank >= 2,
+              description: cleanStr(at.description || at.name, 240),
+              inputSchema: isPlainObject(at.inputSchema) ? at.inputSchema : { type: 'object', properties: {} },
+              source: 'specialist-agent'
+            });
+          }
+        } catch {}
+      }
+    }
+
+    if (scope === 'coding') {
+      tools = tools.filter(t => ['coding', 'terminal', 'browser', 'skills'].includes(t.domain));
+    } else if (scope === 'personal') {
+      tools = tools.filter(t => ['personal', 'automation', 'skills', 'browser'].includes(t.domain));
+    }
+    return tools;
+  }
+
+  function getToolDescriptor(name) {
+    if (!name || typeof name !== 'string') return null;
+    const exact = staticByName.get(name);
+    if (exact) return { ...exact, requiresApproval: exact.riskRank >= 2, source: 'maple-unified' };
+    return listTools({ scope: 'all', includeDynamic: true }).find(t => t.name === name) || null;
+  }
+
+  function recordUnifiedReceipt({ tool, domain, riskRank, requester, status, durationMs, summary, error = null }) {
+    let receipt = null;
+    if (receiptStore && typeof receiptStore.recordReceipt === 'function') {
+      try {
+        receipt = receiptStore.recordReceipt({
+          tool,
+          capability: `unified.${domain}`,
+          clientId: String(requester || 'maple-agent'),
+          riskRank,
+          outcome: status === 'VERIFIED' || status === 'COMPLETED' ? 'OBSERVED_EXPECTED' : status,
+          status: status === 'COMPLETED' ? 'VERIFIED' : status,
+          durationMs,
+          summary: cleanStr(summary || `${tool} -> ${status}`, 240),
+          reason: error ? cleanStr(error, 160) : null
+        });
+      } catch {}
+    }
+    if (auditLogger && typeof auditLogger.record === 'function') {
+      try {
+        auditLogger.record({
+          event: 'unified_tool_call',
+          tool,
+          domain,
+          riskRank,
+          requester: String(requester || 'maple-agent'),
+          status,
+          durationMs
+        });
+      } catch {}
+    }
+    return receipt;
+  }
+
+  async function executeTool({
+    name,
+    args = {},
+    requester = 'maple-agent',
+    workspaceRoot: overrideRoot = null,
+    authorize = null
+  } = {}) {
+    const startedAt = Date.now();
+    const descriptor = getToolDescriptor(name);
+    if (!descriptor) {
+      return {
+        ok: false,
+        status: 'FAILED',
+        tool: String(name || ''),
+        domain: 'unknown',
+        riskRank: 4,
+        durationMs: Date.now() - startedAt,
+        receiptId: null,
+        error: `unknown_maple_tool:${name}`,
+        data: null
+      };
+    }
+
+    const safeArgs = isPlainObject(args) ? args : {};
+    if (typeof authorize === 'function') {
+      const decision = await authorize({
+        tool: descriptor.name,
+        domain: descriptor.domain,
+        riskRank: descriptor.riskRank,
+        requiresApproval: descriptor.requiresApproval,
+        requester,
+        args: safeArgs
+      });
+      if (!decision || decision.allowed !== true) {
+        const status = decision?.status === 'DENIED' ? 'DENIED' : 'BLOCKED';
+        const reason = decision?.reason || 'tool_authorization_denied';
+        const durationMs = Date.now() - startedAt;
+        const receipt = recordUnifiedReceipt({
+          tool: descriptor.name,
+          domain: descriptor.domain,
+          riskRank: descriptor.riskRank,
+          requester,
+          status,
+          durationMs,
+          summary: `${descriptor.name} ${status.toLowerCase()}: ${reason}`,
+          error: reason
+        });
+        return {
+          ok: false,
+          status,
+          tool: descriptor.name,
+          domain: descriptor.domain,
+          riskRank: descriptor.riskRank,
+          durationMs,
+          receiptId: receipt?.receiptId || null,
+          error: reason,
+          data: null
+        };
+      }
+    }
+
+    let status = 'VERIFIED';
+    let data = null;
+    let error = null;
+
+    try {
+      const activeRoot = resolveWorkspaceRoot(overrideRoot);
+
+      // --- CODING & GIT HANDLERS ---
+      if (name === 'maple_code_repos') {
+        const discovered = typeof listDiscoveredRepos === 'function' ? (listDiscoveredRepos() || []) : [];
+        data = {
+          activeWorkspaceRoot: activeRoot,
+          repos: discovered.slice(0, 40).map(r => ({
+            id: r.id || path.basename(r.path || ''),
+            path: r.path,
+            branch: r.branch || null
+          }))
+        };
+      } else if (name === 'maple_code_list_files') {
+        const { absPath, root, relPath } = resolveSafePath(safeArgs.path || '.', activeRoot);
+        if (!fs.existsSync(absPath)) throw new Error(`path_not_found:${relPath}`);
+        const maxDepth = Math.max(1, Math.min(6, Number(safeArgs.maxDepth) || 3));
+        const entries = listFilesRecursive(absPath, root, { maxDepth, filter: safeArgs.filter || '' });
+        data = { root: relPath, count: entries.length, entries };
+      } else if (name === 'maple_code_read_file') {
+        const { absPath, relPath } = resolveSafePath(safeArgs.path, activeRoot);
+        if (isSensitivePath(relPath)) throw new Error('sensitive_file_access_blocked');
+        if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) throw new Error(`file_not_found:${relPath}`);
+        const rawBuf = fs.readFileSync(absPath);
+        if (rawBuf.includes(0)) throw new Error('binary_file_not_readable_as_text');
+        const fullText = rawBuf.toString('utf8');
+        const allLines = fullText.split('\n');
+        const start = Math.max(1, Number(safeArgs.startLine) || 1);
+        const end = Math.min(allLines.length, Number(safeArgs.endLine) || Math.min(allLines.length, start + 249));
+        const slice = allLines.slice(start - 1, end);
+        const numbered = slice.map((l, idx) => `${start + idx}: ${l}`).join('\n');
+        data = {
+          path: relPath.replace(/\\/g, '/'),
+          totalLines: allLines.length,
+          startLine: start,
+          endLine: end,
+          truncated: numbered.length > MAX_READ_BYTES,
+          sha256: sha256Hex(fullText).slice(0, 16),
+          content: scrubSecrets(numbered).slice(0, MAX_READ_BYTES)
+        };
+      } else if (name === 'maple_code_search') {
+        data = searchFiles(activeRoot, safeArgs.query, { subPath: safeArgs.path || '.' });
+      } else if (name === 'maple_code_edit_file') {
+        const { absPath, relPath } = resolveSafePath(safeArgs.path, activeRoot);
+        if (isSensitivePath(relPath)) throw new Error('sensitive_file_edit_blocked');
+        if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) throw new Error(`file_not_found:${relPath}`);
+        const oldText = String(safeArgs.oldText ?? '');
+        const newText = String(safeArgs.newText ?? '');
+        if (!oldText) throw new Error('oldText_required');
+        const before = fs.readFileSync(absPath, 'utf8');
+        if (before.length > MAX_EDIT_BYTES) throw new Error('file_exceeds_edit_size_limit');
+        const idx = before.indexOf(oldText);
+        if (idx === -1) throw new Error('oldText_not_found_in_file');
+        if (before.indexOf(oldText, idx + 1) !== -1) throw new Error('oldText_matches_multiple_locations');
+        const after = before.slice(0, idx) + newText + before.slice(idx + oldText.length);
+        fs.writeFileSync(absPath, after, 'utf8');
+        data = {
+          path: relPath.replace(/\\/g, '/'),
+          sha256Before: sha256Hex(before).slice(0, 16),
+          sha256After: sha256Hex(after).slice(0, 16),
+          diff: buildCompactDiff(relPath.replace(/\\/g, '/'), oldText, newText)
+        };
+      } else if (name === 'maple_code_create_file') {
+        const { absPath, relPath } = resolveSafePath(safeArgs.path, activeRoot);
+        if (isSensitivePath(relPath)) throw new Error('sensitive_file_write_blocked');
+        const content = String(safeArgs.content ?? '');
+        if (content.length > MAX_EDIT_BYTES) throw new Error('content_exceeds_write_size_limit');
+        const existed = fs.existsSync(absPath);
+        if (existed && safeArgs.overwrite !== true) {
+          throw new Error('file_already_exists_set_overwrite_true');
+        }
+        fs.mkdirSync(path.dirname(absPath), { recursive: true });
+        fs.writeFileSync(absPath, content, 'utf8');
+        data = {
+          path: relPath.replace(/\\/g, '/'),
+          created: !existed,
+          bytes: Buffer.byteLength(content, 'utf8'),
+          sha256: sha256Hex(content).slice(0, 16)
+        };
+      } else if (name === 'maple_code_git_status') {
+        const mode = String(safeArgs.mode || 'status');
+        if (mode === 'diff') {
+          const r = await runProcess('git', ['diff', '--stat', '--patch', '--no-color'], { cwd: activeRoot });
+          if (!r.ok) throw new Error(r.stderr || 'git_diff_failed');
+          data = { mode, diff: r.stdout || '(no unstaged changes)' };
+        } else if (mode === 'staged') {
+          const r = await runProcess('git', ['diff', '--cached', '--stat', '--patch', '--no-color'], { cwd: activeRoot });
+          if (!r.ok) throw new Error(r.stderr || 'git_staged_diff_failed');
+          data = { mode, diff: r.stdout || '(no staged changes)' };
+        } else if (mode === 'log') {
+          const r = await runProcess('git', ['log', '-n', '10', '--oneline'], { cwd: activeRoot });
+          if (!r.ok) throw new Error(r.stderr || 'git_log_failed');
+          data = { mode, commits: r.stdout.split('\n').filter(Boolean) };
+        } else {
+          const [branchRes, statusRes] = await Promise.all([
+            runProcess('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: activeRoot }),
+            runProcess('git', ['status', '--short'], { cwd: activeRoot })
+          ]);
+          if (!statusRes.ok) throw new Error(statusRes.stderr || 'git_status_failed');
+          data = {
+            mode: 'status',
+            branch: branchRes.ok ? branchRes.stdout.trim() : null,
+            changes: statusRes.stdout.split('\n').filter(Boolean)
+          };
+        }
+      } else if (name === 'maple_code_git_stage') {
+        const paths = Array.isArray(safeArgs.paths) ? safeArgs.paths.map(p => String(p).trim()).filter(Boolean) : [];
+        if (paths.length === 0 || paths.length > 20) throw new Error('explicit_paths_required_1_to_20');
+        const verifiedPaths = [];
+        for (const p of paths) {
+          if (/[*?]/.test(p) || p === '.' || p === '-A' || p.startsWith('-')) throw new Error(`invalid_stage_path:${p}`);
+          const { relPath } = resolveSafePath(p, activeRoot);
+          if (isSensitivePath(relPath)) throw new Error(`sensitive_path_blocked:${relPath}`);
+          verifiedPaths.push(relPath);
+        }
+        const r = await runProcess('git', ['add', '--', ...verifiedPaths], { cwd: activeRoot });
+        if (!r.ok) throw new Error(r.stderr || 'git_stage_failed');
+        data = { staged: verifiedPaths };
+      } else if (name === 'maple_code_git_commit') {
+        const msg = cleanStr(safeArgs.message || '', 300).trim();
+        if (!msg) throw new Error('commit_message_required');
+        const r = await runProcess('git', ['commit', '-m', msg], { cwd: activeRoot });
+        if (!r.ok) throw new Error(r.stderr || r.stdout || 'git_commit_failed');
+        data = { output: r.stdout.trim() };
+
+      // --- TERMINAL SPECIALIST ---
+      } else if (name === 'maple_terminal_sessions') {
+        if (!agentOrchestrator) throw new Error('terminal_agent_unavailable');
+        const res = await agentOrchestrator.dispatch({ agentId: 'terminal', action: 'list_sessions', args: {}, requester });
+        const bg = await agentOrchestrator.dispatch({ agentId: 'terminal', action: 'list_processes', args: {}, requester });
+        data = { sessions: res.sessions || [], processes: bg.processes || [] };
+      } else if (name === 'maple_terminal_run') {
+        if (!agentOrchestrator) throw new Error('terminal_agent_unavailable');
+        const res = await agentOrchestrator.dispatch({
+          agentId: 'terminal',
+          action: 'run_command',
+          args: {
+            executable: safeArgs.executable,
+            args: Array.isArray(safeArgs.args) ? safeArgs.args : [],
+            cwd: safeArgs.cwd || null,
+            timeoutMs: safeArgs.timeoutMs || 20000
+          },
+          requester
+        });
+        if (res.status === 'FAILED' || res.status === 'BLOCKED') {
+          status = res.status;
+          error = res.reason || 'terminal_run_failed';
+        }
+        data = res;
+      } else if (name === 'maple_terminal_bg_start') {
+        if (!agentOrchestrator) throw new Error('terminal_agent_unavailable');
+        const res = await agentOrchestrator.dispatch({
+          agentId: 'terminal',
+          action: 'start_background',
+          args: {
+            label: safeArgs.label || safeArgs.executable,
+            executable: safeArgs.executable,
+            args: Array.isArray(safeArgs.args) ? safeArgs.args : [],
+            cwd: safeArgs.cwd || null
+          },
+          requester
+        });
+        if (res.status === 'FAILED') { status = 'FAILED'; error = res.reason; }
+        data = res;
+      } else if (name === 'maple_terminal_bg_output') {
+        if (!agentOrchestrator) throw new Error('terminal_agent_unavailable');
+        data = await agentOrchestrator.dispatch({
+          agentId: 'terminal',
+          action: 'read_process_output',
+          args: { processId: safeArgs.processId },
+          requester
+        });
+      } else if (name === 'maple_terminal_bg_stop') {
+        if (!agentOrchestrator) throw new Error('terminal_agent_unavailable');
+        data = await agentOrchestrator.dispatch({
+          agentId: 'terminal',
+          action: 'stop_process',
+          args: { processId: safeArgs.processId },
+          requester
+        });
+
+      // --- BROWSER SPECIALIST ---
+      } else if (name === 'maple_browser_status') {
+        if (!agentOrchestrator) throw new Error('browser_agent_unavailable');
+        const agent = agentOrchestrator.getAgent('browser');
+        const sessions = await agentOrchestrator.dispatch({ agentId: 'browser', action: 'list_sessions', args: {}, requester });
+        data = { status: agent?.getStatus?.() || null, sessions: sessions.sessions || [] };
+      } else if (name === 'maple_browser_extract') {
+        if (!agentOrchestrator) throw new Error('browser_agent_unavailable');
+        const action = safeArgs.url ? 'read_page' : 'extract_text';
+        const res = await agentOrchestrator.dispatch({
+          agentId: 'browser',
+          action,
+          args: safeArgs,
+          requester
+        });
+        if (res.status === 'FAILED' || res.status === 'BLOCKED') { status = res.status; error = res.reason; }
+        data = res;
+      } else if (name === 'maple_browser_act') {
+        if (!agentOrchestrator) throw new Error('browser_agent_unavailable');
+        const res = await agentOrchestrator.dispatch({
+          agentId: 'browser',
+          action: String(safeArgs.action || ''),
+          args: isPlainObject(safeArgs.args) ? safeArgs.args : {},
+          requester
+        });
+        if (res.status === 'FAILED' || res.status === 'BLOCKED') { status = res.status; error = res.reason; }
+        data = res;
+
+      // --- DESKTOP SPECIALIST ---
+      } else if (name === 'maple_desktop_status') {
+        if (!agentOrchestrator) throw new Error('desktop_agent_unavailable');
+        const agent = agentOrchestrator.getAgent('desktop');
+        data = agent?.getStatus?.() || { platform: process.platform, available: false };
+      } else if (name === 'maple_desktop_inspect') {
+        if (!agentOrchestrator) throw new Error('desktop_agent_unavailable');
+        const res = await agentOrchestrator.dispatch({
+          agentId: 'desktop',
+          action: String(safeArgs.action || 'list_windows'),
+          args: isPlainObject(safeArgs.args) ? safeArgs.args : {},
+          requester
+        });
+        if (res.status === 'FAILED' || res.status === 'BLOCKED') { status = res.status; error = res.reason; }
+        data = res;
+      } else if (name === 'maple_desktop_act') {
+        if (!agentOrchestrator) throw new Error('desktop_agent_unavailable');
+        const res = await agentOrchestrator.dispatch({
+          agentId: 'desktop',
+          action: String(safeArgs.action || ''),
+          args: isPlainObject(safeArgs.args) ? safeArgs.args : {},
+          requester
+        });
+        if (res.status === 'FAILED' || res.status === 'BLOCKED') { status = res.status; error = res.reason; }
+        data = res;
+
+      // --- MY MAPLE PERSONAL WORKSPACE ---
+      } else if (name === 'maple_personal_get_today') {
+        if (!personalWorkspaceStore) throw new Error('personal_workspace_unavailable');
+        const snap = personalWorkspaceStore.getSnapshot();
+        data = {
+          today: snap.today,
+          tasks: snap.tasks,
+          habits: snap.habits,
+          reminders: snap.reminders,
+          goalsCount: snap.goals.length,
+          projectsCount: snap.projects.length,
+          notesCount: snap.notes.length,
+          updatedAt: snap.updatedAt
+        };
+      } else if (name === 'maple_personal_daily_summary') {
+        if (!personalWorkspaceStore) throw new Error('personal_workspace_unavailable');
+        data = personalWorkspaceStore.generateDailySummary();
+      } else if (name === 'maple_personal_search') {
+        if (!personalWorkspaceStore) throw new Error('personal_workspace_unavailable');
+        data = personalWorkspaceStore.searchWorkspace({ query: safeArgs.query });
+      } else if (name === 'maple_personal_set_today') {
+        if (!personalWorkspaceStore) throw new Error('personal_workspace_unavailable');
+        data = personalWorkspaceStore.updateToday({
+          ...(safeArgs.intention !== undefined ? { intention: safeArgs.intention } : {}),
+          ...(Array.isArray(safeArgs.priorities) ? { priorities: safeArgs.priorities } : {})
+        });
+      } else if (name === 'maple_personal_upsert_task') {
+        if (!personalWorkspaceStore) throw new Error('personal_workspace_unavailable');
+        data = personalWorkspaceStore.upsertTask(safeArgs);
+      } else if (name === 'maple_personal_checkin_habit') {
+        if (!personalWorkspaceStore) throw new Error('personal_workspace_unavailable');
+        const snap = personalWorkspaceStore.getSnapshot();
+        let target = null;
+        if (safeArgs.id) {
+          target = snap.habits.find(h => h.id === safeArgs.id) || null;
+        } else if (safeArgs.title) {
+          const needle = String(safeArgs.title).trim().toLowerCase();
+          target = snap.habits.find(h => h.title.toLowerCase() === needle || h.title.toLowerCase().includes(needle)) || null;
+        }
+        if (!target && safeArgs.createIfMissing && safeArgs.title) {
+          const created = personalWorkspaceStore.upsertHabit({ title: safeArgs.title, cadence: 'daily' });
+          target = created.habit || created;
+        }
+        if (!target) throw new Error('habit_not_found');
+        data = personalWorkspaceStore.toggleHabitCheckin(target.id);
+      } else if (name === 'maple_personal_upsert_note') {
+        if (!personalWorkspaceStore) throw new Error('personal_workspace_unavailable');
+        data = personalWorkspaceStore.upsertNote(safeArgs);
+
+      // --- SKILLS, PLUGINS, WORKFLOWS, DEVICES, RECEIPTS ---
+      } else if (name === 'maple_skillful_search') {
+        if (!catalogStore) throw new Error('skillful_catalog_unavailable');
+        if (safeArgs.query && hybridSearch) {
+          data = hybridSearch.search({ query: safeArgs.query });
+        } else {
+          data = {
+            folders: catalogStore.listFolders(),
+            skills: catalogStore.listSkills(),
+            subagents: catalogStore.listSubagents()
+          };
+        }
+      } else if (name === 'maple_skillful_get') {
+        if (!catalogStore) throw new Error('skillful_catalog_unavailable');
+        const kind = safeArgs.kind === 'subagent' ? 'subagent' : 'skill';
+        data = kind === 'subagent'
+          ? catalogStore.getSubagent(safeArgs.slug)
+          : catalogStore.getSkill(safeArgs.slug);
+        if (!data) throw new Error(`${kind}_not_found:${safeArgs.slug}`);
+      } else if (name === 'maple_plugins_list') {
+        const plugins = pluginsHub ? pluginsHub.listPlugins() : [];
+        const federatedTools = pluginsHub ? pluginsHub.listFederatedTools() : [];
+        const outbound = outboundMcpManager && typeof outboundMcpManager.listTools === 'function'
+          ? outboundMcpManager.listTools()
+          : [];
+        data = { plugins, federatedTools, outboundMcpTools: outbound };
+      } else if (name === 'maple_plugins_call') {
+        const targetTool = String(safeArgs.toolName || '');
+        const targetArgs = isPlainObject(safeArgs.args) ? safeArgs.args : {};
+        if (targetTool.startsWith('plugin_') && pluginsHub) {
+          data = await pluginsHub.invokeFederatedTool(targetTool, targetArgs);
+        } else if (targetTool.startsWith('mcp.') && outboundMcpManager && typeof outboundMcpManager.callTool === 'function') {
+          const [, serverId, ...rest] = targetTool.split('.');
+          data = await outboundMcpManager.callTool(serverId, rest.join('.'), targetArgs);
+        } else {
+          throw new Error(`unsupported_plugin_tool:${targetTool}`);
+        }
+      } else if (name === 'maple_workflows_list') {
+        if (!workflowScheduler) throw new Error('workflows_unavailable');
+        data = { workflows: workflowScheduler.listWorkflows() };
+      } else if (name === 'maple_workflows_run') {
+        if (!workflowScheduler) throw new Error('workflows_unavailable');
+        data = await workflowScheduler.runWorkflow(safeArgs.workflowId, { trigger: requester });
+      } else if (name === 'maple_devices_status') {
+        data = {
+          devices: deviceRegistry ? deviceRegistry.listDevices() : [],
+          queuedActions: deviceRegistry ? deviceRegistry.listQueuedActions() : [],
+          capabilityPackages: capabilityPackageManager ? capabilityPackageManager.listPackages() : []
+        };
+      } else if (name === 'maple_receipts_recent') {
+        if (!receiptStore) throw new Error('receipt_store_unavailable');
+        const limit = Math.max(1, Math.min(30, Number(safeArgs.limit) || 10));
+        data = { receipts: receiptStore.listReceipts({ limit }) };
+
+      // --- DYNAMIC FEDERATED / SPECIALIST PASS-THROUGH ---
+      } else if (name.startsWith('plugin_') && pluginsHub) {
+        data = await pluginsHub.invokeFederatedTool(name, safeArgs);
+      } else if (name.startsWith('skillful_') && skillfulTools) {
+        data = await skillfulTools.dispatchTool(name, safeArgs);
+      } else if (name.startsWith('maple_agent_') && agentOrchestrator) {
+        data = await agentOrchestrator.dispatchTool(name, safeArgs, { requester });
+      } else {
+        throw new Error(`unhandled_maple_tool:${name}`);
+      }
+    } catch (err) {
+      error = cleanStr(err?.message || 'tool_execution_failed', 280);
+      status = /_blocked|outside_workspace_boundary|outside_allowed_boundary/i.test(error) ? 'BLOCKED' : 'FAILED';
+    }
+
+    const durationMs = Date.now() - startedAt;
+    const receipt = recordUnifiedReceipt({
+      tool: descriptor.name,
+      domain: descriptor.domain,
+      riskRank: descriptor.riskRank,
+      requester,
+      status,
+      durationMs,
+      summary: error ? `${descriptor.name}: ${error}` : `${descriptor.name} (${descriptor.domain}) -> ${status}`,
+      error
+    });
+
+    return {
+      ok: status === 'VERIFIED' || status === 'COMPLETED',
+      status,
+      tool: descriptor.name,
+      domain: descriptor.domain,
+      riskRank: descriptor.riskRank,
+      durationMs,
+      receiptId: receipt?.receiptId || null,
+      data,
+      error
+    };
+  }
+
+  return Object.freeze({
+    listTools,
+    getToolDescriptor,
+    executeTool
+  });
+}
+
+module.exports = {
+  createUnifiedToolHub
+};

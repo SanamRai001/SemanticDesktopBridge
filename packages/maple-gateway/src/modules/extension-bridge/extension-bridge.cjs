@@ -99,12 +99,17 @@ function createExtensionBridge({
   pluginsHub = null,
   skillfulTools = null,
   agentOrchestrator = null,
+  unifiedToolHub = null,
   receiptStore = null,
   auditLogger = null,
   now = () => Date.now(),
   lockTimeoutMs = 2000,
   staleLockMs = 10000
 } = {}) {
+  let activeUnifiedToolHub = unifiedToolHub || null;
+  function setUnifiedToolHub(hub) {
+    activeUnifiedToolHub = hub || null;
+  }
   const baseDir = rootDir || (coordinationDir ? path.join(coordinationDir, 'extension-bridge') : defaultBridgeRoot());
   const storePath = path.join(baseDir, 'bridge.json');
   const lockPath = path.join(baseDir, 'bridge.lock');
@@ -343,16 +348,28 @@ function createExtensionBridge({
     }
 
     const toolLines = [];
+    const seenToolNames = new Set();
+    if (activeUnifiedToolHub && typeof activeUnifiedToolHub.listTools === 'function') {
+      for (const t of activeUnifiedToolHub.listTools({ scope: 'all', includeDynamic: includePlugins })) {
+        if (!t?.name || seenToolNames.has(t.name)) continue;
+        seenToolNames.add(t.name);
+        toolLines.push(`- \`${t.name}\` [${t.domain}] (Rank ${t.riskRank}): ${t.description}`);
+      }
+    }
     if (agentOrchestrator && Array.isArray(includeAgents) && includeAgents.length > 0) {
       for (const t of agentOrchestrator.listTools()) {
+        if (seenToolNames.has(t.name)) continue;
         if (t.name === 'maple_agent_list' || t.name === 'maple_agent_delegate' || includeAgents.some(a => t.name === `maple_agent_${a}`)) {
+          seenToolNames.add(t.name);
           toolLines.push(`- \`${t.name}\` (Rank ${t.riskRank}): ${t.description}`);
         }
       }
     }
     if (skillfulTools) {
       for (const t of skillfulTools.listTools()) {
+        if (seenToolNames.has(t.name)) continue;
         if (!includePlugins && t.name.startsWith('plugin_')) continue;
+        seenToolNames.add(t.name);
         toolLines.push(`- \`${t.name}\` (Rank ${t.riskRank}): ${t.description}`);
       }
     }
@@ -369,6 +386,10 @@ function createExtensionBridge({
   }
 
   function resolveToolRiskRank(toolName) {
+    if (activeUnifiedToolHub && typeof activeUnifiedToolHub.getToolDescriptor === 'function') {
+      const desc = activeUnifiedToolHub.getToolDescriptor(toolName);
+      if (desc) return desc.riskRank ?? 2;
+    }
     const allTools = [
       ...(skillfulTools ? skillfulTools.listTools() : []),
       ...(agentOrchestrator ? agentOrchestrator.listTools() : [])
@@ -409,7 +430,15 @@ function createExtensionBridge({
     };
 
     let res = null;
-    if (skillfulTools) {
+    if (activeUnifiedToolHub && activeUnifiedToolHub.getToolDescriptor(tool)) {
+      res = await activeUnifiedToolHub.executeTool({
+        name: tool,
+        args,
+        requester: ctx.requester,
+        authorize: ctx.authorize
+      });
+    }
+    if (res === null && skillfulTools) {
       res = await skillfulTools.dispatch(tool, args, ctx);
     }
     if (res === null && agentOrchestrator) {
@@ -452,6 +481,7 @@ function createExtensionBridge({
 
   return Object.freeze({
     baseDir,
+    setUnifiedToolHub,
     issuePairingCode,
     exchangePairingCode,
     verifyExtensionSession,

@@ -14,6 +14,8 @@ import {
 } from './src/services/offlineCache';
 import {
   mapleMobileApi,
+  type MobileAgentEngineStatus,
+  type MobileAgentSessionDetail,
   type MobileApprovalCard,
   type MobileConnectivitySettings,
   type MobileDailySummary,
@@ -40,7 +42,10 @@ export default function App() {
   const [workspace, setWorkspace] = useState<MobileWorkspaceSnapshot>(() => createEmptyMobileWorkspace());
   const [summary, setSummary] = useState<MobileDailySummary | null>(null);
   const [pendingApprovals, setPendingApprovals] = useState<MobileApprovalCard[]>([]);
+  const [recentApprovals, setRecentApprovals] = useState<MobileApprovalCard[]>([]);
   const [receipts, setReceipts] = useState<MobileReceiptEntry[]>([]);
+  const [agentEngineStatus, setAgentEngineStatus] = useState<MobileAgentEngineStatus | null>(null);
+  const [agentSession, setAgentSession] = useState<MobileAgentSessionDetail | null>(null);
 
   const [syncing, setSyncing] = useState(false);
   const [activityLoading, setActivityLoading] = useState(false);
@@ -51,17 +56,20 @@ export default function App() {
     setSyncing(true);
     setActivityLoading(true);
     try {
-      const [statusRes, todayRes, actRes] = await Promise.all([
+      const [statusRes, todayRes, actRes, agentStatusRes] = await Promise.all([
         mapleMobileApi.getDeviceStatus(cfg.hostUrl, token),
         mapleMobileApi.getToday(cfg.hostUrl, token),
-        mapleMobileApi.getActivity(cfg.hostUrl, token)
+        mapleMobileApi.getActivity(cfg.hostUrl, token),
+        mapleMobileApi.getAgentStatus(cfg.hostUrl, token).catch(() => null)
       ]);
       setDeviceStatus(statusRes.device);
       setConnectivity(statusRes.connectivity);
       setWorkspace(todayRes.workspace);
       setSummary(todayRes.summary);
       setPendingApprovals(actRes.pendingApprovals || []);
+      setRecentApprovals(actRes.approvals || []);
       setReceipts(actRes.receipts || []);
+      if (agentStatusRes) setAgentEngineStatus(agentStatusRes);
       await saveCachedWorkspace(todayRes.workspace);
       setErrorMessage(null);
     } catch (err) {
@@ -170,7 +178,10 @@ export default function App() {
     setDeviceStatus(null);
     setConnectivity(null);
     setPendingApprovals([]);
+    setRecentApprovals([]);
     setReceipts([]);
+    setAgentEngineStatus(null);
+    setAgentSession(null);
   }
 
   async function handleResolveApproval(approvalId: string, decision: 'approved' | 'denied') {
@@ -208,6 +219,28 @@ export default function App() {
           <AskScreen
             theme={theme}
             connected={connected}
+            engineStatus={agentEngineStatus}
+            session={agentSession}
+            onNewSession={() => setAgentSession(null)}
+            onAskAgent={async payload => {
+              if (!pairing || !deviceToken) throw new Error('Not paired');
+              const res = await mapleMobileApi.askAgent(pairing.hostUrl, deviceToken, payload);
+              setAgentSession(res.session);
+              return res.session;
+            }}
+            onResolveAgentApproval={async (sessionId, approvalId, decision) => {
+              if (!pairing || !deviceToken) throw new Error('Not paired');
+              const res = await mapleMobileApi.resolveAgentApproval(
+                pairing.hostUrl,
+                deviceToken,
+                sessionId,
+                approvalId,
+                decision
+              );
+              setAgentSession(res.session);
+              void refreshHostState(pairing, deviceToken);
+              return res.session;
+            }}
             onDispatch={async payload => {
               if (!pairing || !deviceToken) throw new Error('Not paired');
               const res = await mapleMobileApi.askHost(pairing.hostUrl, deviceToken, payload);
@@ -225,6 +258,7 @@ export default function App() {
             connected={connected}
             loading={activityLoading}
             pendingApprovals={pendingApprovals}
+            recentApprovals={recentApprovals}
             receipts={receipts}
             onRefresh={() => {
               if (pairing && deviceToken) void refreshHostState(pairing, deviceToken);

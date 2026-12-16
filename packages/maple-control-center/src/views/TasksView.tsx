@@ -14,7 +14,7 @@ import { SpecialistAgentsPanel } from '../features/tasks/SpecialistAgentsPanel';
 import { ScheduledWorkflowsPanel } from '../features/tasks/ScheduledWorkflowsPanel';
 import { F8CapabilitiesPanel } from '../features/tasks/F8CapabilitiesPanel';
 
-type TasksSubTab = 'agent' | 'specialists' | 'skillful' | 'workflows' | 'packages' | 'jobs' | 'memory' | 'automation';
+type TasksSubTab = 'agent' | 'specialists' | 'skillful' | 'workflows' | 'packages';
 
 function taskTone(status: TaskStatus | string): string {
   const up = String(status || '').toUpperCase();
@@ -38,6 +38,10 @@ export function TasksView({
   requestConfirm: (req: ConfirmRequest) => void;
 }) {
   const [subTab, setSubTab] = useState<TasksSubTab>('agent');
+  const [showLegacy, setShowLegacy] = useState(false);
+  const [agentMode, setAgentMode] = useState<'tasks' | 'jobs'>('tasks');
+  const [specialistMode, setSpecialistMode] = useState<'agents' | 'legacy'>('agents');
+  const [skillfulMode, setSkillfulMode] = useState<'catalog' | 'preferences'>('catalog');
 
   // --- Sub-tab 1: Task Agent ---
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
@@ -166,10 +170,10 @@ export function TasksView({
   }, [selectedId, loadEvents]);
 
   useEffect(() => {
-    if (subTab === 'jobs') void loadJobsAndServices();
-    if (subTab === 'memory') void loadMemory();
-    if (subTab === 'automation') void loadAutomation();
-  }, [subTab, loadJobsAndServices, loadMemory, loadAutomation]);
+    if (subTab === 'agent' && agentMode === 'jobs') void loadJobsAndServices();
+    if (subTab === 'skillful' && skillfulMode === 'preferences') void loadMemory();
+    if (subTab === 'specialists' && specialistMode === 'legacy') void loadAutomation();
+  }, [subTab, agentMode, skillfulMode, specialistMode, loadJobsAndServices, loadMemory, loadAutomation]);
 
   // Live SSE updates for task state changes
   useEffect(() => {
@@ -364,23 +368,49 @@ export function TasksView({
     <div className="section-stack">
       <div className="page-header">
         <div>
-          <h2>Tasks, Jobs &amp; Automation</h2>
+          <h2>Tasks &amp; Automation</h2>
           <p>
-            Local-first Task Agent with bridged outbound MCP tools, durable jobs &amp; managed services, owner preferences &amp; versioned Markdown skills, and guarded Browser/Desktop controls.
+            Run local-first agent tasks, specialist agents, skills, scheduled workflows, and voice intents.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn"
-          onClick={() => {
-            if (subTab === 'agent') void loadTasks();
-            else if (subTab === 'jobs') void loadJobsAndServices();
-            else if (subTab === 'memory') void loadMemory();
-            else void loadAutomation();
-          }}
-        >
-          Refresh
-        </button>
+        <div className="row">
+          <button
+            type="button"
+            className={`btn ${showLegacy ? 'btn-primary' : ''}`}
+            aria-pressed={showLegacy}
+            onClick={() => {
+              setShowLegacy(prev => {
+                const next = !prev;
+                if (!next) {
+                  setAgentMode('tasks');
+                  setSpecialistMode('agents');
+                  setSkillfulMode('catalog');
+                }
+                return next;
+              });
+            }}
+          >
+            {showLegacy ? 'Hide Legacy Controls' : 'Advanced / Legacy'}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              if (subTab === 'agent') {
+                if (agentMode === 'tasks') void loadTasks();
+                else void loadJobsAndServices();
+              } else if (subTab === 'skillful' && skillfulMode === 'preferences') {
+                void loadMemory();
+              } else if (subTab === 'specialists' && specialistMode === 'legacy') {
+                void loadAutomation();
+              } else {
+                void loadTasks();
+              }
+            }}
+          >
+            Refresh
+          </button>
+        </div>
       </div>
 
       <div className="subtabs" role="tablist">
@@ -391,27 +421,76 @@ export function TasksView({
           Specialist Agents
         </button>
         <button type="button" className={`subtab ${subTab === 'skillful' ? 'active' : ''}`} onClick={() => setSubTab('skillful')}>
-          Skills &amp; Subagents
+          Skills &amp; Catalog
         </button>
         <button type="button" className={`subtab ${subTab === 'workflows' ? 'active' : ''}`} onClick={() => setSubTab('workflows')}>
           Scheduled Workflows
         </button>
         <button type="button" className={`subtab ${subTab === 'packages' ? 'active' : ''}`} onClick={() => setSubTab('packages')}>
-          Capability Packages &amp; F8
-        </button>
-        <button type="button" className={`subtab ${subTab === 'jobs' ? 'active' : ''}`} onClick={() => setSubTab('jobs')}>
-          Jobs &amp; Services ({jobs.length + services.length})
-        </button>
-        <button type="button" className={`subtab ${subTab === 'memory' ? 'active' : ''}`} onClick={() => setSubTab('memory')}>
-          Preferences ({preferences.length})
-        </button>
-        <button type="button" className={`subtab ${subTab === 'automation' ? 'active' : ''}`} onClick={() => setSubTab('automation')}>
-          Browser &amp; Desktop
+          Packages &amp; Voice
         </button>
       </div>
 
-      {/* SUBTAB 1: Task Agent */}
-      {subTab === 'agent' && (
+      {/* Secondary legacy mode toggles — hidden unless Advanced / Legacy is active */}
+      {showLegacy && subTab === 'agent' && (
+        <div className="row" style={{ gap: 8 }}>
+          <button
+            type="button"
+            className={`btn btn-sm ${agentMode === 'tasks' ? 'btn-primary' : ''}`}
+            onClick={() => setAgentMode('tasks')}
+          >
+            Task Agent ({tasks.length})
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${agentMode === 'jobs' ? 'btn-primary' : ''}`}
+            onClick={() => setAgentMode('jobs')}
+          >
+            Jobs &amp; Services ({jobs.length + services.length})
+          </button>
+        </div>
+      )}
+
+      {showLegacy && subTab === 'specialists' && (
+        <div className="row" style={{ gap: 8 }}>
+          <button
+            type="button"
+            className={`btn btn-sm ${specialistMode === 'agents' ? 'btn-primary' : ''}`}
+            onClick={() => setSpecialistMode('agents')}
+          >
+            Modular Specialist Agents
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${specialistMode === 'legacy' ? 'btn-primary' : ''}`}
+            onClick={() => setSpecialistMode('legacy')}
+          >
+            Direct Browser &amp; Desktop Controls
+          </button>
+        </div>
+      )}
+
+      {showLegacy && subTab === 'skillful' && (
+        <div className="row" style={{ gap: 8 }}>
+          <button
+            type="button"
+            className={`btn btn-sm ${skillfulMode === 'catalog' ? 'btn-primary' : ''}`}
+            onClick={() => setSkillfulMode('catalog')}
+          >
+            Skills &amp; Subagents Catalog
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${skillfulMode === 'preferences' ? 'btn-primary' : ''}`}
+            onClick={() => setSkillfulMode('preferences')}
+          >
+            Owner Preferences &amp; Markdown Skills ({preferences.length})
+          </button>
+        </div>
+      )}
+
+      {/* SUBTAB 1a: Task Agent */}
+      {subTab === 'agent' && agentMode === 'tasks' && (
         <div className="section-stack">
           {corruptedCount > 0 && (
             <div className="banner banner-warn">
@@ -620,8 +699,8 @@ export function TasksView({
         </div>
       )}
 
-      {/* SUBTAB 2: Durable Jobs & Managed Services */}
-      {subTab === 'jobs' && (
+      {/* SUBTAB 1b: Durable Jobs & Managed Services */}
+      {subTab === 'agent' && agentMode === 'jobs' && (
         <div className="section-stack">
           <div className="grid-2" style={{ alignItems: 'start' }}>
             <div className="panel">
@@ -771,8 +850,8 @@ export function TasksView({
         </div>
       )}
 
-      {/* SUBTAB 3: Skills & Owner Preferences */}
-      {subTab === 'memory' && (
+      {/* SUBTAB 3b: Owner Preferences & Legacy Markdown Skills */}
+      {subTab === 'skillful' && skillfulMode === 'preferences' && (
         <div className="section-stack">
           <div className="grid-2" style={{ alignItems: 'start' }}>
             <div className="panel section-stack">
@@ -986,8 +1065,8 @@ export function TasksView({
         </div>
       )}
 
-      {/* SUBTAB 4: Browser & Desktop Automation */}
-      {subTab === 'automation' && (
+      {/* SUBTAB 2b: Direct Browser & Desktop Quick Controls */}
+      {subTab === 'specialists' && specialistMode === 'legacy' && (
         <div className="section-stack">
           <div className="grid-2" style={{ alignItems: 'start' }}>
             <div className="panel section-stack">
@@ -1089,13 +1168,13 @@ export function TasksView({
           )}
         </div>
       )}
-      {/* SUBTAB: Modular Specialist Agents (Terminal, Browser, Desktop) */}
-      {subTab === 'specialists' && (
+      {/* SUBTAB 2a: Modular Specialist Agents (Terminal, Browser, Desktop) */}
+      {subTab === 'specialists' && specialistMode === 'agents' && (
         <SpecialistAgentsPanel onError={onError} onInfo={onInfo} />
       )}
 
-      {/* SUBTAB: Native Skillful Catalog (Folders, Skills, Subagents, Hybrid Search) */}
-      {subTab === 'skillful' && (
+      {/* SUBTAB 3a: Native Skillful Catalog */}
+      {subTab === 'skillful' && skillfulMode === 'catalog' && (
         <SkillfulCatalogPanel
           onError={onError}
           onInfo={onInfo}

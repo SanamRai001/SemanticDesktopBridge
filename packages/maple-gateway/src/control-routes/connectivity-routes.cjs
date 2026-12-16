@@ -10,6 +10,8 @@ function createConnectivityRouteHandler({
   personalWorkspaceStore = null,
   agentOrchestrator = null,
   receiptStore = null,
+  codingAgent = null,
+  unifiedToolHub = null,
   sendJson,
   readBoundedJson,
   maxBodyBytes = 256 * 1024
@@ -27,6 +29,42 @@ function createConnectivityRouteHandler({
     const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
     if (!auth.startsWith('Bearer ')) return '';
     return auth.slice(7).trim();
+  }
+
+  async function executeApprovedPlan(approval, resolvedBy) {
+    if (!approval || approval.status !== 'approved') return { approval, executionResult: null };
+    const plan = approval.executionPlan;
+    if (!plan || plan.kind !== 'specialist' || !agentOrchestrator || typeof agentOrchestrator.dispatch !== 'function') {
+      return { approval, executionResult: null };
+    }
+    try {
+      const res = await agentOrchestrator.dispatch({
+        agentId: plan.agentId,
+        action: plan.action,
+        args: plan.args || {},
+        clientId: resolvedBy
+      });
+      const updated = typeof deviceRegistry.recordApprovalExecution === 'function'
+        ? deviceRegistry.recordApprovalExecution({
+            approvalId: approval.approvalId,
+            status: res.status || 'COMPLETED',
+            receiptId: res.receiptId || null,
+            summary: res.error || res.summary || `Executed ${plan.agentId}.${plan.action} (${res.status})`
+          })
+        : approval;
+      return { approval: updated || approval, executionResult: res };
+    } catch (err) {
+      const errMsg = scrubSecrets(err?.message || 'approved_execution_failed');
+      const updated = typeof deviceRegistry.recordApprovalExecution === 'function'
+        ? deviceRegistry.recordApprovalExecution({
+            approvalId: approval.approvalId,
+            status: 'FAILED',
+            receiptId: null,
+            summary: errMsg
+          })
+        : approval;
+      return { approval: updated || approval, executionResult: { status: 'FAILED', error: errMsg } };
+    }
   }
 
   async function handleMobileRoute(req, res, urlObj) {
@@ -130,7 +168,13 @@ function createConnectivityRouteHandler({
           tool: `maple_agent_${requestedAgent}`,
           riskRank: 2,
           target: requestedAction,
-          requestedBy: auth.device.deviceId
+          requestedBy: auth.device.deviceId,
+          executionPlan: {
+            kind: 'specialist',
+            agentId: requestedAgent,
+            action: requestedAction,
+            args: typeof body.args === 'object' && body.args ? body.args : {}
+          }
         });
         sendJson(res, 202, {
           ok: true,
@@ -183,15 +227,122 @@ function createConnectivityRouteHandler({
       const body = await readJson(req, res);
       if (!body) return true;
       try {
+        const actor = `${auth.device.label} (${auth.device.deviceId})`;
         const resolved = deviceRegistry.resolveApproval({
           approvalId: decodeURIComponent(resolveMatch[1]),
           decision: body.decision,
-          resolvedBy: `${auth.device.label} (${auth.device.deviceId})`,
+          resolvedBy: actor,
           note: body.note || ''
         });
-        sendJson(res, 200, { ok: true, ...resolved });
+        const executed = await executeApprovedPlan(resolved.approval, actor);
+        sendJson(res, 200, {
+          ok: true,
+          receiptId: resolved.receiptId,
+          approval: executed.approval,
+          executionResult: executed.executionResult
+        });
       } catch (err) {
         sendJson(res, 400, { error: scrubSecrets(err?.message || 'approval_resolve_failed') });
+      }
+      return true;
+    }
+
+    // Unified Coding & Personal Agent mobile routes (strict Bearer mdev_... + device scopes)
+    if (p === '/api/v1/mobile/agent/status' && method === 'GET') {
+      const auth = deviceRegistry.authenticateDeviceToken(rawToken);
+      if (!auth.ok) { sendJson(res, auth.status, { error: auth.error }); return true; }
+      if (!codingAgent) { sendJson(res, 503, { error: 'coding_agent_unavailable' }); return true; }
+      sendJson(res, 200, {
+        ok: true,
+        ...codingAgent.getEngineStatus(),
+        toolCount: unifiedToolHub ? unifiedToolHub.listTools({ scope: 'all' }).length : 0
+      });
+      return true;
+    }
+
+    if (p === '/api/v1/mobile/agent/sessions' && method === 'GET') {
+      const auth = deviceRegistry.authenticateDeviceToken(rawToken, { requiredScope: 'tasks.create' });
+      if (!auth.ok) { sendJson(res, auth.status, { error: auth.error }); return true; }
+      if (!codingAgent) { sendJson(res, 503, { error: 'coding_agent_unavailable' }); return true; }
+      sendJson(res, 200, { ok: true, sessions: codingAgent.listSessions() });
+      return true;
+    }
+
+    const mobileSessionMatch = p.match(/^\/api\/v1\/mobile\/agent\/sessions\/([a-z0-9_-]+)$/i);
+    if (mobileSessionMatch) {
+      const auth = deviceRegistry.authenticateDeviceToken(rawToken, { requiredScope: 'tasks.create' });
+      if (!auth.ok) { sendJson(res, auth.status, { error: auth.error }); return true; }
+      if (!codingAgent) { sendJson(res, 503, { error: 'coding_agent_unavailable' }); return true; }
+      const sid = mobileSessionMatch[1];
+      if (method === 'GET') {
+        const session = codingAgent.getSession(sid);
+        if (!session) { sendJson(res, 404, { ok: false, error: 'agent_session_not_found' }); return true; }
+        sendJson(res, 200, { ok: true, session });
+        return true;
+      }
+      if (method === 'DELETE') {
+        const out = codingAgent.deleteSession(sid);
+        sendJson(res, 200, { ok: true, ...out });
+        return true;
+      }
+      sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET, DELETE' });
+      return true;
+    }
+
+    if (p === '/api/v1/mobile/agent/ask' && method === 'POST') {
+      const auth = deviceRegistry.authenticateDeviceToken(rawToken, { requiredScope: 'tasks.create' });
+      if (!auth.ok) { sendJson(res, auth.status, { error: auth.error }); return true; }
+      if (!codingAgent) { sendJson(res, 503, { error: 'coding_agent_unavailable' }); return true; }
+      const body = await readJson(req, res);
+      if (!body) return true;
+      const text = scrubSecrets(String(body.text || body.prompt || '').trim()).slice(0, 4000);
+      if (!text) {
+        sendJson(res, 400, { ok: false, error: 'prompt_required' });
+        return true;
+      }
+      try {
+        const session = await codingAgent.sendMessage({
+          sessionId: typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : null,
+          text,
+          engineMode: typeof body.engineMode === 'string' ? body.engineMode : null,
+          scope: typeof body.scope === 'string' ? body.scope : null,
+          activeRepoPath: typeof body.activeRepoPath === 'string' ? body.activeRepoPath : null
+        });
+        sendJson(res, 200, { ok: true, session });
+      } catch (err) {
+        const code = scrubSecrets(err?.message || 'mobile_agent_ask_failed');
+        const status = code === 'agent_session_not_found' ? 404 : (code === 'pending_approval_must_be_resolved_first' ? 409 : 400);
+        sendJson(res, status, { ok: false, error: code });
+      }
+      return true;
+    }
+
+    const mobileAgentAprMatch = p.match(/^\/api\/v1\/mobile\/agent\/sessions\/([a-z0-9_-]+)\/approvals\/([a-z0-9_-]+)$/i);
+    if (mobileAgentAprMatch && method === 'POST') {
+      const auth = deviceRegistry.authenticateDeviceToken(rawToken, { requiredScope: 'approvals.respond' });
+      if (!auth.ok) { sendJson(res, auth.status, { error: auth.error }); return true; }
+      if (!codingAgent) { sendJson(res, 503, { error: 'coding_agent_unavailable' }); return true; }
+      const body = await readJson(req, res);
+      if (!body) return true;
+      const rawDecision = String(body.decision || '').trim().toLowerCase();
+      const decision = (rawDecision === 'approve' || rawDecision === 'approved')
+        ? 'approve'
+        : ((rawDecision === 'deny' || rawDecision === 'denied') ? 'deny' : '');
+      if (!decision) {
+        sendJson(res, 400, { ok: false, error: 'decision_must_be_approved_or_denied' });
+        return true;
+      }
+      try {
+        const session = await codingAgent.resolveApproval({
+          sessionId: mobileAgentAprMatch[1],
+          approvalId: mobileAgentAprMatch[2],
+          decision
+        });
+        sendJson(res, 200, { ok: true, session });
+      } catch (err) {
+        const code = scrubSecrets(err?.message || 'mobile_agent_approval_failed');
+        const status = /not_found/.test(code) ? 404 : 400;
+        sendJson(res, status, { ok: false, error: code });
       }
       return true;
     }
@@ -227,10 +378,15 @@ function createConnectivityRouteHandler({
 
     if (p === '/api/v1/devices' && method === 'GET') {
       if (!deviceRegistry) { sendJson(res, 503, { error: 'device_registry_unavailable' }); return true; }
+      const portMatch = String(req.headers.host || '').match(/:(\d+)/);
+      const portNum = portMatch ? Number.parseInt(portMatch[1], 10) : 47823;
       sendJson(res, 200, {
         ok: true,
         settings: deviceRegistry.getSettings(),
-        devices: deviceRegistry.listDevices()
+        devices: deviceRegistry.listDevices(),
+        lanEndpoints: typeof deviceRegistry.detectLanEndpoints === 'function'
+          ? deviceRegistry.detectLanEndpoints(portNum)
+          : []
       });
       return true;
     }
@@ -297,7 +453,13 @@ function createConnectivityRouteHandler({
           resolvedBy: 'owner-control-center',
           note: body.note || ''
         });
-        sendJson(res, 200, { ok: true, ...out });
+        const executed = await executeApprovedPlan(out.approval, 'owner-control-center');
+        sendJson(res, 200, {
+          ok: true,
+          receiptId: out.receiptId,
+          approval: executed.approval,
+          executionResult: executed.executionResult
+        });
       } catch (err) {
         sendJson(res, 400, { error: scrubSecrets(err?.message || 'approval_resolve_failed') });
       }

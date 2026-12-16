@@ -8,6 +8,7 @@ interface ActivityScreenProps {
   connected: boolean;
   loading: boolean;
   pendingApprovals: MobileApprovalCard[];
+  recentApprovals?: MobileApprovalCard[];
   receipts: MobileReceiptEntry[];
   onRefresh: () => void;
   onResolveApproval: (approvalId: string, decision: 'approved' | 'denied') => void;
@@ -18,10 +19,12 @@ export function ActivityScreen({
   connected,
   loading,
   pendingApprovals,
+  recentApprovals = [],
   receipts,
   onRefresh,
   onResolveApproval
 }: ActivityScreenProps) {
+  const resolvedApprovals = recentApprovals.filter(item => item.status !== 'pending').slice(0, 8);
   return (
     <ScrollView
       style={[styles.scroll, { backgroundColor: theme.bg }]}
@@ -82,6 +85,37 @@ export function ActivityScreen({
           ))
         )}
       </View>
+
+      {resolvedApprovals.length > 0 ? (
+        <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <Text style={[styles.sectionTitle, { color: theme.text }]}>
+            Recent Decisions &amp; Execution ({resolvedApprovals.length})
+          </Text>
+          {resolvedApprovals.map(item => (
+            <View key={item.approvalId} style={[styles.receiptRow, { borderBottomColor: theme.border }]}>
+              <View style={styles.rowBetween}>
+                <Text style={[styles.receiptAction, { color: theme.text }]}>{item.title}</Text>
+                <Text
+                  style={[
+                    styles.receiptOutcome,
+                    { color: item.status === 'approved' ? theme.allow : theme.deny }
+                  ]}
+                >
+                  {item.status.toUpperCase()}
+                  {item.executionStatus ? ` · ${item.executionStatus}` : ''}
+                </Text>
+              </View>
+              {item.executionSummary ? (
+                <Text style={[styles.muted, { color: theme.textMuted }]}>{item.executionSummary}</Text>
+              ) : null}
+              <Text style={[styles.metaText, { color: theme.textMuted }]}>
+                {item.tool}
+                {item.executionReceiptId ? ` · ${item.executionReceiptId}` : ''}
+              </Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
 
       <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
         <Text style={[styles.sectionTitle, { color: theme.text }]}>Action Receipts ({receipts.length})</Text>

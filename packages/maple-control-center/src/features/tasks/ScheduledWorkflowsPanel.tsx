@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { api, type ScheduledWorkflowRecord } from '../../api';
+import { api, type ScheduledWorkflowRecord, type WorkflowTickerStatus } from '../../api';
 import type { ConfirmRequest } from '../../components/ConfirmDialog';
 
 export function ScheduledWorkflowsPanel({
@@ -12,6 +12,7 @@ export function ScheduledWorkflowsPanel({
   requestConfirm: (req: ConfirmRequest) => void;
 }) {
   const [workflows, setWorkflows] = useState<ScheduledWorkflowRecord[]>([]);
+  const [ticker, setTicker] = useState<WorkflowTickerStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
@@ -32,6 +33,7 @@ export function ScheduledWorkflowsPanel({
     try {
       const res = await api.listWorkflows();
       setWorkflows(res.workflows || []);
+      setTicker(res.ticker || null);
     } catch (err) {
       onError(err);
     } finally {
@@ -147,6 +149,12 @@ export function ScheduledWorkflowsPanel({
             <p className="panel-subtitle">
               Automate daily summaries, specialist checks, saved skills, and plugin tools through Maple's centralized authorization and receipt ledger.
             </p>
+            {ticker && (
+              <div className="muted mono" style={{ fontSize: 11.5, marginTop: 4 }}>
+                Auto-ticker: {ticker.running ? `Active (every ${Math.round(ticker.intervalMs / 1000)}s)` : 'Manual only'}
+                {ticker.lastTickAt ? ` · Last check ${new Date(ticker.lastTickAt).toLocaleTimeString()} (${ticker.lastTickExecuted} ran)` : ' · Waiting for first cycle'}
+              </div>
+            )}
           </div>
           <button type="button" className="btn btn-sm" disabled={ticking} onClick={() => void handleTickDue()}>
             {ticking ? 'Checking…' : 'Run Due Schedules'}

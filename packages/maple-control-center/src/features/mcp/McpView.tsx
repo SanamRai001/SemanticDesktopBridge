@@ -37,15 +37,18 @@ function statusTone(status: string): string {
 }
 
 export function McpView({
+  embedded = false,
   onError,
   onInfo,
   requestConfirm
 }: {
+  embedded?: boolean;
   onError: (err: unknown) => void;
   onInfo: (msg: string) => void;
   requestConfirm: (req: ConfirmRequest) => void;
 }) {
   const [subTab, setSubTab] = useState<McpSubTab>('outbound');
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [loading, setLoading] = useState(true);
   const [runtimeCfg, setRuntimeCfg] = useState<ConfigRuntime | null>(null);
   const [clients, setClients] = useState<ClientRecord[]>([]);
@@ -270,65 +273,91 @@ export function McpView({
 
   return (
     <div className="section-stack">
-      <div className="page-header">
-        <div>
-          <h2>MCP &amp; Integrations</h2>
-          <p>
-            Manage Maple&apos;s inbound MCP endpoint for AI clients, connect external outbound MCP servers under Maple&apos;s central policy, and configure remote tunnels.
-          </p>
-        </div>
-        <button type="button" className="btn" onClick={() => void load()} disabled={loading}>
-          Refresh
-        </button>
-      </div>
-
-      {/* Summary Strip */}
-      <div className="kpi-strip">
-        <div className="kpi-cell">
-          <div className="kpi-label">Inbound Endpoint</div>
-          <div className="kpi-value mono" style={{ fontSize: 13.5 }}>{endpointUrl || 'http://127.0.0.1:47821/mcp'}</div>
-          <div className="kpi-meta">Loopback-only Hub MCP listener</div>
-        </div>
-        <div className="kpi-cell">
-          <div className="kpi-label">Active Inbound Clients</div>
-          <div className="kpi-value">{clients.filter(c => !c.revokedAt).length}</div>
-          <div className="kpi-meta">{clients.length} total registered</div>
-        </div>
-        <div className="kpi-cell">
-          <div className="kpi-label">Outbound MCP Servers</div>
-          <div className="kpi-value">{connectedCount}/{outboundServers.length}</div>
-          <div className="kpi-meta">{totalTools} namespaced tools discovered</div>
-        </div>
-        <div className="kpi-cell">
-          <div className="kpi-label">Remote Tunnel</div>
-          <div className="kpi-value">
-            <span className={tunnels?.cloudflare.enabled ? 'status-text status-allow' : 'status-text status-neutral'}>
-              {tunnels?.cloudflare.enabled ? 'Enabled' : 'Disabled'}
-            </span>
+      {!embedded ? (
+        <div className="page-header">
+          <div>
+            <h2>MCP &amp; Integrations</h2>
+            <p>
+              Connect outbound MCP servers, plugins, browser extensions, mobile devices, and inbound AI clients.{' '}
+              <span className="mono muted" style={{ fontSize: 12 }}>
+                Endpoint: {endpointUrl || 'http://127.0.0.1:47821/mcp'} · {connectedCount}/{outboundServers.length} outbound ({totalTools} tools)
+              </span>
+            </p>
           </div>
-          <div className="kpi-meta">{tunnels?.primary || 'cloudflare'}</div>
+          <div className="row">
+            <button
+              type="button"
+              className={`btn ${showAdvanced ? 'btn-primary' : ''}`}
+              aria-pressed={showAdvanced}
+              onClick={() => {
+                setShowAdvanced(prev => {
+                  const next = !prev;
+                  if (!next && subTab === 'tunnels') {
+                    setSubTab('outbound');
+                  }
+                  return next;
+                });
+              }}
+            >
+              {showAdvanced ? 'Hide Advanced' : 'Advanced'}
+            </button>
+            <button type="button" className="btn" onClick={() => void load()} disabled={loading}>
+              Refresh
+            </button>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="row-between" style={{ gap: 12 }}>
+          <span className="mono muted" style={{ fontSize: 12 }}>
+            MCP Endpoint: {endpointUrl || 'http://127.0.0.1:47821/mcp'} · {connectedCount}/{outboundServers.length} outbound ({totalTools} tools)
+          </span>
+          <div className="row">
+            <button
+              type="button"
+              className={`btn btn-sm ${showAdvanced ? 'btn-primary' : ''}`}
+              aria-pressed={showAdvanced}
+              onClick={() => {
+                setShowAdvanced(prev => {
+                  const next = !prev;
+                  if (!next && subTab === 'tunnels') setSubTab('outbound');
+                  return next;
+                });
+              }}
+            >
+              {showAdvanced ? 'Hide Tunnels' : 'Advanced Tunnels'}
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => void load()} disabled={loading}>
+              Refresh
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="subtabs" role="tablist">
         <button type="button" className={`subtab ${subTab === 'outbound' ? 'active' : ''}`} onClick={() => setSubTab('outbound')}>
-          Outbound MCP Servers ({outboundServers.length})
+          Outbound MCP ({outboundServers.length})
         </button>
-        <button type="button" className={`subtab ${subTab === 'plugins' ? 'active' : ''}`} onClick={() => setSubTab('plugins')}>
-          Plugins Hub
-        </button>
-        <button type="button" className={`subtab ${subTab === 'extension' ? 'active' : ''}`} onClick={() => setSubTab('extension')}>
-          Browser Extension
-        </button>
-        <button type="button" className={`subtab ${subTab === 'devices' ? 'active' : ''}`} onClick={() => setSubTab('devices')}>
-          Devices &amp; Mobile
-        </button>
+        {!embedded && (
+          <>
+            <button type="button" className={`subtab ${subTab === 'plugins' ? 'active' : ''}`} onClick={() => setSubTab('plugins')}>
+              Plugins Hub
+            </button>
+            <button type="button" className={`subtab ${subTab === 'extension' ? 'active' : ''}`} onClick={() => setSubTab('extension')}>
+              Browser Extension
+            </button>
+            <button type="button" className={`subtab ${subTab === 'devices' ? 'active' : ''}`} onClick={() => setSubTab('devices')}>
+              Devices &amp; Mobile
+            </button>
+          </>
+        )}
         <button type="button" className={`subtab ${subTab === 'inbound' ? 'active' : ''}`} onClick={() => setSubTab('inbound')}>
-          Inbound Clients &amp; Presets ({clients.filter(c => !c.revokedAt).length})
+          Inbound Clients ({clients.filter(c => !c.revokedAt).length})
         </button>
-        <button type="button" className={`subtab ${subTab === 'tunnels' ? 'active' : ''}`} onClick={() => setSubTab('tunnels')}>
-          Tunnel Config
-        </button>
+        {showAdvanced && (
+          <button type="button" className={`subtab ${subTab === 'tunnels' ? 'active' : ''}`} onClick={() => setSubTab('tunnels')}>
+            Tunnel Config ({tunnels?.cloudflare.enabled ? 'On' : 'Off'})
+          </button>
+        )}
       </div>
 
       {/* TAB 1: Outbound MCP Servers */}

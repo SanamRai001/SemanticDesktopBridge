@@ -30,6 +30,33 @@ export function DevicesScreen({
   const [hostUrl, setHostUrl] = useState(pairing?.hostUrl || 'http://192.168.1.10:47823');
   const [code, setCode] = useState('');
   const [deviceName, setDeviceName] = useState(pairing?.label || 'Maple Android');
+  const [qrPayloadDraft, setQrPayloadDraft] = useState('');
+  const [qrFeedback, setQrFeedback] = useState<string | null>(null);
+
+  function handleApplyQrPayload() {
+    const raw = qrPayloadDraft.trim();
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw) as { schema?: string; endpoint?: string; code?: string; label?: string };
+      if (parsed.schema && parsed.schema !== 'maple.device-pair/1') {
+        setQrFeedback('Unrecognized QR payload schema.');
+        return;
+      }
+      if (typeof parsed.endpoint === 'string' && parsed.endpoint.trim()) {
+        setHostUrl(parsed.endpoint.trim());
+      }
+      if (typeof parsed.code === 'string' && parsed.code.trim()) {
+        setCode(parsed.code.trim().toUpperCase());
+      }
+      if (typeof parsed.label === 'string' && parsed.label.trim()) {
+        setDeviceName(parsed.label.trim());
+      }
+      setQrPayloadDraft('');
+      setQrFeedback('Applied host URL and single-use pairing code from QR payload.');
+    } catch {
+      setQrFeedback('Invalid QR pairing JSON. Copy the JSON payload from Maple Control Center.');
+    }
+  }
 
   return (
     <ScrollView
@@ -87,8 +114,37 @@ export function DevicesScreen({
       <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
         <Text style={[styles.sectionTitle, { color: theme.text }]}>Pair with Windows Maple Host</Text>
         <Text style={[styles.muted, { color: theme.textMuted }]}>
-          Open Maple Control Center → MCP &amp; Integrations → Devices &amp; Mobile to generate a single-use 5-minute pairing code.
+          Open Maple Control Center → MCP &amp; Integrations → Devices &amp; Mobile to generate a single-use 5-minute pairing code or copy its QR pairing JSON.
         </Text>
+
+        <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>QUICK AUTO-FILL FROM QR PAIRING JSON</Text>
+        <TextInput
+          value={qrPayloadDraft}
+          onChangeText={setQrPayloadDraft}
+          autoCapitalize="none"
+          autoCorrect={false}
+          multiline
+          placeholder='Paste {"schema":"maple.device-pair/1","code":"MPD-...","endpoint":"http://..."}'
+          placeholderTextColor={theme.textMuted}
+          style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.bg, minHeight: 54 }]}
+        />
+        <Pressable
+          disabled={!qrPayloadDraft.trim()}
+          onPress={handleApplyQrPayload}
+          style={[
+            styles.secondaryBtn,
+            {
+              borderColor: theme.border,
+              backgroundColor: theme.surfaceAlt,
+              opacity: qrPayloadDraft.trim() ? 1 : 0.5
+            }
+          ]}
+        >
+          <Text style={[styles.secondaryBtnText, { color: theme.text }]}>Apply QR Payload</Text>
+        </Pressable>
+        {qrFeedback ? (
+          <Text style={[styles.muted, { color: theme.accent }]}>{qrFeedback}</Text>
+        ) : null}
 
         <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>HOST URL (SAME WI-FI OR OPT-IN HTTPS)</Text>
         <TextInput

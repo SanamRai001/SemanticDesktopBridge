@@ -246,7 +246,66 @@ test('Phase 6 Control API HTTP round-trip: F8 Packages, Guarded Voice Dispatch &
     assert.equal(execMut.status, 202);
     assert.equal(execMut.json.status, 'WAITING_APPROVAL');
     assert.ok(execMut.json.approval.approvalId);
+
+    // Approving the queued voice approval via owner API auto-executes the frozen specialist plan
+    const ownerApprove = await httpJson(addr.port, 'POST', `/api/v1/approvals/${execMut.json.approval.approvalId}/resolve`, {
+      headers,
+      body: { decision: 'approved', note: 'Verified voice command' }
+    });
+    assert.equal(ownerApprove.status, 200);
+    assert.equal(ownerApprove.json.approval.status, 'approved');
+    assert.ok(ownerApprove.json.executionResult && typeof ownerApprove.json.executionResult.status === 'string');
+    assert.ok(typeof ownerApprove.json.approval.executionStatus === 'string');
   } finally {
     await server.close();
   }
+});
+
+test('Phase 6 F8 AI-Assisted Guarded Voice Parsing: provider allowlist validation + deterministic offline fallback', async () => {
+  // 1. Provider returns a valid allowlisted JSON intent
+  const mockProviderOk = {
+    selectCandidates: () => ({ available: true, candidates: [{ providerId: 'ollama-local' }] }),
+    executeCompletion: async () => ({
+      ok: true,
+      providerId: 'ollama-local',
+      outputText: JSON.stringify({
+        kind: 'workspace.add_task',
+        title: 'Prepare quarterly review deck',
+        priority: 'p1'
+      })
+    })
+  };
+  const evoOk = createEvolutionCapabilities({ providerRouter: mockProviderOk });
+  const resOk = await evoOk.parseVoiceCommandSmart({ transcript: 'Could you please remind me to prepare quarterly review deck' });
+  assert.equal(resOk.parserMode, 'provider');
+  assert.equal(resOk.providerId, 'ollama-local');
+  assert.equal(resOk.intent.kind, 'workspace.add_task');
+  assert.equal(resOk.intent.params.title, 'Prepare quarterly review deck');
+  assert.equal(resOk.intent.params.priority, 'p1');
+
+  // 2. Provider returns disallowed/hallucinated intent kind -> safely rejected & falls back to local deterministic rules
+  const mockProviderBad = {
+    selectCandidates: () => ({ available: true, candidates: [{ providerId: 'bad-llm' }] }),
+    executeCompletion: async () => ({
+      ok: true,
+      providerId: 'bad-llm',
+      outputText: JSON.stringify({ kind: 'system.format_disk', drive: 'C:' })
+    })
+  };
+  const evoBad = createEvolutionCapabilities({ providerRouter: mockProviderBad });
+  const resFallback = await evoBad.parseVoiceCommandSmart({ transcript: 'Show daily summary' });
+  assert.equal(resFallback.parserMode, 'local-rules');
+  assert.equal(resFallback.intent.kind, 'workspace.daily_summary');
+
+  // 3. Provider throws offline error -> seamlessly falls back to local deterministic rules
+  const mockProviderOffline = {
+    selectCandidates: () => ({ available: true, candidates: [{ providerId: 'offline-llm' }] }),
+    executeCompletion: async () => { throw new Error('ECONNREFUSED'); }
+  };
+  const evoOffline = createEvolutionCapabilities({ providerRouter: mockProviderOffline });
+  const resOffline = await evoOffline.parseVoiceCommandSmart({ transcript: 'Check terminal status' });
+  assert.equal(resOffline.parserMode, 'local-rules');
+  assert.equal(resOffline.intent.kind, 'specialist.read');
+  assert.equal(resOffline.intent.params.agentId, 'terminal');
+  assert.equal(resOffline.intent.params.action, 'status');
 });

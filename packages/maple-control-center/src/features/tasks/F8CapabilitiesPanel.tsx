@@ -55,6 +55,7 @@ export function F8CapabilitiesPanel({
   const [transcript, setTranscript] = useState('');
   const [listening, setListening] = useState(false);
   const [parsedIntent, setParsedIntent] = useState<ParsedVoiceIntent | null>(null);
+  const [voiceParserMeta, setVoiceParserMeta] = useState<{ mode: string; providerId: string | null } | null>(null);
   const [voiceOutput, setVoiceOutput] = useState('');
   const [voiceBusy, setVoiceBusy] = useState(false);
 
@@ -189,6 +190,10 @@ export function F8CapabilitiesPanel({
     try {
       const res = await api.parseVoiceCommand(transcript.trim());
       setParsedIntent(res.intent);
+      setVoiceParserMeta({
+        mode: res.parserMode || 'local-rules',
+        providerId: res.providerId || null
+      });
     } catch (err) {
       onError(err);
     } finally {
@@ -203,6 +208,7 @@ export function F8CapabilitiesPanel({
       const res = await api.executeVoiceIntent(parsedIntent, true);
       setVoiceOutput(JSON.stringify(res, null, 2));
       setParsedIntent(null);
+      setVoiceParserMeta(null);
       setTranscript('');
       onInfo(
         res.status === 'WAITING_APPROVAL'
@@ -427,11 +433,14 @@ export function F8CapabilitiesPanel({
                 <strong>{parsedIntent.label}</strong>
                 <div className="muted mono" style={{ fontSize: 12 }}>
                   Intent: {parsedIntent.kind} · Risk Rank {parsedIntent.riskRank}
+                  {voiceParserMeta
+                    ? ` · Parser: ${voiceParserMeta.mode === 'provider' ? `AI Provider (${voiceParserMeta.providerId || 'routed'})` : 'Local Rules'}`
+                    : ''}
                   {parsedIntent.requiresApprovalCard ? ' · Queues Approval Card (No Silent Execution)' : ' · Safe Read / Personal Workspace'}
                 </div>
               </div>
               <div className="row">
-                <button type="button" className="btn btn-sm" onClick={() => setParsedIntent(null)}>Cancel</button>
+                <button type="button" className="btn btn-sm" onClick={() => { setParsedIntent(null); setVoiceParserMeta(null); }}>Cancel</button>
                 <button type="button" className="btn btn-primary btn-sm" disabled={voiceBusy} onClick={() => void handleExecuteVoice()}>
                   Confirm &amp; Execute
                 </button>

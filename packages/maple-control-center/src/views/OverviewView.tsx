@@ -48,6 +48,7 @@ export function OverviewView({
   const [loading, setLoading] = useState(true);
   const [rotating, setRotating] = useState(false);
   const [qualifying, setQualifying] = useState(false);
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -114,13 +115,10 @@ export function OverviewView({
         <div>
           <h2>Runtime Overview</h2>
           <p>
-            Single-plane status of Maple Hub, supervisor lifecycle, execution adapters, release qualification gates, and owner session security.
+            Live status of Maple Hub, supervisor lifecycle, active grants, and connected clients.
           </p>
         </div>
         <div className="row">
-          <button type="button" className="btn" onClick={handleRotateBootstrap} disabled={rotating}>
-            {rotating ? 'Rotating…' : 'Rotate Bootstrap Token'}
-          </button>
           <button type="button" className="btn btn-primary" onClick={() => void load()} disabled={loading}>
             {loading ? 'Refreshing…' : 'Refresh'}
           </button>
@@ -135,28 +133,6 @@ export function OverviewView({
           <div className="kpi-meta">Uptime {formatUptime(runtime?.hub.uptimeMs)}</div>
         </div>
         <div className="kpi-cell">
-          <div className="kpi-label">Registry &amp; Code</div>
-          <div className="kpi-value">
-            <span className={toneForStatus(runtime?.registry.status || 'unknown')}>
-              {runtime?.registry.status || '—'}
-            </span>
-          </div>
-          <div className="kpi-meta">Code freshness: {runtime?.codeFreshness.status || '—'}</div>
-        </div>
-        <div className="kpi-cell">
-          <div className="kpi-label">Release Qualification</div>
-          <div className="kpi-value">
-            <span className={toneForStatus(qualification?.overall || 'unknown')}>
-              {qualification?.overall || '—'}
-            </span>
-          </div>
-          <div className="kpi-meta">
-            {qualification
-              ? `${qualification.summary.passed}/${qualification.summary.total} gates passed · ${qualification.platform}`
-              : 'Not evaluated'}
-          </div>
-        </div>
-        <div className="kpi-cell">
           <div className="kpi-label">Active Grants</div>
           <div className="kpi-value">{activeGrantCount ?? '—'}</div>
           <div className="kpi-meta">
@@ -169,9 +145,20 @@ export function OverviewView({
           <div className="kpi-label">MCP Clients</div>
           <div className="kpi-value">{activeClientCount ?? '—'}</div>
           <div className="kpi-meta">
-            <button type="button" className="btn btn-ghost btn-sm" style={{ padding: 0, height: 'auto' }} onClick={() => onNavigate('mcp')}>
-              Open MCP &amp; Integrations →
+            <button type="button" className="btn btn-ghost btn-sm" style={{ padding: 0, height: 'auto' }} onClick={() => onNavigate('connect')}>
+              Open Connect →
             </button>
+          </div>
+        </div>
+        <div className="kpi-cell">
+          <div className="kpi-label">System Health</div>
+          <div className="kpi-value">
+            <span className={toneForStatus(qualification?.overall || runtime?.registry.status || 'unknown')}>
+              {qualification?.overall || runtime?.registry.status || '—'}
+            </span>
+          </div>
+          <div className="kpi-meta">
+            {readyAdapters}/{adapters.length} adapters ready · code {runtime?.codeFreshness.status || '—'}
           </div>
         </div>
       </div>
@@ -194,6 +181,36 @@ export function OverviewView({
         onSessionInvalidated={onSessionInvalidated}
       />
 
+      {/* Collapsible Advanced Diagnostics Bar */}
+      <div className="disclosure-bar">
+        <div className="disclosure-meta">
+          <span className="disclosure-title">System Diagnostics, QA Gates &amp; Adapters</span>
+          <span className="disclosure-sub">
+            {qualification
+              ? `${qualification.overall} (${qualification.summary.passed}/${qualification.summary.total} gates)`
+              : 'Qualification not evaluated'}{' '}
+            · {readyAdapters}/{adapters.length} adapters ready · {runtime?.components.length || 0} processes
+          </span>
+        </div>
+        <div className="row">
+          {showDiagnostics && (
+            <button type="button" className="btn btn-sm" onClick={handleRotateBootstrap} disabled={rotating}>
+              {rotating ? 'Rotating…' : 'Rotate Bootstrap Token'}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-sm"
+            aria-expanded={showDiagnostics}
+            onClick={() => setShowDiagnostics(v => !v)}
+          >
+            {showDiagnostics ? 'Hide Diagnostics' : 'Show Diagnostics'}
+          </button>
+        </div>
+      </div>
+
+      {showDiagnostics && (
+      <div className="section-stack">
       {/* Release Qualification Scorecard */}
       <div className="panel">
         <div className="panel-header">
@@ -407,6 +424,8 @@ export function OverviewView({
             </table>
           </div>
         </div>
+      )}
+      </div>
       )}
     </div>
   );

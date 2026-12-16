@@ -10,6 +10,36 @@ import type {
   ConfigTunnelsResponse,
   ConfigWorkspacesResponse
 } from './configContracts';
+import type {
+  CapabilityPackageCounts,
+  CapabilityPackagePreview,
+  ConnectivitySettings,
+  DevicePairingCodeRecord,
+  EvolutionStatusResponse,
+  InstalledPackageRecord,
+  LanEndpointRecord,
+  MobileApprovalRecord,
+  PairedDeviceRecord,
+  ParsedVoiceIntent,
+  PersonalWorkspaceSnapshot,
+  ProviderFallbackPreview,
+  ScheduledWorkflowRecord,
+  StarterPackageSummary,
+  WorkflowRunEntry,
+  WorkflowTickerStatus,
+  WorkspaceDailySummary,
+  WorkspaceGoal,
+  WorkspaceHabit,
+  WorkspaceLearningPlan,
+  WorkspaceNote,
+  WorkspaceProject,
+  WorkspaceReminder,
+  WorkspaceReview,
+  WorkspaceSearchHit,
+  WorkspaceTask,
+  WorkspaceTodayPlan
+} from './types/ecosystemTypes';
+export * from './types/ecosystemTypes';
 
 export type CapabilityDecision = 'allow' | 'ask' | 'deny';
 export type FolderCapability = 'read' | 'write' | 'create' | 'delete' | 'execute' | 'list';
@@ -1413,7 +1443,7 @@ export class ControlApiClient {
 
   // --- Phase 4: Scheduled Workflows & Transparent Provider Fallback (F7) ---
   listWorkflows() {
-    return this.request<{ ok: boolean; workflows: ScheduledWorkflowRecord[] }>('GET', '/api/v1/workflows');
+    return this.request<{ ok: boolean; workflows: ScheduledWorkflowRecord[]; ticker?: WorkflowTickerStatus | null }>('GET', '/api/v1/workflows');
   }
 
   upsertWorkflow(payload: {
@@ -1466,7 +1496,7 @@ export class ControlApiClient {
   }
 
   listDevices() {
-    return this.request<{ ok: boolean; settings: ConnectivitySettings; devices: PairedDeviceRecord[] }>('GET', '/api/v1/devices');
+    return this.request<{ ok: boolean; settings: ConnectivitySettings; devices: PairedDeviceRecord[]; lanEndpoints?: LanEndpointRecord[] }>('GET', '/api/v1/devices');
   }
 
   createDevicePairCode(payload: { label?: string; platform?: 'android' | 'ios' | 'desktop'; transport?: 'local-wifi' | 'remote-tunnel'; scopes?: string[] } = {}) {
@@ -1487,7 +1517,7 @@ export class ControlApiClient {
   }
 
   resolveApproval(approvalId: string, decision: 'approved' | 'denied', note = '') {
-    return this.request<{ ok: boolean; approval: MobileApprovalRecord; receiptId: string | null }>(
+    return this.request<{ ok: boolean; approval: MobileApprovalRecord; receiptId: string | null; executionResult?: Record<string, unknown> | null }>(
       'POST', `/api/v1/approvals/${encodeURIComponent(approvalId)}/resolve`, { decision, note }
     );
   }
@@ -1539,8 +1569,14 @@ export class ControlApiClient {
     return this.request<{ ok: boolean; evolution: EvolutionStatusResponse }>('GET', '/api/v1/f8/evolution');
   }
 
-  parseVoiceCommand(transcript: string) {
-    return this.request<{ ok: boolean; transcript: string; intent: ParsedVoiceIntent }>('POST', '/api/v1/f8/voice/parse', { transcript });
+  parseVoiceCommand(transcript: string, useProvider = true) {
+    return this.request<{
+      ok: boolean;
+      transcript: string;
+      intent: ParsedVoiceIntent;
+      parserMode?: 'provider' | 'local-rules';
+      providerId?: string | null;
+    }>('POST', '/api/v1/f8/voice/parse', { transcript, useProvider });
   }
 
   executeVoiceIntent(intent: ParsedVoiceIntent, confirmed: boolean) {
@@ -1554,6 +1590,90 @@ export class ControlApiClient {
       task?: unknown;
       result?: unknown;
     }>('POST', '/api/v1/f8/voice/execute', { intent, confirmed });
+  }
+
+  // --- Unified Maple Tool Hub & Interactive Coding/Personal Agent ---
+
+  listUnifiedTools(params: { scope?: 'all' | 'coding' | 'personal'; domain?: string } = {}) {
+    const qs = new URLSearchParams();
+    if (params.scope) qs.set('scope', params.scope);
+    if (params.domain) qs.set('domain', params.domain);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return this.request<{ ok: boolean; count: number; tools: UnifiedToolDescriptor[] }>(
+      'GET', `/api/v1/tools/catalog${suffix}`
+    );
+  }
+
+  executeUnifiedTool(payload: {
+    tool: string;
+    args?: Record<string, unknown>;
+    approved?: boolean;
+    workspaceRoot?: string | null;
+  }) {
+    return this.request<{ ok: boolean; result: UnifiedToolExecutionResult }>(
+      'POST', '/api/v1/tools/execute', payload
+    );
+  }
+
+  getAgentStatus() {
+    return this.request<{ ok: boolean } & AgentEngineStatus>('GET', '/api/v1/agent/status');
+  }
+
+  listAgentSessions() {
+    return this.request<{ ok: boolean; sessions: AgentSessionSummary[] }>('GET', '/api/v1/agent/sessions');
+  }
+
+  createAgentSession(payload: {
+    title?: string;
+    engineMode?: 'auto' | 'gemini' | 'local';
+    scope?: 'all' | 'coding' | 'personal';
+    activeRepoPath?: string | null;
+  } = {}) {
+    return this.request<{ ok: boolean; session: AgentSessionDetail }>('POST', '/api/v1/agent/sessions', payload);
+  }
+
+  getAgentSession(sessionId: string) {
+    return this.request<{ ok: boolean; session: AgentSessionDetail }>(
+      'GET', `/api/v1/agent/sessions/${encodeURIComponent(sessionId)}`
+    );
+  }
+
+  deleteAgentSession(sessionId: string) {
+    return this.request<{ ok: boolean; deleted: boolean }>(
+      'DELETE', `/api/v1/agent/sessions/${encodeURIComponent(sessionId)}`
+    );
+  }
+
+  sendAgentMessage(
+    sessionId: string,
+    payload: {
+      text: string;
+      engineMode?: 'auto' | 'gemini' | 'local';
+      scope?: 'all' | 'coding' | 'personal';
+      activeRepoPath?: string | null;
+    }
+  ) {
+    return this.request<{ ok: boolean; session: AgentSessionDetail }>(
+      'POST', `/api/v1/agent/sessions/${encodeURIComponent(sessionId)}/messages`, payload
+    );
+  }
+
+  askMapleAgent(payload: {
+    sessionId?: string | null;
+    text: string;
+    engineMode?: 'auto' | 'gemini' | 'local';
+    scope?: 'all' | 'coding' | 'personal';
+    activeRepoPath?: string | null;
+  }) {
+    return this.request<{ ok: boolean; session: AgentSessionDetail }>('POST', '/api/v1/agent/ask', payload);
+  }
+
+  resolveAgentApproval(sessionId: string, approvalId: string, decision: 'approve' | 'deny') {
+    return this.request<{ ok: boolean; session: AgentSessionDetail }>(
+      'POST',
+      `/api/v1/agent/sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(approvalId)}`,
+      { decision }
+    );
   }
 }
 
@@ -1835,327 +1955,93 @@ export interface OutboundMcpRuntimeStatus {
   lastCheckedAt: number | null;
 }
 
-export interface WorkspacePriority {
-  id: string;
-  text: string;
-  done: boolean;
-}
-
-export interface WorkspaceTodayPlan {
-  dateKey: string;
-  intention: string;
-  priorities: WorkspacePriority[];
-  focusNote: string;
-}
-
-export interface WorkspaceTask {
-  id: string;
-  title: string;
-  status: 'todo' | 'in_progress' | 'done';
-  priority: 'p1' | 'p2' | 'p3';
-  dueDate: string | null;
-  projectId: string | null;
-  goalId: string | null;
-  tags: string[];
-  notes: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface WorkspaceGoal {
-  id: string;
-  title: string;
-  targetDate: string | null;
-  progressPct: number;
-  status: 'active' | 'completed' | 'paused';
-  milestones: Array<{ id: string; text: string; done: boolean }>;
-  notes: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface WorkspaceProject {
-  id: string;
+export interface UnifiedToolDescriptor {
   name: string;
-  summary: string;
-  status: 'active' | 'on_hold' | 'completed';
-  folderPath: string | null;
-  linkedSkillSlugs: string[];
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface WorkspaceNote {
-  id: string;
-  slug: string;
-  title: string;
-  folder: string;
-  projectId: string | null;
-  tags: string[];
-  body: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface WorkspaceLearningPlan {
-  id: string;
-  topic: string;
-  level: string;
-  progressPct: number;
-  nextMilestone: string;
-  resources: string[];
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface WorkspaceHabit {
-  id: string;
-  name: string;
-  cadence: 'daily' | 'weekdays' | 'weekly';
-  completedDates: string[];
-  streak: number;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface WorkspaceReminder {
-  id: string;
-  title: string;
-  dueAt: string;
-  recurring: string | null;
-  completed: boolean;
-  category: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface WorkspaceReview {
-  id: string;
-  period: 'daily' | 'weekly';
-  dateKey: string;
-  wins: string;
-  blockers: string;
-  nextFocus: string;
-  generatedSummary: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface PersonalWorkspaceSnapshot {
-  schema: string;
-  storeVersion: number;
-  updatedAt: string;
-  today: WorkspaceTodayPlan;
-  tasks: WorkspaceTask[];
-  goals: WorkspaceGoal[];
-  projects: WorkspaceProject[];
-  notes: WorkspaceNote[];
-  learningPlans: WorkspaceLearningPlan[];
-  habits: WorkspaceHabit[];
-  reminders: WorkspaceReminder[];
-  reviews: WorkspaceReview[];
-  personalMemory?: OwnerPreference[];
-}
-
-export interface WorkspaceDailySummary {
-  dateKey: string;
-  generatedAt: string;
-  headline: string;
-  counts: {
-    openTasks: number;
-    p1Tasks: number;
-    doneTasks: number;
-    activeProjects: number;
-    activeGoals: number;
-    notes: number;
-    habitsCheckedToday: number;
-    totalHabits: number;
-    pendingReminders: number;
-  };
-  bullets: string[];
-}
-
-export interface WorkspaceSearchHit {
-  kind: string;
-  id: string;
-  title: string;
-  subtitle: string;
-  score: number;
-}
-
-export interface WorkflowRunEntry {
-  runId: string;
-  trigger: string;
-  status: string;
-  startedAt: string;
-  finishedAt: string;
-  receiptId: string | null;
-  error: string | null;
-  preview: string;
-}
-
-export interface ScheduledWorkflowRecord {
-  id: string;
-  name: string;
+  domain: string;
+  riskRank: number;
+  requiresApproval: boolean;
+  readOnly: boolean;
   description: string;
-  enabled: boolean;
-  scheduleType: 'manual' | 'interval' | 'daily';
-  intervalMinutes: number | null;
-  dailyTime: string | null;
-  targetType: 'daily_summary' | 'skill' | 'specialist_agent' | 'plugin_tool';
-  payload: Record<string, unknown>;
-  lastRunAt: string | null;
-  lastStatus: string | null;
-  lastOutputPreview: string | null;
-  lastReceiptId: string | null;
-  nextRunAt: string | null;
-  runHistory: WorkflowRunEntry[];
-  createdAt: string;
-  updatedAt: string;
+  inputSchema: Record<string, unknown>;
 }
 
-export interface ProviderFallbackPreview {
+export interface UnifiedToolExecutionResult {
   ok: boolean;
-  available: boolean;
-  allowFallback?: boolean;
-  candidates: Array<{
-    order: number;
-    providerId: string;
-    name: string;
-    kind: string;
-    model: string | null;
-    pricingTier: string;
-    isLocal: boolean;
-    credentialLabel: string | null;
-  }>;
-  blockedReasons: string[];
-  costPolicy: ProviderCostPolicy | null;
-}
-
-export interface ConnectivitySettings {
-  localWifiEnabled: boolean;
-  remoteAccessEnabled: boolean;
-  remoteRelayUrl: string | null;
-  requireApprovalForRemoteMutations: boolean;
-}
-
-export interface PairedDeviceRecord {
-  deviceId: string;
-  label: string;
-  platform: 'android' | 'ios' | 'desktop' | 'web';
-  transport: 'local-wifi' | 'remote-tunnel';
-  scopes: string[];
-  createdAt: string;
-  lastSeenAt: string;
-  revokedAt: string | null;
-  active: boolean;
-}
-
-export interface DevicePairingCodeRecord {
-  codeId: string;
-  code: string;
-  label: string;
-  platform: string;
-  transport: string;
-  scopes: string[];
-  expiresAt: string;
-  qrPayload: string;
-}
-
-export interface MobileApprovalRecord {
-  approvalId: string;
-  title: string;
-  summary: string;
+  status: string;
   tool: string;
+  domain: string;
   riskRank: number;
-  target: string | null;
-  requestedBy: string;
-  status: 'pending' | 'approved' | 'denied';
-  decisionNote: string | null;
-  resolvedBy: string | null;
-  resolvedAt: string | null;
+  durationMs: number;
   receiptId: string | null;
+  data: unknown;
+  error: string | null;
+}
+
+export interface AgentEngineStatus {
+  geminiConfigured: boolean;
+  geminiModel: string;
+  localFallbackAvailable: boolean;
+  defaultMode: 'auto' | 'local';
+  toolCount: number;
+}
+
+export interface AgentSessionSummary {
+  sessionId: string;
+  title: string;
+  engineMode: 'auto' | 'gemini' | 'local';
+  activeEngine: string | null;
+  scope: 'all' | 'coding' | 'personal';
+  activeRepoPath: string;
+  status: string;
+  messageCount: number;
+  hasPendingApproval: boolean;
+  updatedAt: string;
+}
+
+export interface AgentPendingApproval {
+  approvalId: string;
+  callId: string;
+  tool: string;
+  domain: string;
+  riskRank: number;
+  args: Record<string, unknown>;
+  summary: string;
   createdAt: string;
 }
 
-export interface CapabilityPackageCounts {
-  folders: number;
-  skills: number;
-  subagents: number;
-  plugins: number;
-  workflows: number;
-}
-
-export interface StarterPackageSummary {
+export interface AgentMessageItem {
   id: string;
-  name: string;
-  version: string;
-  description: string;
-  author: string;
-  counts: CapabilityPackageCounts;
+  role: 'user' | 'assistant' | 'tool' | 'approval_request';
+  text?: string;
+  thought?: string | null;
+  engine?: string | null;
+  tool?: string;
+  domain?: string;
+  riskRank?: number;
+  args?: Record<string, unknown>;
+  status?: string;
+  durationMs?: number;
+  receiptId?: string | null;
+  data?: unknown;
+  error?: string | null;
+  approvalId?: string;
+  summary?: string;
+  createdAt: string;
 }
 
-export interface InstalledPackageRecord {
-  installId: string;
-  id: string;
-  name: string;
-  version: string;
-  author: string;
-  description: string;
-  installedAt: string;
-  counts: CapabilityPackageCounts;
-  warnings: string[];
-  receiptId: string | null;
-}
-
-export interface CapabilityPackagePreview {
-  valid: boolean;
-  schema: string;
-  id: string;
-  name: string;
-  version: string;
-  description: string;
-  author: string;
-  containsSecrets: false;
-  counts: CapabilityPackageCounts;
-  requiredSecrets: string[];
-  warnings: string[];
-}
-
-export interface DesktopAppProfileRecord {
-  id: string;
-  name: string;
-  processNames: string[];
-  mode: string;
-  riskRank: number;
-  safeCapabilities: string[];
-  supportedActions: string[];
-  visualFallbackAllowed: boolean;
-}
-
-export interface EvolutionStatusResponse {
-  voiceDispatch: {
-    status: string;
-    mode: string;
-    requiresConfirmation: boolean;
-    detail: string;
-  };
-  visualFallback: {
-    status: string;
-    platform: string;
-    riskRank: number;
-    requiresScreenshotConfirmation: boolean;
-    detail: string;
-  };
-  desktopProfiles: DesktopAppProfileRecord[];
-}
-
-export interface ParsedVoiceIntent {
-  kind: string;
-  label: string;
-  riskRank: number;
-  requiresApprovalCard: boolean;
-  params: Record<string, unknown>;
+export interface AgentSessionDetail {
+  sessionId: string;
+  title: string;
+  engineMode: 'auto' | 'gemini' | 'local';
+  activeEngine: string | null;
+  scope: 'all' | 'coding' | 'personal';
+  activeRepoPath: string;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: AgentMessageItem[];
+  pendingApproval: AgentPendingApproval | null;
+  lastError: string | null;
 }
 
 export const api = new ControlApiClient();

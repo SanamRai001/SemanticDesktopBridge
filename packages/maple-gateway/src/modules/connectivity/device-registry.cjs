@@ -54,6 +54,47 @@ function defaultConnectivityRoot(env = process.env) {
   return path.join(base, 'Maple', 'connectivity');
 }
 
+function isPrivateLanIpv4(addr) {
+  return /^192\.168\./.test(addr) || /^10\./.test(addr) || /^172\.(1[6-9]|2\d|3[0-1])\./.test(addr);
+}
+
+function detectLanEndpoints(port = 47823) {
+  const safePort = Number.isInteger(Number(port)) && Number(port) > 0 && Number(port) <= 65535 ? Number(port) : 47823;
+  const ifaces = os.networkInterfaces();
+  const out = [];
+  for (const [name, list] of Object.entries(ifaces || {})) {
+    for (const item of list || []) {
+      const fam = typeof item.family === 'string' ? item.family : (item.family === 4 ? 'IPv4' : '');
+      if (fam !== 'IPv4' || item.internal || !item.address) continue;
+      if (item.address.startsWith('169.254.')) continue; // skip link-local
+      out.push({
+        interface: name,
+        address: item.address,
+        url: `http://${item.address}:${safePort}`,
+        privateLan: isPrivateLanIpv4(item.address)
+      });
+    }
+  }
+  return out.sort((a, b) => Number(b.privateLan) - Number(a.privateLan));
+}
+
+function sanitizeExecutionPlan(plan) {
+  if (!isPlainObject(plan)) return null;
+  if (plan.kind !== 'specialist') return null;
+  const agentId = ['terminal', 'browser', 'desktop'].includes(plan.agentId) ? plan.agentId : null;
+  const action = typeof plan.action === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(plan.action.trim())
+    ? plan.action.trim()
+    : null;
+  if (!agentId || !action) return null;
+  const safeArgs = isPlainObject(plan.args) ? JSON.parse(scrubSecrets(JSON.stringify(plan.args))) : {};
+  return {
+    kind: 'specialist',
+    agentId,
+    action,
+    args: safeArgs
+  };
+}
+
 function normalizeScopes(scopes) {
   if (!Array.isArray(scopes) || scopes.length === 0) return [...DEFAULT_MOBILE_SCOPES];
   const out = [];
@@ -227,11 +268,21 @@ function createDeviceRegistry({
       expiresAt
     });
 
+    let resolvedEndpoint = hostHint;
+    if (normTransport === 'remote-tunnel' && settings.remoteRelayUrl) {
+      resolvedEndpoint = settings.remoteRelayUrl;
+    } else if (normTransport === 'local-wifi' && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(String(hostHint || ''))) {
+      const portMatch = String(hostHint || '').match(/:(\d+)/);
+      const portNum = portMatch ? Number.parseInt(portMatch[1], 10) : 47823;
+      const lan = detectLanEndpoints(portNum);
+      if (lan.length > 0) resolvedEndpoint = lan[0].url;
+    }
+
     const qrPayload = JSON.stringify({
       schema: 'maple.device-pair/1',
       code: rawCode,
       transport: normTransport,
-      endpoint: normTransport === 'remote-tunnel' && settings.remoteRelayUrl ? settings.remoteRelayUrl : hostHint,
+      endpoint: resolvedEndpoint,
       expiresAt: new Date(expiresAt).toISOString()
     });
 
@@ -242,6 +293,7 @@ function createDeviceRegistry({
       platform: normPlatform,
       transport: normTransport,
       scopes: normScopes,
+      endpoint: resolvedEndpoint,
       expiresAt: new Date(expiresAt).toISOString(),
       qrPayload
     };
@@ -397,10 +449,12 @@ function createDeviceRegistry({
     tool = 'maple_action',
     riskRank = 2,
     target = null,
-    requestedBy = 'owner-control-center'
+    requestedBy = 'owner-control-center',
+    executionPlan = null
   } = {}) {
     const cleanTitle = scrubSecrets(String(title || '').trim()).slice(0, 160);
     if (!cleanTitle) throw new Error('approval_title_required');
+    const cleanPlan = sanitizeExecutionPlan(executionPlan);
     return withRegistryLock(() => {
       const state = readRaw();
       const tsIso = new Date(now()).toISOString();
@@ -412,6 +466,10 @@ function createDeviceRegistry({
         riskRank: Math.max(0, Math.min(4, Number(riskRank) || 2)),
         target: target ? scrubSecrets(String(target)).slice(0, 260) : null,
         requestedBy: scrubSecrets(String(requestedBy || 'maple')).slice(0, 80),
+        executionPlan: cleanPlan,
+        executionStatus: null,
+        executionReceiptId: null,
+        executionSummary: null,
         status: 'pending',
         decisionNote: null,
         resolvedBy: null,
@@ -461,6 +519,20 @@ function createDeviceRegistry({
     });
   }
 
+  function recordApprovalExecution({ approvalId, status, receiptId = null, summary = '' } = {}) {
+    return withRegistryLock(() => {
+      const state = readRaw();
+      const idx = state.approvals.findIndex(a => a.approvalId === approvalId);
+      if (idx < 0) return null;
+      const item = state.approvals[idx];
+      item.executionStatus = scrubSecrets(String(status || 'UNKNOWN')).slice(0, 40);
+      item.executionReceiptId = receiptId ? String(receiptId) : null;
+      item.executionSummary = summary ? scrubSecrets(String(summary)).slice(0, 320) : null;
+      writeLocked(state);
+      return item;
+    });
+  }
+
   return {
     baseDir,
     getSettings,
@@ -472,12 +544,15 @@ function createDeviceRegistry({
     revokeDevice,
     listApprovals,
     createApprovalRequest,
-    resolveApproval
+    resolveApproval,
+    recordApprovalExecution,
+    detectLanEndpoints
   };
 }
 
 module.exports = {
   REGISTRY_SCHEMA,
   DEFAULT_MOBILE_SCOPES,
+  detectLanEndpoints,
   createDeviceRegistry
 };

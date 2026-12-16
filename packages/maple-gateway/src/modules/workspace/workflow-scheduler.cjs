@@ -277,20 +277,63 @@ function createWorkflowScheduler({
     };
   }
 
+  let tickerHandle = null;
+  let tickerIntervalMs = 60_000;
+  let tickerInFlight = false;
+  let lastTickAt = null;
+  let lastTickExecuted = 0;
+
   async function tickDueWorkflows({ authorize = null } = {}) {
-    const ts = now();
-    const due = readRaw().workflows.filter(w =>
-      w.enabled &&
-      w.scheduleType !== 'manual' &&
-      w.nextRunAt &&
-      Date.parse(w.nextRunAt) <= ts
-    );
-    const results = [];
-    for (const wf of due) {
-      const res = await runWorkflow(wf.id, { trigger: 'scheduled', authorize });
-      results.push({ workflowId: wf.id, name: wf.name, status: res.status, runId: res.run.runId });
+    if (tickerInFlight) {
+      return { checkedAt: new Date(now()).toISOString(), executed: 0, skipped: true, results: [] };
     }
-    return { checkedAt: new Date(ts).toISOString(), executed: results.length, results };
+    tickerInFlight = true;
+    try {
+      const ts = now();
+      const due = readRaw().workflows.filter(w =>
+        w.enabled &&
+        w.scheduleType !== 'manual' &&
+        w.nextRunAt &&
+        Date.parse(w.nextRunAt) <= ts
+      );
+      const results = [];
+      for (const wf of due) {
+        const res = await runWorkflow(wf.id, { trigger: 'scheduled', authorize });
+        results.push({ workflowId: wf.id, name: wf.name, status: res.status, runId: res.run.runId });
+      }
+      lastTickAt = new Date(ts).toISOString();
+      lastTickExecuted = results.length;
+      return { checkedAt: lastTickAt, executed: results.length, results };
+    } finally {
+      tickerInFlight = false;
+    }
+  }
+
+  function startBackgroundTicker({ intervalMs = 60_000 } = {}) {
+    if (tickerHandle) return getTickerStatus();
+    tickerIntervalMs = Math.max(1000, Math.min(3_600_000, Number(intervalMs) || 60_000));
+    tickerHandle = setInterval(() => {
+      void tickDueWorkflows().catch(() => {});
+    }, tickerIntervalMs);
+    if (typeof tickerHandle.unref === 'function') tickerHandle.unref();
+    return getTickerStatus();
+  }
+
+  function stopBackgroundTicker() {
+    if (tickerHandle) {
+      clearInterval(tickerHandle);
+      tickerHandle = null;
+    }
+    return getTickerStatus();
+  }
+
+  function getTickerStatus() {
+    return {
+      running: Boolean(tickerHandle),
+      intervalMs: tickerIntervalMs,
+      lastTickAt,
+      lastTickExecuted
+    };
   }
 
   return {
@@ -299,7 +342,10 @@ function createWorkflowScheduler({
     upsertWorkflow,
     deleteWorkflow,
     runWorkflow,
-    tickDueWorkflows
+    tickDueWorkflows,
+    startBackgroundTicker,
+    stopBackgroundTicker,
+    getTickerStatus
   };
 }
 

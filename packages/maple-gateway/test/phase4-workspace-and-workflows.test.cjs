@@ -274,7 +274,18 @@ test('Phase 4 Scheduled Workflows, Transparent Fallback Preview & Control API In
     assert.ok(fb.json.candidates.every(c => c.isLocal));
     assert.ok(!fb.json.candidates.some(c => c.kind === 'openai'));
     assert.ok(fb.json.blockedReasons.some(r => String(r).includes('paid')));
+
+    // 6. Background workflow auto-ticker lifecycle & status on GET /api/v1/workflows
+    const startedTicker = workflowScheduler.startBackgroundTicker({ intervalMs: 60000 });
+    assert.equal(startedTicker.running, true);
+    const listWfRes = await httpJson(addr.port, 'GET', '/api/v1/workflows', { headers: ownerHeaders });
+    assert.equal(listWfRes.status, 200);
+    assert.equal(listWfRes.json.ticker.running, true);
+    assert.equal(listWfRes.json.ticker.intervalMs, 60000);
+    const stoppedTicker = workflowScheduler.stopBackgroundTicker();
+    assert.equal(stoppedTicker.running, false);
   } finally {
+    workflowScheduler.stopBackgroundTicker();
     agentOrchestrator.shutdown();
     await server.close();
     fs.rmSync(dir, { recursive: true, force: true });
