@@ -144,7 +144,7 @@ function requestOAuthLinkApproval({ clientName, oauthClientId, mapleClientId, ma
   return new Promise(resolve => {
     try {
       const child = runner(PS, ['-NoProfile', '-NonInteractive', '-Sta', '-EncodedCommand', OAUTH_CONSENT_ENCODED], {
-        timeout: 30000,
+        timeout: 120000,
         maxBuffer: 1024,
         encoding: 'utf8',
         windowsHide: false,
