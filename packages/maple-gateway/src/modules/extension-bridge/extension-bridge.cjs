@@ -18,6 +18,7 @@ const EXTENSION_ORIGIN_RE = /^(chrome-extension|moz-extension|safari-web-extensi
 
 const DEFAULT_SUPPORTED_SITES = Object.freeze([
   { id: 'deepseek', label: 'DeepSeek Web', hostPattern: 'chat.deepseek.com', enabled: true },
+  { id: 'gemini-web', label: 'Gemini Web', hostPattern: 'gemini.google.com', enabled: true },
   { id: 'google-ai-studio', label: 'Google AI Studio', hostPattern: 'aistudio.google.com', enabled: true },
   { id: 'chatgpt-web', label: 'ChatGPT Web', hostPattern: 'chatgpt.com', enabled: true },
   { id: 'claude-web', label: 'Claude Web', hostPattern: 'claude.ai', enabled: true },

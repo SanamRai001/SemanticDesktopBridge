@@ -22,6 +22,22 @@
       ]
     },
     {
+      id: 'gemini-web',
+      label: 'Gemini Web',
+      matches: host => host === 'gemini.google.com',
+      composerSelectors: [
+        'rich-textarea .ql-editor[contenteditable="true"]',
+        'div[contenteditable="true"][role="textbox"]',
+        'textarea'
+      ],
+      messageSelectors: [
+        'model-response .markdown',
+        'message-content',
+        '.response-content',
+        'pre code'
+      ]
+    },
+    {
       id: 'google-ai-studio',
       label: 'Google AI Studio',
       matches: host => host === 'aistudio.google.com',

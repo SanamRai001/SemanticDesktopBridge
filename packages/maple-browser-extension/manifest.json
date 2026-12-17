@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Maple Web AI Bridge",
   "version": "1.0.0",
-  "description": "Connect non-MCP web AIs (DeepSeek, Google AI Studio, ChatGPT, Claude) safely to your local Maple Gateway, Skills, Plugins, and Specialist Agents.",
+  "description": "Connect web AIs (ChatGPT, Gemini, Google AI Studio, DeepSeek, Claude) safely to your local Maple Gateway, Skills, Plugins, and Specialist Agents.",
   "permissions": [
     "sidePanel",
     "storage",
@@ -11,9 +11,12 @@
   ],
   "host_permissions": [
     "http://127.0.0.1/*",
+    "http://localhost/*",
     "https://chat.deepseek.com/*",
+    "https://gemini.google.com/*",
     "https://aistudio.google.com/*",
     "https://chatgpt.com/*",
+    "https://chat.openai.com/*",
     "https://claude.ai/*"
   ],
   "action": {
@@ -29,8 +32,10 @@
     {
       "matches": [
         "https://chat.deepseek.com/*",
+        "https://gemini.google.com/*",
         "https://aistudio.google.com/*",
         "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
         "https://claude.ai/*"
       ],
       "js": [
