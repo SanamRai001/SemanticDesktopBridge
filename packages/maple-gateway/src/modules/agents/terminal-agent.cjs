@@ -51,6 +51,14 @@ function createTerminalAgent({ workspaceRoot = process.cwd() } = {}) {
     if (resolved !== rootDir && !resolved.startsWith(rootDir + path.sep)) {
       throw new Error('path_outside_workspace_boundary');
     }
+    const realRoot = fs.existsSync(rootDir) ? fs.realpathSync(rootDir) : rootDir;
+    if (fs.existsSync(resolved)) {
+      const realResolved = fs.realpathSync(resolved);
+      if (realResolved !== realRoot && !realResolved.startsWith(realRoot + path.sep)) {
+        throw new Error('symlink_outside_workspace_boundary');
+      }
+      return realResolved;
+    }
     return resolved;
   }
 

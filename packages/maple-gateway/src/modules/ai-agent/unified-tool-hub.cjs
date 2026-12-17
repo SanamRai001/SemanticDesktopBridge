@@ -25,7 +25,7 @@ const MAX_EDIT_BYTES = 256 * 1024;
 const MAX_SEARCH_FILES = 400;
 const MAX_SEARCH_MATCHES = 80;
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.turbo', 'coverage', '.cache']);
-const SENSITIVE_FILE_RE = /(^|[\\/])(\.env(\..+)?|id_rsa|id_ed25519|.*\.pem|.*\.key|.*\.p12|.*\.pfx|maple-control-bootstrap\.token|credentials\.json|secrets\.json)$/i;
+const SENSITIVE_FILE_RE = /(^|[\\/])(\.env(\..+)?|id_rsa|id_ed25519|.*\.pem|.*\.key|.*\.p12|.*\.pfx|.*\.dpapi|maple-control-bootstrap\.token|supervisor-control\.token|credentials\.json|secrets\.json|plugin-secrets\.json|hub-clients\.json|oauth-store\.json|ai-providers\.json|secret-vault\.json|\.npmrc|\.netrc)$/i;
 
 function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -159,6 +159,22 @@ function createUnifiedToolHub({
     throw new Error('workspace_root_outside_allowed_boundary');
   }
 
+  function resolveRealBoundaryPath(targetPath) {
+    if (fs.existsSync(targetPath)) {
+      return fs.realpathSync(targetPath);
+    }
+    const missingSegments = [];
+    let current = targetPath;
+    while (current && !fs.existsSync(current)) {
+      missingSegments.unshift(path.basename(current));
+      const parent = path.dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+    const realBase = fs.existsSync(current) ? fs.realpathSync(current) : current;
+    return missingSegments.length > 0 ? path.join(realBase, ...missingSegments) : realBase;
+  }
+
   function resolveSafePath(relPath, baseRoot = defaultRoot) {
     const root = resolveWorkspaceRoot(baseRoot);
     const cleaned = String(relPath || '.').trim();
@@ -167,10 +183,18 @@ function createUnifiedToolHub({
     if (resolved !== root && !resolved.startsWith(root + path.sep)) {
       throw new Error('path_outside_workspace_boundary');
     }
+    const realRoot = fs.existsSync(root) ? fs.realpathSync(root) : root;
+    const realResolved = resolveRealBoundaryPath(resolved);
+    if (realResolved !== realRoot && !realResolved.startsWith(realRoot + path.sep)) {
+      throw new Error('symlink_outside_workspace_boundary');
+    }
+    if (SENSITIVE_FILE_RE.test(realResolved)) {
+      throw new Error('sensitive_file_blocked');
+    }
     return {
-      root,
-      absPath: resolved,
-      relPath: path.relative(root, resolved) || '.'
+      root: realRoot,
+      absPath: realResolved,
+      relPath: path.relative(realRoot, realResolved) || '.'
     };
   }
 
@@ -737,14 +761,15 @@ function createUnifiedToolHub({
       if (pluginsHub && typeof pluginsHub.listFederatedTools === 'function') {
         try {
           for (const ft of pluginsHub.listFederatedTools()) {
-            if (!ft?.name || seen.has(ft.name)) continue;
-            seen.add(ft.name);
+            const ftName = ft?.federatedName || ft?.name;
+            if (!ftName || seen.has(ftName)) continue;
+            seen.add(ftName);
             tools.push({
-              name: ft.name,
+              name: ftName,
               domain: 'skills',
               riskRank: 2,
               requiresApproval: true,
-              description: cleanStr(ft.description || `Federated plugin tool ${ft.name}`, 240),
+              description: cleanStr(ft.description || `Federated plugin tool ${ftName}`, 240),
               inputSchema: isPlainObject(ft.inputSchema) ? ft.inputSchema : { type: 'object', properties: {} },
               source: 'skillful-plugin'
             });
@@ -1039,7 +1064,7 @@ function createUnifiedToolHub({
         if (!agentOrchestrator) throw new Error('terminal_agent_unavailable');
         const res = await agentOrchestrator.dispatch({
           agentId: 'terminal',
-          action: 'start_background',
+          action: 'start_process',
           args: {
             label: safeArgs.label || safeArgs.executable,
             executable: safeArgs.executable,
@@ -1054,7 +1079,7 @@ function createUnifiedToolHub({
         if (!agentOrchestrator) throw new Error('terminal_agent_unavailable');
         data = await agentOrchestrator.dispatch({
           agentId: 'terminal',
-          action: 'read_process_output',
+          action: 'process_logs',
           args: { processId: safeArgs.processId },
           requester
         });
@@ -1075,10 +1100,9 @@ function createUnifiedToolHub({
         data = { status: agent?.getStatus?.() || null, sessions: sessions.sessions || [] };
       } else if (name === 'maple_browser_extract') {
         if (!agentOrchestrator) throw new Error('browser_agent_unavailable');
-        const action = safeArgs.url ? 'read_page' : 'extract_text';
         const res = await agentOrchestrator.dispatch({
           agentId: 'browser',
-          action,
+          action: 'observe_dom',
           args: safeArgs,
           requester
         });
@@ -1140,7 +1164,7 @@ function createUnifiedToolHub({
         data = personalWorkspaceStore.generateDailySummary();
       } else if (name === 'maple_personal_search') {
         if (!personalWorkspaceStore) throw new Error('personal_workspace_unavailable');
-        data = personalWorkspaceStore.searchWorkspace({ query: safeArgs.query });
+        data = personalWorkspaceStore.searchWorkspace(String(safeArgs.query || ''), { limit: 25 });
       } else if (name === 'maple_personal_set_today') {
         if (!personalWorkspaceStore) throw new Error('personal_workspace_unavailable');
         data = personalWorkspaceStore.updateToday({
@@ -1200,7 +1224,14 @@ function createUnifiedToolHub({
         const targetTool = String(safeArgs.toolName || '');
         const targetArgs = isPlainObject(safeArgs.args) ? safeArgs.args : {};
         if (targetTool.startsWith('plugin_') && pluginsHub) {
-          data = await pluginsHub.invokeFederatedTool(targetTool, targetArgs);
+          const match = /^plugin_([a-z0-9][a-z0-9-]*)__(.+)$/.exec(targetTool);
+          if (match && typeof pluginsHub.callPluginTool === 'function') {
+            data = await pluginsHub.callPluginTool(match[1], match[2], targetArgs);
+          } else if (typeof pluginsHub.invokeFederatedTool === 'function') {
+            data = await pluginsHub.invokeFederatedTool(targetTool, targetArgs);
+          } else {
+            throw new Error(`unsupported_plugin_tool:${targetTool}`);
+          }
         } else if (targetTool.startsWith('mcp.') && outboundMcpManager && typeof outboundMcpManager.callTool === 'function') {
           const [, serverId, ...rest] = targetTool.split('.');
           data = await outboundMcpManager.callTool(serverId, rest.join('.'), targetArgs);
@@ -1216,7 +1247,9 @@ function createUnifiedToolHub({
       } else if (name === 'maple_devices_status') {
         data = {
           devices: deviceRegistry ? deviceRegistry.listDevices() : [],
-          queuedActions: deviceRegistry ? deviceRegistry.listQueuedActions() : [],
+          queuedActions: deviceRegistry && typeof deviceRegistry.listApprovals === 'function'
+            ? deviceRegistry.listApprovals()
+            : [],
           capabilityPackages: capabilityPackageManager ? capabilityPackageManager.listPackages() : []
         };
       } else if (name === 'maple_receipts_recent') {
@@ -1226,9 +1259,18 @@ function createUnifiedToolHub({
 
       // --- DYNAMIC FEDERATED / SPECIALIST PASS-THROUGH ---
       } else if (name.startsWith('plugin_') && pluginsHub) {
-        data = await pluginsHub.invokeFederatedTool(name, safeArgs);
+        const match = /^plugin_([a-z0-9][a-z0-9-]*)__(.+)$/.exec(name);
+        if (match && typeof pluginsHub.callPluginTool === 'function') {
+          data = await pluginsHub.callPluginTool(match[1], match[2], safeArgs);
+        } else if (typeof pluginsHub.invokeFederatedTool === 'function') {
+          data = await pluginsHub.invokeFederatedTool(name, safeArgs);
+        } else {
+          throw new Error(`unsupported_plugin_tool:${name}`);
+        }
       } else if (name.startsWith('skillful_') && skillfulTools) {
-        data = await skillfulTools.dispatchTool(name, safeArgs);
+        data = typeof skillfulTools.dispatch === 'function'
+          ? await skillfulTools.dispatch(name, safeArgs)
+          : await skillfulTools.dispatchTool(name, safeArgs);
       } else if (name.startsWith('maple_agent_') && agentOrchestrator) {
         data = await agentOrchestrator.dispatchTool(name, safeArgs, { requester });
       } else {

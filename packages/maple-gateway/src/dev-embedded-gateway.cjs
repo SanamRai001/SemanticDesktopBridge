@@ -232,7 +232,7 @@ async function ensureEmbeddedDevGateway({
     evolutionCapabilities,
     unifiedToolHub,
     codingAgent,
-    allowDevPreviewSession: true,
+    allowDevPreviewSession: process.env.MAPLE_ALLOW_DEV_PREVIEW_SESSION === '1',
     host: '127.0.0.1',
     port: controlPort,
     allowedOrigins

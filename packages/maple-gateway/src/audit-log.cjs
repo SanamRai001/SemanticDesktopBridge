@@ -186,6 +186,31 @@ function createAuditLogger({ dir = defaultAuditDir(), enabled = process.env.MAPL
     return writeEventStrict(clean);
   }
 
+  function record(event) {
+    if (!event || typeof event !== 'object' || Array.isArray(event)) {
+      return { ok: false, reason: 'invalid_audit_event' };
+    }
+    const clean = {
+      ts: new Date().toISOString(),
+      eventType: typeof event.eventType === 'string'
+        ? event.eventType.slice(0, 64)
+        : (typeof event.event === 'string' ? event.event.slice(0, 64) : 'module_event'),
+      tool: typeof event.tool === 'string' ? event.tool.slice(0, 80) : null,
+      domain: typeof event.domain === 'string' ? event.domain.slice(0, 40) : null,
+      action: typeof event.action === 'string' ? event.action.slice(0, 80) : null,
+      riskRank: Number.isInteger(event.riskRank) ? event.riskRank : null,
+      clientId: typeof event.clientId === 'string'
+        ? event.clientId.slice(0, 80)
+        : (typeof event.requester === 'string' ? event.requester.slice(0, 80) : null),
+      decision: typeof event.decision === 'string'
+        ? event.decision.slice(0, 40)
+        : (typeof event.status === 'string' ? event.status.slice(0, 40) : null),
+      reason: typeof event.reason === 'string' ? event.reason.slice(0, 160) : null,
+      durationMs: Number.isFinite(event.durationMs) ? Math.max(0, Math.round(event.durationMs)) : null
+    };
+    return writeEventStrict(clean);
+  }
+
   function inflightKey(id, ctx) {
     const scope = ctx && typeof ctx.sessionId === 'string' && ctx.sessionId ? ctx.sessionId : (ctx?.clientId || 'stdio');
     return `${scope}:${JSON.stringify(id)}`;
@@ -297,6 +322,7 @@ function createAuditLogger({ dir = defaultAuditDir(), enabled = process.env.MAPL
     recordAuthzDecision,
     recordRevocationEvent,
     recordOAuthEvent,
+    record,
     readEvents,
     filePath
   });

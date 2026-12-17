@@ -546,9 +546,12 @@ function createConfigStore({
     const out = [];
     if (providerStore && typeof providerStore.listProviders === 'function') {
       try {
-        const providers = providerStore.listProviders();
+        const rawProviders = providerStore.listProviders();
+        const providers = Array.isArray(rawProviders)
+          ? rawProviders
+          : (Array.isArray(rawProviders?.providers) ? rawProviders.providers : []);
         for (const p of providers) {
-          if (p.hasCredential) {
+          if (p.hasCredential || (Array.isArray(p.credentials) && p.credentials.length > 0)) {
             out.push({
               secretRef: `provider:${p.providerId}`,
               namespace: 'ai-provider',

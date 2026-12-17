@@ -441,7 +441,7 @@ export class ControlApiClient {
     if (this.sessionToken) {
       headers['Authorization'] = `Bearer ${this.sessionToken}`;
     }
-    if (['POST', 'PATCH', 'DELETE'].includes(method) && this.csrfToken) {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && this.csrfToken) {
       headers['X-Maple-Csrf'] = this.csrfToken;
     }
     const res = await fetch(path, {

@@ -220,9 +220,9 @@ function createWorkflowScheduler({
           ? { slug: String(wf.payload?.slug || '') }
           : (isPlainObject(wf.payload?.args) ? wf.payload.args : {});
         if (!toolName) throw new Error('workflow_tool_name_required');
-        const res = await skillfulTools.invokeTool(toolName, toolArgs, {
-          clientId: 'maple-workflow-scheduler'
-        });
+        const res = typeof skillfulTools.dispatch === 'function'
+          ? await skillfulTools.dispatch(toolName, toolArgs, { clientId: 'maple-workflow-scheduler' })
+          : await skillfulTools.invokeTool(toolName, toolArgs, { clientId: 'maple-workflow-scheduler' });
         output = res;
         receiptId = res?.receiptId || null;
         if (res?.status && ['FAILED', 'BLOCKED', 'TIMED_OUT'].includes(String(res.status).toUpperCase())) {

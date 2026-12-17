@@ -1074,17 +1074,17 @@ function createGatewayRuntime({
             tool: rawName
           }, true);
         }
-        if (unifiedDesc.requiresApproval && !effectiveHttpDevWrites) {
+        if (unifiedDesc.requiresApproval) {
           return respondJson({
             status: 'BLOCKED',
             decisionOutcome: 'BLOCKED',
-            reason: 'http_unified_write_requires_dev_writes_or_owner_approval',
+            reason: 'http_unified_write_requires_canonical_grant_tool',
             transport: 'http',
             clientId: ctx.clientId,
             tool: rawName,
             domain: unifiedDesc.domain,
             riskRank: unifiedDesc.riskRank,
-            httpPolicy: 'PHASE2_TIER_A_READ_ONLY_DEFAULT'
+            httpPolicy: 'UNIFIED_HTTP_READ_ONLY_ENFORCED'
           }, true);
         }
         try {
@@ -1443,9 +1443,9 @@ function createGatewayRuntime({
           if (outboundMcpManager && typeof outboundMcpManager.listTools === 'function') {
             try {
               const bridged = outboundMcpManager.listTools()
-                .filter(t => t && typeof t.serverId === 'string' && typeof t.name === 'string')
+                .filter(t => t && typeof t.serverId === 'string' && (typeof t.namespacedName === 'string' || typeof t.name === 'string'))
                 .map(t => ({
-                  name: `mcp.${t.serverId}.${t.name}`,
+                  name: typeof t.namespacedName === 'string' ? t.namespacedName : `mcp.${t.serverId}.${t.name}`,
                   description: `[Outbound MCP ${t.serverId}] ${t.description || ''}`.trim().slice(0, 200),
                   inputSchema: t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : { type: 'object', properties: {} }
                 }));
@@ -1510,6 +1510,18 @@ function createGatewayRuntime({
               transport: 'control-center-agent',
               clientId: ctx.clientId,
               tool: rawName
+            }, true);
+          }
+          if (unifiedDesc.requiresApproval) {
+            return respondJson({
+              status: 'BLOCKED',
+              decisionOutcome: 'BLOCKED',
+              reason: 'agent_unified_write_requires_explicit_approval',
+              transport: 'control-center-agent',
+              clientId: ctx.clientId,
+              tool: rawName,
+              domain: unifiedDesc.domain,
+              riskRank: unifiedDesc.riskRank
             }, true);
           }
           try {

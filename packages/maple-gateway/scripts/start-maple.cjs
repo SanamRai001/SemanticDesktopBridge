@@ -26,7 +26,9 @@ const { verifyProcessRole } = require('../src/process-identity.cjs');
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 const SUPERVISOR_SCRIPT = path.join(__dirname, 'unified-local-supervisor.cjs');
 const CONTROL_CENTER_ROOT = path.join(REPO_ROOT, 'packages', 'maple-control-center');
-const VITE_BIN = path.join(CONTROL_CENTER_ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
+const LOCAL_VITE_BIN = path.join(CONTROL_CENTER_ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
+const HOISTED_VITE_BIN = path.join(REPO_ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
+const VITE_BIN = fs.existsSync(LOCAL_VITE_BIN) ? LOCAL_VITE_BIN : HOISTED_VITE_BIN;
 
 const MIN_NODE_MAJOR = 22;
 const DEFAULT_PORTS = Object.freeze({ hub: 47821, oauth: 47822, control: 47823, ui: 5173, lifecycle: 47824 });

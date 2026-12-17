@@ -316,7 +316,9 @@ function createUnifiedSupervisor({
   const controlCenterRoot = path.join(repoRoot, 'packages', 'maple-control-center');
   const hubScript = path.join(gatewayRoot, 'src', 'hub-server.cjs');
   const proxyScript = path.join(gatewayRoot, 'src', 'stdio-http-proxy.cjs');
-  const viteBin = path.join(controlCenterRoot, 'node_modules', 'vite', 'bin', 'vite.js');
+  const localViteBin = path.join(controlCenterRoot, 'node_modules', 'vite', 'bin', 'vite.js');
+  const hoistedViteBin = path.join(repoRoot, 'node_modules', 'vite', 'bin', 'vite.js');
+  const viteBin = fs.existsSync(localViteBin) ? localViteBin : hoistedViteBin;
   const defaultRuntimeStateDir = path.resolve(path.join(process.env.LOCALAPPDATA || process.env.TMPDIR || '', 'Maple', 'bridge', 'handover-unified'));
   const resolvedLifecycleTokenPath = lifecycleTokenPath || path.join(resolvedStateDir, DEFAULT_LIFECYCLE_TOKEN_FILE);
   const supervisorStartedAtMs = Date.now();

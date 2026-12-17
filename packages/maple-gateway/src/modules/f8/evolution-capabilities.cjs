@@ -218,7 +218,7 @@ function createEvolutionCapabilities({
         maxTokens: 160,
         temperature: 0
       });
-      const rawText = String(res?.outputText || res?.content || res?.text || '').trim();
+      const rawText = String(res?.assistantText || res?.outputText || res?.content || res?.text || '').trim();
       const jsonMatch = rawText.match(/\{[\s\S]*\}/);
       if (!res?.ok || !jsonMatch) {
         return { ...fallback, parserMode: 'local-rules', providerId: null };

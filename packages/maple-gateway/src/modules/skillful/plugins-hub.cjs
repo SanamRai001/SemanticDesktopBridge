@@ -17,9 +17,15 @@ const { spawn } = require('node:child_process');
 
 const { LOCK_RANK, withFileLock } = require('../../file-lock.cjs');
 const { writeAtomicProtectedFile } = require('../../hub-tokens.cjs');
-const { scrubSecrets } = require('../../provider-credential-store.cjs');
+const {
+  scrubSecrets,
+  createWindowsDpapiProvider,
+  encryptCredentialSecret,
+  decryptCredentialSecret
+} = require('../../provider-credential-store.cjs');
 
 const PLUGINS_SCHEMA = 'maple.plugins-hub/1';
+const PLUGIN_SECRETS_SCHEMA = 'maple.plugin-secrets/1';
 const VALID_KINDS = new Set(['mcp-server', 'custom-tools', 'bundle']);
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MAX_HTTP_RESPONSE_BYTES = 512 * 1024;
@@ -383,8 +389,40 @@ function createPluginsHub({
   const baseDir = rootDir || (coordinationDir ? path.join(coordinationDir, 'plugins-hub') : defaultPluginsRoot());
   const pluginsPath = path.join(baseDir, 'plugins.json');
   const secretsPath = path.join(baseDir, 'plugin-secrets.json');
+  const masterKeyPath = path.join(baseDir, 'plugin-secrets.master.dpapi');
   const lockPath = path.join(baseDir, 'plugins.lock');
   const recoverLockPath = path.join(baseDir, 'plugins.recover.lock');
+  const dpapi = createWindowsDpapiProvider();
+  let cachedMasterKey = null;
+
+  function ensureMasterKey(allowCreate = false) {
+    if (cachedMasterKey) return cachedMasterKey;
+    if (fs.existsSync(masterKeyPath)) {
+      const rec = JSON.parse(fs.readFileSync(masterKeyPath, 'utf8'));
+      if (!rec || typeof rec.protectedKey !== 'string') {
+        throw new Error('plugin_secrets_master_key_corrupted');
+      }
+      const keyBuf = dpapi.unprotect(Buffer.from(rec.protectedKey, 'base64'));
+      if (!Buffer.isBuffer(keyBuf) || keyBuf.length !== 32) {
+        throw new Error('plugin_secrets_master_key_invalid');
+      }
+      cachedMasterKey = keyBuf;
+      return cachedMasterKey;
+    }
+    if (!allowCreate) return null;
+    ensureDirs();
+    const freshKey = crypto.randomBytes(32);
+    const protectedBuf = dpapi.protect(freshKey);
+    const payload = JSON.stringify({
+      schema: 'maple.plugin-secrets-master-key/1',
+      protection: dpapi.kind || 'windows_dpapi_current_user',
+      createdAt: new Date().toISOString(),
+      protectedKey: protectedBuf.toString('base64')
+    }, null, 2) + '\n';
+    writeAtomicProtectedFile(masterKeyPath, payload);
+    cachedMasterKey = freshKey;
+    return cachedMasterKey;
+  }
 
   function ensureDirs() {
     fs.mkdirSync(baseDir, { recursive: true, mode: 0o700 });
@@ -428,14 +466,35 @@ function createPluginsHub({
     if (!fs.existsSync(secretsPath)) return {};
     try {
       const parsed = JSON.parse(fs.readFileSync(secretsPath, 'utf8'));
-      return isPlainObject(parsed) ? parsed : {};
+      if (!isPlainObject(parsed)) return {};
+      if (parsed.schema === PLUGIN_SECRETS_SCHEMA && isPlainObject(parsed.encrypted)) {
+        const masterKey = ensureMasterKey(false);
+        if (!masterKey) return {};
+        const plaintext = decryptCredentialSecret(masterKey, parsed.encrypted, {
+          providerId: 'plugins-hub',
+          credentialId: 'plugin-secrets'
+        });
+        const decoded = JSON.parse(plaintext);
+        return isPlainObject(decoded) ? decoded : {};
+      }
+      return parsed;
     } catch {
       return {};
     }
   }
 
   function writeSecretsLocked(allSecrets) {
-    writeAtomicProtectedFile(secretsPath, JSON.stringify(allSecrets, null, 2));
+    const masterKey = ensureMasterKey(true);
+    const encrypted = encryptCredentialSecret(masterKey, JSON.stringify(allSecrets || {}), {
+      providerId: 'plugins-hub',
+      credentialId: 'plugin-secrets',
+      keyVersion: 1
+    });
+    writeAtomicProtectedFile(secretsPath, JSON.stringify({
+      schema: PLUGIN_SECRETS_SCHEMA,
+      updatedAt: new Date().toISOString(),
+      encrypted
+    }, null, 2));
   }
 
   function maskPluginView(plugin, allSecrets) {

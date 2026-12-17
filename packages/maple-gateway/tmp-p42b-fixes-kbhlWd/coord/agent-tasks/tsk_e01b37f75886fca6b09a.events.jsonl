@@ -1,9 +1,0 @@
-{"schema":"maple.task-event/1","seq":1,"ts":1797324799592,"taskId":"tsk_e01b37f75886fca6b09a","type":"created","payload":{"goal":"Paused before plan","source":"control_center_chat","status":"CREATED"}}
-{"schema":"maple.task-event/1","seq":2,"ts":1797324799592,"taskId":"tsk_e01b37f75886fca6b09a","type":"status","payload":{"from":"CREATED","to":"PAUSED","reason":"gateway_restarted_before_start","activeStepId":null}}
-{"schema":"maple.task-event/1","seq":3,"ts":1797324799593,"taskId":"tsk_e01b37f75886fca6b09a","type":"status","payload":{"from":"PAUSED","to":"RUNNING","reason":"owner_resumed","checkpoint":null}}
-{"schema":"maple.task-event/1","seq":4,"ts":1797324799597,"taskId":"tsk_e01b37f75886fca6b09a","type":"plan","payload":{"from":"RUNNING","to":"RUNNING","stepCount":1,"reason":"plan_validated"}}
-{"schema":"maple.task-event/1","seq":5,"ts":1797324799598,"taskId":"tsk_e01b37f75886fca6b09a","type":"status","payload":{"from":"RUNNING","to":"EXECUTING_STEP","reason":"step:maple_status","activeStepId":"s_res"}}
-{"schema":"maple.task-event/1","seq":6,"ts":1797324799599,"taskId":"tsk_e01b37f75886fca6b09a","type":"checkpoint","payload":{"stepIndex":1,"stepId":"s_res","summary":"maple_status: AVAILABLE","verifiedFacts":["s_res:maple_status:AVAILABLE"],"updatedAt":1797324799599}}
-{"schema":"maple.task-event/1","seq":7,"ts":1797324799600,"taskId":"tsk_e01b37f75886fca6b09a","type":"status","payload":{"from":"EXECUTING_STEP","to":"RUNNING","reason":"step_succeeded:s_res","activeStepId":null}}
-{"schema":"maple.task-event/1","seq":8,"ts":1797324799602,"taskId":"tsk_e01b37f75886fca6b09a","type":"status","payload":{"from":"RUNNING","to":"VERIFYING","reason":"final_verification_started","activeStepId":null}}
-{"schema":"maple.task-event/1","seq":9,"ts":1797324799604,"taskId":"tsk_e01b37f75886fca6b09a","type":"status","payload":{"from":"VERIFYING","to":"COMPLETED","reason":"verified_complete","activeStepId":null}}

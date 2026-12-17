@@ -774,10 +774,8 @@ function createControlApiServer({
     maxBodyBytes: Math.max(maxBodyBytes, 512 * 1024)
   });
 
-  function sessionCookieHeader(req, sidValue, maxAgeSec) {
-    const isHttpsProxy = String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https';
-    const sameSite = isHttpsProxy ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Strict';
-    return `${SESSION_COOKIE_NAME}=${sidValue}; HttpOnly; ${sameSite}; Path=/api/v1; Max-Age=${maxAgeSec}`;
+  function sessionCookieHeader(_req, sidValue, maxAgeSec) {
+    return `${SESSION_COOKIE_NAME}=${sidValue}; HttpOnly; SameSite=Strict; Path=/api/v1; Max-Age=${maxAgeSec}`;
   }
 
   function getActiveGrantClient(clientId) {
@@ -1282,14 +1280,14 @@ function createControlApiServer({
       if (await ecosystemRoutes.handleExtensionBridgeRequest(req, res, urlObj)) return;
     }
 
-    // Paired Maple Android / Mobile Companion API routes (strict Bearer mdev_... + opt-in remote policy)
-    if (p.startsWith('/api/v1/mobile/')) {
-      if (await connectivityRoutes.handleMobileRoute(req, res, urlObj)) return;
-    }
-
     if (!isValidLoopbackOrigin(req.headers.origin, boundPort, allowedOrigins)) {
       sendJson(res, 403, { error: 'invalid_origin_header' });
       return;
+    }
+
+    // Paired Maple Android / Mobile Companion API routes (strict Bearer mdev_... + opt-in remote policy)
+    if (p.startsWith('/api/v1/mobile/')) {
+      if (await connectivityRoutes.handleMobileRoute(req, res, urlObj)) return;
     }
 
     // Dev-preview status probe (strictly disabled in production Hub unless opt-in flag is true)
@@ -1430,8 +1428,8 @@ function createControlApiServer({
       return;
     }
 
-    // Require CSRF token on ALL state-changing requests (POST, PATCH, DELETE).
-    if (['POST', 'PATCH', 'DELETE'].includes(method) && !verifyCsrf(req, auth.session)) {
+    // Require CSRF token on ALL state-changing requests (POST, PUT, PATCH, DELETE).
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && !verifyCsrf(req, auth.session)) {
       recordControlAudit({ action: `${method} ${p}`, decision: 'DENIED', reason: 'csrf_token_mismatch' });
       sendJson(res, 403, { error: 'invalid_csrf_token' });
       return;

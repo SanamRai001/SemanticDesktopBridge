@@ -68,8 +68,8 @@ function createLifecycleProxyMiddleware({
   const resolvedTokenPath = tokenPath || defaultLifecycleTokenPath(stateDir || '');
   const expectedHost = `127.0.0.1:${uiPort}`;
   const expectedOrigin = `http://127.0.0.1:${uiPort}`;
-  const allowedHostSet = new Set([expectedHost, ...(Array.isArray(extraAllowedHosts) ? extraAllowedHosts.filter(Boolean) : [])]);
-  const allowedOriginSet = new Set([expectedOrigin, ...(Array.isArray(extraAllowedOrigins) ? extraAllowedOrigins.filter(Boolean) : [])]);
+  const allowedHostSet = new Set([expectedHost, `localhost:${uiPort}`, ...(Array.isArray(extraAllowedHosts) ? extraAllowedHosts.filter(Boolean) : [])]);
+  const allowedOriginSet = new Set([expectedOrigin, `http://localhost:${uiPort}`, ...(Array.isArray(extraAllowedOrigins) ? extraAllowedOrigins.filter(Boolean) : [])]);
   const upstreamHost = `${lifecycleHost}:${lifecyclePort}`;
 
   function readToken() {

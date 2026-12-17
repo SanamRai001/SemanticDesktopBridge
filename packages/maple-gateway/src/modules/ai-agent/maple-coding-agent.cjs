@@ -344,7 +344,16 @@ function createMapleCodingAgent({
   }
 
   async function runGeminiLoop(sessionId, initialInputSteps) {
-    const ai = await getGeminiClient();
+    let ai = null;
+    try {
+      ai = await getGeminiClient();
+    } catch (err) {
+      return {
+        ok: false,
+        fallbackEligible: true,
+        errorCode: err?.code === 'ERR_MODULE_NOT_FOUND' ? 'gemini_sdk_not_installed' : 'gemini_client_init_failed'
+      };
+    }
     if (!ai) {
       return { ok: false, fallbackEligible: true, errorCode: 'gemini_key_not_configured' };
     }

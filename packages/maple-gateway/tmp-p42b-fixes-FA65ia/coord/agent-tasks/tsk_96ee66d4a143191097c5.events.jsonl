@@ -1,5 +1,0 @@
-{"schema":"maple.task-event/1","seq":1,"ts":1797324730589,"taskId":"tsk_96ee66d4a143191097c5","type":"created","payload":{"goal":"Run and cancel durable job","source":"control_center_chat","status":"CREATED"}}
-{"schema":"maple.task-event/1","seq":2,"ts":1797324730590,"taskId":"tsk_96ee66d4a143191097c5","type":"status","payload":{"from":"CREATED","to":"PLANNING","reason":"agent_planning_started","activeStepId":null}}
-{"schema":"maple.task-event/1","seq":3,"ts":1797324730595,"taskId":"tsk_96ee66d4a143191097c5","type":"plan","payload":{"from":"PLANNING","to":"RUNNING","stepCount":1,"reason":"plan_validated"}}
-{"schema":"maple.task-event/1","seq":4,"ts":1797324730596,"taskId":"tsk_96ee66d4a143191097c5","type":"status","payload":{"from":"RUNNING","to":"EXECUTING_STEP","reason":"step:maple_host_job","activeStepId":"s_job1"}}
-{"schema":"maple.task-event/1","seq":5,"ts":1797324730599,"taskId":"tsk_96ee66d4a143191097c5","type":"job_linked","payload":{"jobId":"9999999999999999999999999999999999999999999999999999999999999999","stepId":"s_job1"}}

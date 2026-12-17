@@ -10,8 +10,8 @@ const controlPort = Number.isInteger(parsedControlPort) && parsedControlPort >= 
   ? parsedControlPort
   : 47823;
 
-const parsedUiPort = Number.parseInt(process.env.MAPLE_UI_PORT || '3000', 10);
-const uiPort = Number.isInteger(parsedUiPort) && parsedUiPort >= 1 && parsedUiPort <= 65535 ? parsedUiPort : 3000;
+const parsedUiPort = Number.parseInt(process.env.MAPLE_UI_PORT || '5173', 10);
+const uiPort = Number.isInteger(parsedUiPort) && parsedUiPort >= 1 && parsedUiPort <= 65535 ? parsedUiPort : 5173;
 
 const parsedLifecyclePort = Number.parseInt(process.env.MAPLE_LIFECYCLE_PORT || '47824', 10);
 const lifecyclePort = Number.isInteger(parsedLifecyclePort) && parsedLifecyclePort >= 1 && parsedLifecyclePort <= 65535
@@ -103,9 +103,9 @@ function mapleGatewayDevPlugin(): Plugin {
 export default defineConfig({
   plugins: [react(), mapleGatewayDevPlugin()],
   server: {
-    host: '0.0.0.0',
+    host: '127.0.0.1',
     port: uiPort,
-    allowedHosts: true,
+    ...(previewAllowlist.hosts.length > 0 ? { allowedHosts: previewAllowlist.hosts } : {}),
     hmr: process.env.DISABLE_HMR !== 'true',
     headers: {
       'Content-Security-Policy': contentSecurityPolicy,
@@ -115,20 +115,7 @@ export default defineConfig({
     proxy: {
       '/api/v1': {
         target: `http://127.0.0.1:${controlPort}`,
-        changeOrigin: true,
-        configure: proxy => {
-          proxy.on('proxyReq', (proxyReq, req) => {
-            const incomingOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
-            const isHttps = incomingOrigin.startsWith('https://')
-              || String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https';
-            if (isHttps) {
-              proxyReq.setHeader('x-forwarded-proto', 'https');
-            }
-            if (incomingOrigin) {
-              proxyReq.setHeader('origin', `http://127.0.0.1:${controlPort}`);
-            }
-          });
-        }
+        changeOrigin: true
       }
     }
   },
