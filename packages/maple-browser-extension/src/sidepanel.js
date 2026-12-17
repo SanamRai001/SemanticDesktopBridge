@@ -57,8 +57,12 @@
 
   async function bridgeFetch(path, options = {}) {
     const base = assertLoopbackUrl(state.gatewayUrl);
+    const extOrigin = typeof chrome !== 'undefined' && chrome.runtime?.getURL
+      ? chrome.runtime.getURL('').replace(/\/+$/, '')
+      : '';
     const headers = {
       'Content-Type': 'application/json',
+      ...(extOrigin ? { 'X-Maple-Extension-Origin': extOrigin } : {}),
       ...(state.sessionToken ? { Authorization: `Bearer ${state.sessionToken}` } : {}),
       ...(options.headers || {})
     };

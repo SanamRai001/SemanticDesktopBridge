@@ -26,7 +26,7 @@ function createEcosystemRouteHandler({
     return {
       'Access-Control-Allow-Origin': origin,
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Maple-Extension-Origin',
       'Vary': 'Origin'
     };
   }
@@ -41,12 +41,19 @@ function createEcosystemRouteHandler({
     }
 
     let origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
-    if (!origin && req.method === 'GET' && typeof req.headers.referer === 'string' && req.headers.referer.trim()) {
-      try {
-        const refUrl = new URL(req.headers.referer.trim());
-        origin = `${refUrl.protocol}//${refUrl.host}`;
-      } catch {
-        origin = '';
+    if (!origin && req.method === 'GET') {
+      const explicitExtOrigin = typeof req.headers['x-maple-extension-origin'] === 'string'
+        ? req.headers['x-maple-extension-origin'].trim()
+        : '';
+      if (explicitExtOrigin) {
+        origin = explicitExtOrigin;
+      } else if (typeof req.headers.referer === 'string' && req.headers.referer.trim()) {
+        try {
+          const refUrl = new URL(req.headers.referer.trim());
+          origin = `${refUrl.protocol}//${refUrl.host}`;
+        } catch {
+          origin = '';
+        }
       }
     }
     const { isValidExtensionOrigin } = require('../modules/extension-bridge/extension-bridge.cjs');

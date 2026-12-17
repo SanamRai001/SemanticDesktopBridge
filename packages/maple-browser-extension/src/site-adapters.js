@@ -172,6 +172,49 @@
     }
   }
 
+  function extractBalancedToolObjects(rawText) {
+    const text = String(rawText || '');
+    const results = [];
+    const markerRe = /\{\s*"tool"\s*:/g;
+    let m;
+    while ((m = markerRe.exec(text)) !== null) {
+      let depth = 0;
+      let inStr = false;
+      let escaped = false;
+      let endIdx = -1;
+      for (let i = m.index; i < text.length && i < m.index + 8192; i++) {
+        const ch = text[i];
+        if (inStr) {
+          if (escaped) {
+            escaped = false;
+          } else if (ch === '\\') {
+            escaped = true;
+          } else if (ch === '"') {
+            inStr = false;
+          }
+        } else if (ch === '"') {
+          inStr = true;
+        } else if (ch === '{') {
+          depth++;
+        } else if (ch === '}') {
+          depth--;
+          if (depth === 0) {
+            endIdx = i;
+            break;
+          }
+        }
+      }
+      if (endIdx > m.index) {
+        const parsed = parseMapleToolJsonObject(text.slice(m.index, endIdx + 1));
+        if (parsed && MAPLE_TOOL_NAME_RE.test(parsed.tool)) {
+          results.push(parsed);
+        }
+        markerRe.lastIndex = endIdx + 1;
+      }
+    }
+    return results;
+  }
+
   function extractMapleToolBlocksFromText(rawText) {
     const text = String(rawText || '');
     const results = [];
@@ -180,6 +223,9 @@
     while ((m = fencedRe.exec(text)) !== null) {
       const parsed = parseMapleToolJsonObject(m[1]);
       if (parsed) results.push(parsed);
+    }
+    if (results.length === 0 && text.includes('"tool"')) {
+      return extractBalancedToolObjects(text);
     }
     return results;
   }
