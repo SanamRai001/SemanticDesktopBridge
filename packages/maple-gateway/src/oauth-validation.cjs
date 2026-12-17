@@ -9,9 +9,13 @@ const ALLOWED_GOOGLE_REDIRECT_HOSTS = Object.freeze([
 ]);
 const CLAUDE_REDIRECT_HOST = 'claude.ai';
 const CLAUDE_REDIRECT_PATH = '/api/mcp/auth_callback';
+const CHATGPT_REDIRECT_HOST = 'chatgpt.com';
+const CHATGPT_REDIRECT_PATH = '/connector_platform_oauth_redirect';
+const CHATGPT_REDIRECT_PREFIX = '/connector/oauth/';
 const ALLOWED_REMOTE_REDIRECT_HOSTS = Object.freeze([
   ...ALLOWED_GOOGLE_REDIRECT_HOSTS,
-  CLAUDE_REDIRECT_HOST
+  CLAUDE_REDIRECT_HOST,
+  CHATGPT_REDIRECT_HOST
 ]);
 
 const SUPPORTED_TOKEN_AUTH_METHODS = Object.freeze([
@@ -71,6 +75,12 @@ function validateRedirectUri(rawUri, allowedHosts = ALLOWED_REMOTE_REDIRECT_HOST
   }
   if (host === CLAUDE_REDIRECT_HOST && (u.pathname !== CLAUDE_REDIRECT_PATH || u.search || u.hash)) {
     return { ok: false, reason: 'claude_redirect_uri_must_match_exact_callback' };
+  }
+  if (
+    host === CHATGPT_REDIRECT_HOST
+    && (u.search || u.hash || (u.pathname !== CHATGPT_REDIRECT_PATH && !u.pathname.startsWith(CHATGPT_REDIRECT_PREFIX)))
+  ) {
+    return { ok: false, reason: 'chatgpt_redirect_uri_must_match_callback' };
   }
   if (!u.pathname || u.pathname === '/' || u.pathname.includes('..')) {
     return { ok: false, reason: 'invalid_redirect_uri_path' };
@@ -235,6 +245,8 @@ module.exports = {
   ALLOWED_REMOTE_REDIRECT_HOSTS,
   CLAUDE_REDIRECT_HOST,
   CLAUDE_REDIRECT_PATH,
+  CHATGPT_REDIRECT_HOST,
+  CHATGPT_REDIRECT_PATH,
   SUPPORTED_TOKEN_AUTH_METHODS,
   MAX_STATE_BYTES,
   validatePublicUrl,
