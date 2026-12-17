@@ -274,6 +274,8 @@ function createUnifiedSupervisor({
   controlPort = DEFAULT_CONTROL_PORT,
   uiPort = DEFAULT_UI_PORT,
   enableUi = true,
+  enableMcpProxy = false,
+  mcpProxyPort = 3006,
   enableTunnel = true,
   enableHttpDevWrites = false,
   enableFeedback = false,
@@ -328,6 +330,7 @@ function createUnifiedSupervisor({
   let hubProc = null;
   let uiProc = null;
   let tunnelProc = null;
+  let mcpProxyProc = null;
   let hubInfo = null;
   let hubStoppedAck = false;
   let hubStoppedError = false;
@@ -773,6 +776,10 @@ function createUnifiedSupervisor({
       const uiWasRunning = Boolean(uiProc);
       const hubWasRunning = Boolean(hubProc);
 
+      if (mcpProxyProc) {
+        await terminateChild(mcpProxyProc, Math.min(shutdownTimeoutMs, 3000)).catch(() => false);
+        mcpProxyProc = null;
+      }
       if (tunnelProc) {
         const tRes = await terminateChild(tunnelProc, 3000);
         results.tunnelStopped = tRes.stopped;
@@ -1240,6 +1247,37 @@ function createUnifiedSupervisor({
     return `http://127.0.0.1:${uiPort}`;
   }
 
+  async function launchMcpProxyProcess() {
+    if (!enableMcpProxy) return null;
+    const mcpProxyConfigPath = path.join(gatewayRoot, 'scripts', 'mcp-superassistant.config.json');
+    if (!fs.existsSync(mcpProxyConfigPath)) return null;
+    const check = await checkPortAvailable(mcpProxyPort, '127.0.0.1');
+    if (!check.available) {
+      safeLog(`[Maple Unified] MCP-SuperAssistant proxy skipped: port ${mcpProxyPort} already in use.`);
+      return `http://127.0.0.1:${mcpProxyPort}/sse`;
+    }
+    const npxBin = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+    mcpProxyProc = spawn(
+      npxBin,
+      ['-y', '@srbhptl39/mcp-superassistant-proxy@latest', '--config', mcpProxyConfigPath, '--outputTransport', 'sse', '--port', String(mcpProxyPort)],
+      {
+        cwd: gatewayRoot,
+        env: buildNonTunnelEnv(process.env),
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        shell: process.platform === 'win32'
+      }
+    );
+    mcpProxyProc.stderr?.on('data', chunk => {
+      const text = chunk.toString('utf8').trimEnd();
+      if (text) safeLog(`[MCP-Proxy] ${text}`);
+    });
+    mcpProxyProc.once('exit', () => {
+      mcpProxyProc = null;
+    });
+    return `http://127.0.0.1:${mcpProxyPort}/sse`;
+  }
+
   async function launchTunnelProcess(clientAuth) {
     if (!enableTunnel) return;
     const tunnelEnv = {
@@ -1626,6 +1664,9 @@ function createUnifiedSupervisor({
       // 7. Start ChatGPT tunnel running stdio-http-proxy.cjs (ONLY process receiving CONTROL_PLANE_API_KEY).
       await launchTunnelProcess(clientAuth);
 
+      // 8. Start local MCP-SuperAssistant SSE proxy (48-tool bridge on http://127.0.0.1:3006/sse).
+      const mcpProxyUrl = await launchMcpProxyProcess();
+
       assertNotCancelled();
       lifecycle = 'RUNNING';
       if (isNativeChildLive(hubInfo.childPid)) {
@@ -1644,6 +1685,7 @@ function createUnifiedSupervisor({
         `[Maple Unified] READY — Dashboard: ${uiUrl || '(disabled)'} | ` +
         `Hub: ${hubInfo.hubUrl} | Remote OAuth: ${oauthPort > 0 ? `http://127.0.0.1:${oauthPort}` : 'ephemeral'} | ` +
         `Control API: ${hubInfo.controlUrl} | ` +
+        `MCP Proxy: ${mcpProxyUrl || 'disabled'} | ` +
         `Tunnel: ${enableTunnel ? `active (${chatgptClientId})` : 'disabled'} | ` +
         `Native child PID: ${hubInfo.childPid} (Ctrl+C to stop)`
       );
@@ -1740,6 +1782,8 @@ function parseSupervisorArgs(argv = process.argv.slice(2)) {
     uiPort: Number.parseInt(parseArg('--ui-port') || String(DEFAULT_UI_PORT), 10),
     lifecyclePort: Number.parseInt(parseArg('--lifecycle-port') || String(DEFAULT_LIFECYCLE_PORT), 10),
     enableUi: !hasAnyFlag(SUPERVISOR_FLAG_ALIASES.noUi),
+    enableMcpProxy: !hasFlag('--no-mcp-proxy'),
+    mcpProxyPort: Number.parseInt(parseArg('--mcp-proxy-port') || '3006', 10),
     // Safe default: local-only unless remote connectivity is explicitly requested.
     enableTunnel: tunnelExplicitlyEnabled && !tunnelExplicitlyDisabled,
     enableHttpDevWrites: hasAnyFlag(SUPERVISOR_FLAG_ALIASES.enableHttpDevWrites),
@@ -1826,6 +1870,8 @@ if (require.main === module) {
     controlPort: args.controlPort,
     uiPort: args.uiPort,
     enableUi: args.enableUi,
+    enableMcpProxy: args.enableMcpProxy,
+    mcpProxyPort: args.mcpProxyPort,
     enableTunnel: args.enableTunnel,
     enableHttpDevWrites: args.enableHttpDevWrites,
     enableFeedback: args.enableFeedback,
