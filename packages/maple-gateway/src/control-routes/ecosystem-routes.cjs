@@ -40,7 +40,14 @@ function createEcosystemRouteHandler({
       return true;
     }
 
-    const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    let origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    if (!origin && req.method === 'GET' && typeof req.headers.referer === 'string' && req.headers.referer.trim()) {
+      try {
+        origin = new URL(req.headers.referer.trim()).origin;
+      } catch {
+        origin = '';
+      }
+    }
     const { isValidExtensionOrigin } = require('../modules/extension-bridge/extension-bridge.cjs');
     if (!isValidExtensionOrigin(origin)) {
       sendJson(res, 403, { error: 'invalid_extension_origin' });
