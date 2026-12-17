@@ -5,6 +5,28 @@
   'use strict';
 
   const STORAGE_KEY = 'maple_bridge_session_v1';
+  const PREFS_KEY = 'maple_bridge_prefs_v1';
+  // Strictly Rank 1 read-only tools that may auto-run when "Auto-run safe reads" is enabled.
+  // Writes, edits, git stage/commit, and terminal runs always require an explicit click.
+  const SAFE_AUTO_READ_TOOLS = new Set([
+    'maple_status',
+    'maple_code_repos',
+    'maple_code_list_files',
+    'maple_code_read_file',
+    'maple_code_search',
+    'maple_code_git_status',
+    'maple_personal_daily_summary',
+    'maple_personal_search',
+    'maple_skillful_search',
+    'maple_skillful_get',
+    'maple_plugins_list',
+    'maple_workflows_list',
+    'maple_devices_status',
+    'maple_receipts_recent',
+    'maple_browser_status',
+    'maple_desktop_list',
+    'maple_terminal_bg_output'
+  ]);
   const state = {
     gatewayUrl: 'http://127.0.0.1:47823',
     sessionToken: null,
@@ -12,7 +34,10 @@
     siteId: 'unknown',
     siteLabel: 'Web AI Tab',
     catalog: { skills: [], subagents: [], plugins: [], agents: [] },
-    detectedCalls: []
+    detectedCalls: [],
+    autoRunReads: true,
+    autoSendResults: true,
+    handledCallIds: new Set()
   };
 
   const els = {
@@ -30,6 +55,8 @@
     chkBrowser: document.getElementById('chk-browser'),
     chkDesktop: document.getElementById('chk-desktop'),
     chkPlugins: document.getElementById('chk-plugins'),
+    chkAutoReads: document.getElementById('chk-auto-reads'),
+    chkAutoSend: document.getElementById('chk-auto-send'),
     injectContextBtn: document.getElementById('inject-context-btn'),
     rescanBtn: document.getElementById('rescan-btn'),
     callsList: document.getElementById('calls-list'),
@@ -219,10 +246,11 @@
     }
   }
 
-  async function insertTextToChat(text) {
-    const res = await queryActiveTab({ type: 'MAPLE_INSERT_TEXT', text });
+  async function insertTextToChat(text, { autoSubmit = false } = {}) {
+    const res = await queryActiveTab({ type: 'MAPLE_INSERT_TEXT', text, autoSubmit });
     if (res && res.ok) {
-      showBanner('Inserted into active web AI chat composer.', 'info');
+      showBanner(autoSubmit ? 'Inserted and sent result to web AI chat.' : 'Inserted into active web AI chat composer.', 'info');
+      return true;
     } else {
       try {
         await navigator.clipboard.writeText(text);
@@ -230,12 +258,13 @@
       } catch {
         showBanner('Could not locate chat input on this tab.', 'error');
       }
+      return false;
     }
   }
 
-  async function executeDetectedCall(call) {
+  async function executeDetectedCall(call, { autoTriggered = false } = {}) {
     clearBanner();
-    call.status = 'Running...';
+    call.status = autoTriggered ? 'Auto-running...' : 'Running...';
     renderDetectedCalls();
     try {
       const data = await bridgeFetch('/api/v1/extension-bridge/execute', {
@@ -243,7 +272,7 @@
         body: JSON.stringify({
           tool: call.tool,
           args: call.args || {},
-          ownerApproved: true,
+          ownerApproved: !autoTriggered,
           siteId: state.siteId
         })
       });
@@ -251,7 +280,11 @@
       call.status = `${result.status || 'DONE'}${result.receiptId ? ` · ${result.receiptId}` : ''}`;
       call.formattedResult = result.formattedResult || '';
       renderDetectedCalls();
-      showBanner(`Executed ${call.tool} (${result.status || 'DONE'}).`, 'info');
+      if (state.autoSendResults && call.formattedResult) {
+        await insertTextToChat(call.formattedResult, { autoSubmit: true });
+      } else {
+        showBanner(`Executed ${call.tool} (${result.status || 'DONE'}).`, 'info');
+      }
     } catch (err) {
       call.status = 'Failed';
       renderDetectedCalls();
@@ -291,16 +324,27 @@
     renderViews();
   }
 
-  function mergeDetectedCalls(incoming) {
+  function mergeDetectedCalls(incoming, { allowAutoRun = true } = {}) {
     const existingIds = new Set(state.detectedCalls.map(c => c.id));
+    const newlyAdded = [];
     for (const c of incoming) {
       if (!existingIds.has(c.id)) {
         state.detectedCalls.unshift(c);
         existingIds.add(c.id);
+        newlyAdded.push(c);
       }
     }
     state.detectedCalls = state.detectedCalls.slice(0, 20);
     renderDetectedCalls();
+
+    if (allowAutoRun && state.autoRunReads && state.sessionToken && newlyAdded.length > 0) {
+      for (const call of newlyAdded) {
+        if (!state.handledCallIds.has(call.id) && SAFE_AUTO_READ_TOOLS.has(call.tool)) {
+          state.handledCallIds.add(call.id);
+          void executeDetectedCall(call, { autoTriggered: true });
+        }
+      }
+    }
   }
 
   // Event handlers
@@ -383,8 +427,43 @@
     }
   });
 
+  function savePrefs() {
+    chrome.storage.local.set({
+      [PREFS_KEY]: {
+        autoRunReads: state.autoRunReads,
+        autoSendResults: state.autoSendResults
+      }
+    }).catch(() => {});
+  }
+
+  if (els.chkAutoReads) {
+    els.chkAutoReads.addEventListener('change', () => {
+      state.autoRunReads = Boolean(els.chkAutoReads.checked);
+      savePrefs();
+    });
+  }
+  if (els.chkAutoSend) {
+    els.chkAutoSend.addEventListener('change', () => {
+      state.autoSendResults = Boolean(els.chkAutoSend.checked);
+      savePrefs();
+    });
+  }
+
+  if (typeof chrome !== 'undefined' && chrome.tabs?.onActivated) {
+    chrome.tabs.onActivated.addListener(() => {
+      void refreshSiteInfo();
+    });
+  }
+
   // Bootstrap from storage
-  chrome.storage.local.get(STORAGE_KEY).then(async stored => {
+  chrome.storage.local.get([STORAGE_KEY, PREFS_KEY]).then(async stored => {
+    const prefs = stored && stored[PREFS_KEY];
+    if (prefs && typeof prefs === 'object') {
+      if (typeof prefs.autoRunReads === 'boolean') state.autoRunReads = prefs.autoRunReads;
+      if (typeof prefs.autoSendResults === 'boolean') state.autoSendResults = prefs.autoSendResults;
+    }
+    if (els.chkAutoReads) els.chkAutoReads.checked = state.autoRunReads;
+    if (els.chkAutoSend) els.chkAutoSend.checked = state.autoSendResults;
     const saved = stored && stored[STORAGE_KEY];
     if (saved && saved.sessionToken) {
       state.gatewayUrl = saved.gatewayUrl || state.gatewayUrl;

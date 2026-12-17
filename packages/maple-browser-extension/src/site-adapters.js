@@ -19,6 +19,14 @@
         '.ds-markdown',
         '[class*="markdown"]',
         'pre code'
+      ],
+      sendSelectors: [
+        'div[role="button"][aria-disabled="false"]:has(svg)',
+        'button[aria-label*="Send"]',
+        'button[type="submit"]'
+      ],
+      stopSelectors: [
+        'button[aria-label*="Stop"]'
       ]
     },
     {
@@ -35,6 +43,14 @@
         'message-content',
         '.response-content',
         'pre code'
+      ],
+      sendSelectors: [
+        'button.send-button:not([disabled])',
+        'button[aria-label*="Send"]:not([disabled])',
+        'button[mattooltip*="Send"]:not([disabled])'
+      ],
+      stopSelectors: [
+        'button[aria-label*="Stop"]'
       ]
     },
     {
@@ -53,6 +69,14 @@
         'ms-text-chunk',
         '.turn-content',
         'pre code'
+      ],
+      sendSelectors: [
+        'button.run-button:not([disabled])',
+        'button[aria-label*="Run"]:not([disabled])',
+        'button[type="submit"]:not([disabled])'
+      ],
+      stopSelectors: [
+        'button[aria-label*="Stop"]'
       ]
     },
     {
@@ -72,6 +96,15 @@
         'pre',
         'pre code',
         'code'
+      ],
+      sendSelectors: [
+        'button[data-testid="send-button"]:not([disabled])',
+        'button[aria-label*="Send prompt"]:not([disabled])',
+        'form button[type="submit"]:not([disabled])'
+      ],
+      stopSelectors: [
+        'button[data-testid="stop-button"]',
+        'button[aria-label*="Stop streaming"]'
       ]
     },
     {
@@ -87,6 +120,13 @@
         '[data-is-streaming]',
         '.font-claude-message',
         'pre code'
+      ],
+      sendSelectors: [
+        'button[aria-label*="Send message"]:not([disabled])',
+        'button[type="submit"]:not([disabled])'
+      ],
+      stopSelectors: [
+        'button[aria-label*="Stop response"]'
       ]
     },
     {
@@ -102,7 +142,12 @@
         'article',
         'main pre code',
         'pre code'
-      ]
+      ],
+      sendSelectors: [
+        'button[aria-label*="Send"]:not([disabled])',
+        'button[type="submit"]:not([disabled])'
+      ],
+      stopSelectors: []
     }
   ];
 
@@ -121,6 +166,27 @@
       }
     }
     return null;
+  }
+
+  function isStreaming(doc, adapter) {
+    if (!doc || !Array.isArray(adapter?.stopSelectors) || adapter.stopSelectors.length === 0) return false;
+    return Boolean(findFirstVisible(doc, adapter.stopSelectors));
+  }
+
+  function submitComposer(doc, adapter) {
+    if (!doc) return { ok: false, reason: 'no_document' };
+    const sendBtn = findFirstVisible(doc, adapter?.sendSelectors || []);
+    if (sendBtn && !sendBtn.disabled) {
+      sendBtn.click();
+      return { ok: true, method: 'button' };
+    }
+    const composer = findFirstVisible(doc, adapter?.composerSelectors || []);
+    if (composer) {
+      composer.focus();
+      composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      return { ok: true, method: 'enter_key' };
+    }
+    return { ok: false, reason: 'send_control_not_found' };
   }
 
   function insertTextIntoComposer(doc, adapter, text) {
@@ -298,6 +364,8 @@
     ADAPTERS,
     detectSiteAdapter,
     insertTextIntoComposer,
+    submitComposer,
+    isStreaming,
     extractMapleToolBlocksFromText,
     collectAssistantBlocks
   };

@@ -11,6 +11,10 @@
 
   function scanAndNotify() {
     try {
+      if (adapters.isStreaming && adapters.isStreaming(document, activeAdapter)) {
+        scheduleScan();
+        return;
+      }
       const detected = adapters.collectAssistantBlocks(document, activeAdapter);
       const fresh = detected.filter(c => !reportedIds.has(c.id));
       if (fresh.length === 0) return;
@@ -29,7 +33,7 @@
 
   function scheduleScan() {
     if (scanTimer) clearTimeout(scanTimer);
-    scanTimer = setTimeout(scanAndNotify, 350);
+    scanTimer = setTimeout(scanAndNotify, 550);
   }
 
   const observer = new MutationObserver(scheduleScan);
@@ -52,7 +56,12 @@
     }
     if (msg.type === 'MAPLE_INSERT_TEXT') {
       const res = adapters.insertTextIntoComposer(document, activeAdapter, msg.text || '');
-      sendResponse(res);
+      if (res && res.ok && msg.autoSubmit === true && adapters.submitComposer) {
+        setTimeout(() => {
+          try { adapters.submitComposer(document, activeAdapter); } catch {}
+        }, 180);
+      }
+      sendResponse({ ...res, autoSubmitted: Boolean(res?.ok && msg.autoSubmit === true) });
       return true;
     }
     if (msg.type === 'MAPLE_RESCAN_PAGE') {
