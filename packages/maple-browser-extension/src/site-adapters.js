@@ -151,24 +151,35 @@
     return { ok: false, reason: 'unsupported_composer_element' };
   }
 
+  const MAPLE_TOOL_NAME_RE = /^(maple_|plugin_|skillful_|mcp\.)[a-zA-Z0-9._-]{2,110}$/;
+
+  function parseMapleToolJsonObject(rawJson) {
+    try {
+      const parsed = JSON.parse(String(rawJson || '').trim());
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      if (typeof parsed.tool !== 'string') return null;
+      const toolName = parsed.tool.trim();
+      if (!toolName || toolName.length > 120) return null;
+      // Ignore placeholder examples from the injected protocol prompt
+      if (toolName.includes('<') || toolName.includes('>') || toolName === 'maple_tool_name') return null;
+      return {
+        tool: toolName,
+        args: parsed.args && typeof parsed.args === 'object' && !Array.isArray(parsed.args) ? parsed.args : {},
+        note: typeof parsed.note === 'string' ? parsed.note.slice(0, 200) : ''
+      };
+    } catch {
+      return null;
+    }
+  }
+
   function extractMapleToolBlocksFromText(rawText) {
     const text = String(rawText || '');
     const results = [];
     const fencedRe = /```maple-tool\s*\r?\n([\s\S]*?)```/gi;
     let m;
     while ((m = fencedRe.exec(text)) !== null) {
-      try {
-        const parsed = JSON.parse(m[1].trim());
-        if (parsed && typeof parsed === 'object' && typeof parsed.tool === 'string' && parsed.tool.trim()) {
-          results.push({
-            tool: parsed.tool.trim().slice(0, 120),
-            args: parsed.args && typeof parsed.args === 'object' && !Array.isArray(parsed.args) ? parsed.args : {},
-            note: typeof parsed.note === 'string' ? parsed.note.slice(0, 200) : ''
-          });
-        }
-      } catch {
-        // Ignore partial streaming JSON until complete
-      }
+      const parsed = parseMapleToolJsonObject(m[1]);
+      if (parsed) results.push(parsed);
     }
     return results;
   }
@@ -180,24 +191,32 @@
     for (const sel of adapter.messageSelectors) {
       const nodes = doc.querySelectorAll(sel);
       for (const el of nodes) {
+        if (el.closest && el.closest('[data-message-author-role="user"], user-query')) continue;
         const txt = el.textContent || '';
         if (!txt.includes('maple-tool') && !txt.includes('"tool"')) continue;
-        // Support both fenced ```maple-tool blocks and rendered code elements where the fence label sits outside
+        // 1. Fenced ```maple-tool blocks in raw markdown text
         let found = extractMapleToolBlocksFromText(txt);
+        // 2. Rendered <code> elements (ChatGPT/Gemini/DeepSeek often strip unknown fence labels)
         if (found.length === 0 && el.tagName === 'CODE') {
           const langClass = String(el.className || '');
-          const parentTxt = String(el.parentElement?.previousElementSibling?.textContent || '');
-          if (langClass.includes('maple-tool') || parentTxt.toLowerCase().includes('maple-tool')) {
-            try {
-              const parsed = JSON.parse(txt.trim());
-              if (parsed && typeof parsed === 'object' && typeof parsed.tool === 'string') {
-                found = [{
-                  tool: parsed.tool.trim().slice(0, 120),
-                  args: parsed.args && typeof parsed.args === 'object' && !Array.isArray(parsed.args) ? parsed.args : {},
-                  note: typeof parsed.note === 'string' ? parsed.note.slice(0, 200) : ''
-                }];
-              }
-            } catch {}
+          const containerTxt = String(el.closest?.('pre')?.textContent || '');
+          const prevTxt = String(el.parentElement?.previousElementSibling?.textContent || '');
+          const hasLabel = langClass.includes('maple-tool')
+            || prevTxt.toLowerCase().includes('maple-tool')
+            || containerTxt.toLowerCase().startsWith('maple-tool');
+          const parsed = parseMapleToolJsonObject(txt);
+          if (parsed && (hasLabel || MAPLE_TOOL_NAME_RE.test(parsed.tool))) {
+            found = [parsed];
+          }
+        }
+        // 3. Inline single-line JSON tool calls rendered directly in assistant paragraphs
+        if (found.length === 0 && el.tagName !== 'CODE' && txt.includes('"tool"')) {
+          const codeNodes = el.querySelectorAll ? el.querySelectorAll('code') : [];
+          for (const codeEl of codeNodes) {
+            const parsed = parseMapleToolJsonObject(codeEl.textContent || '');
+            if (parsed && MAPLE_TOOL_NAME_RE.test(parsed.tool)) {
+              found.push(parsed);
+            }
           }
         }
         for (const c of found) {
