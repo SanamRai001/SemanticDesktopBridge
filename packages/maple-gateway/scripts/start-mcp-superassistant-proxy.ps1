@@ -2,5 +2,5 @@
 # After starting, install the "MCP SuperAssistant" Chrome/Edge extension and connect it to http://localhost:3006/sse.
 $ErrorActionPreference = 'Stop'
 $configPath = Join-Path $PSScriptRoot 'mcp-superassistant.config.json'
-Write-Host "[Maple] Starting MCP-SuperAssistant Proxy on http://localhost:3006/sse using $configPath"
-npx -y @srbhptl39/mcp-superassistant-proxy@latest --config $configPath --outputTransport sse --port 3006
+Write-Host "[Maple] Starting MCP-SuperAssistant Proxy on http://127.0.0.1:3006/mcp using $configPath"
+npx -y @srbhptl39/mcp-superassistant-proxy@latest --config $configPath --outputTransport streamableHttp --host 127.0.0.1 --port 3006 --healthEndpoint /healthz

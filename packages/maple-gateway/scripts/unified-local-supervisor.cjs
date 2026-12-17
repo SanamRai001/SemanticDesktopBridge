@@ -1259,7 +1259,7 @@ function createUnifiedSupervisor({
     const npxBin = process.platform === 'win32' ? 'npx.cmd' : 'npx';
     mcpProxyProc = spawn(
       npxBin,
-      ['-y', '@srbhptl39/mcp-superassistant-proxy@latest', '--config', mcpProxyConfigPath, '--outputTransport', 'sse', '--port', String(mcpProxyPort)],
+      ['-y', '@srbhptl39/mcp-superassistant-proxy@latest', '--config', mcpProxyConfigPath, '--outputTransport', 'streamableHttp', '--host', '127.0.0.1', '--port', String(mcpProxyPort), '--healthEndpoint', '/healthz'],
       {
         cwd: gatewayRoot,
         env: buildNonTunnelEnv(process.env),
@@ -1275,7 +1275,7 @@ function createUnifiedSupervisor({
     mcpProxyProc.once('exit', () => {
       mcpProxyProc = null;
     });
-    return `http://127.0.0.1:${mcpProxyPort}/sse`;
+    return `http://127.0.0.1:${mcpProxyPort}/mcp`;
   }
 
   async function launchTunnelProcess(clientAuth) {
