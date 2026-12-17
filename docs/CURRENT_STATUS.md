@@ -1,6 +1,11 @@
 # Maple — Current Status (Single Source of Truth)
 
-**Last reconciled:** 2026-12-16  
+**Last repo audit:** 2026-12-17  
+**Stabilization roadmap:** [docs/STABILIZATION_ROADMAP.md](./STABILIZATION_ROADMAP.md)  
+**Current release posture:** **NO-GO / not yet qualified** until required CI, runtime, security, cross-surface and owner-device gates pass.
+
+> **Latest CI warning:** Current `main` commit `536e29649c5c0e3846509ad5620bcf3bd824b015` has a failing [Maple Verify run #49771688210](https://github.com/SanamRai001/SemanticDesktopBridge/actions/runs/49771688210). The gateway test summary was **336 passed / 40 failed (376 total)**. The workflow stopped during gateway tests, so release qualification and the Control Center build were not reached in that run. Do not describe current automated verification as green.
+
 Historical milestone logs, dated proposals, and superseded catalogs are archived in `docs/archive/` for provenance without cluttering active docs.
 
 ---
@@ -22,13 +27,13 @@ Maple opens directly into your single-page daily dashboard with 1-click access t
 
 ## 2. Status Matrix
 
-### A. Implemented & Automated-Test Verified
+### A. Implemented & Historical Automated-Test Evidence
 
 | Capability Area | Implementation & Verification |
 |---|---|
 | **Security Core & Policy Engine** | Loopback-only Control API (`127.0.0.1`), owner session + CSRF, Rank 0–4 policy engine, Folder Guard, Resource Blocklist, Guided Grant Wizard, Emergency Revoke All, Action Receipts & Audit Ledger. |
 | **Unified Maple Tool Hub (40 Tools)** | Single tool catalog spanning `coding`, `terminal`, `browser`, `desktop`, `personal`, `skills`, and `automation` — exposed identically to the Built-in Agent, MCP `/mcp`, Browser Extension Bridge, REST `/api/v1/tools/*`, and `maple tools`. |
-| **Built-In Coding & Personal Agent** | Interactive multi-turn agent (`gemini-4-hydrogen` primary + automatic Ollama/LM Studio fallback), safe read auto-execution, Rank 2–4 inline approval pause/resume, persistent sessions across desktop, CLI, and Android. |
+| **Built-In Coding & Personal Agent** | Interactive multi-turn agent (`gemini-4-hydrogen` primary + automatic Ollama/LM Studio fallback), safe read auto-execution, Rank 2–4 inline approval pause/resume, persistent sessions across desktop, CLI, and Android. Provider-independent behavior remains an explicit stabilization acceptance requirement. |
 | **Git Diff & Guarded Commits** | Merged directly into Agent's right rail (`Git` tab): working/staged unified diffs, explicit path staging, HEAD-anchored Rank 2 commits, non-force `review/*` push, protected-branch enforcement (`main`, `master`, `production`, `release/*`). |
 | **Personal Workspace (`My Maple`)** | Single-page daily objectives, tasks, habits/streaks, offline-friendly sync with Gateway and Android companion, and Ask Maple quick bar. |
 | **Ecosystem & Automation** | Outbound/Inbound MCP Hub, Manifest V3 Browser Extension Bridge, Plugins Hub, Skillful Catalog & Subagents, Scheduled Workflows, Capability Packages, Provider Routing & Cost Policy. |
