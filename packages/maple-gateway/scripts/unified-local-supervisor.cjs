@@ -1254,7 +1254,7 @@ function createUnifiedSupervisor({
     const check = await checkPortAvailable(mcpProxyPort, '127.0.0.1');
     if (!check.available) {
       safeLog(`[Maple Unified] MCP-SuperAssistant proxy skipped: port ${mcpProxyPort} already in use.`);
-      return `http://127.0.0.1:${mcpProxyPort}/sse`;
+      return `http://127.0.0.1:${mcpProxyPort}/mcp`;
     }
     const npxBin = process.platform === 'win32' ? 'npx.cmd' : 'npx';
     mcpProxyProc = spawn(
@@ -1263,7 +1263,7 @@ function createUnifiedSupervisor({
       {
         cwd: gatewayRoot,
         env: buildNonTunnelEnv(process.env),
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['ignore', 'ignore', 'pipe'],
         windowsHide: true,
         shell: process.platform === 'win32'
       }
