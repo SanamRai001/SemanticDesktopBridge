@@ -37,6 +37,16 @@ export default function App() {
   const [infoBanner, setInfoBanner] = useState<string | null>(null);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [pendingOAuth, setPendingOAuth] = useState<Array<{
+    id: string;
+    clientName: string;
+    oauthClientId: string;
+    preferredMapleClientId: string;
+    mapleClients: Array<{ clientId: string; name: string; shared: boolean }>;
+    resource: string;
+  }>>([]);
+  const [oauthChoice, setOauthChoice] = useState<Record<string, string>>({});
+  const [oauthBusy, setOauthBusy] = useState(false);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -51,6 +61,26 @@ export default function App() {
       setAuthNotice('Your owner session expired or the Gateway restarted. Sign in again to continue.');
     });
   }, []);
+
+  useEffect(() => {
+    if (!authenticated) {
+      setPendingOAuth([]);
+      return;
+    }
+    let active = true;
+    const poll = async () => {
+      try {
+        const res = await api.listPendingOAuth();
+        if (active) setPendingOAuth(Array.isArray(res.pending) ? res.pending : []);
+      } catch {}
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [authenticated]);
 
   // Quietly establish a local dev preview session in the background if available
   // so My Maple syncs seamlessly without blocking the default dashboard.
@@ -217,6 +247,69 @@ export default function App() {
               <button type="button" className="btn btn-sm" onClick={() => setInfoBanner(null)}>Dismiss</button>
             </div>
           )}
+
+          {pendingOAuth.map(req => {
+            const selectedId = oauthChoice[req.id] || req.preferredMapleClientId || req.mapleClients[0]?.clientId || '';
+            return (
+              <div key={req.id} className="banner banner-info" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }} role="alert">
+                <div>
+                  <strong>Remote AI Account Linking Request:</strong>{' '}
+                  <span>{req.clientName || req.oauthClientId}</span> wants to link to your local Maple MCP Hub (<code className="mono">{req.resource}</code>).
+                </div>
+                <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  <select
+                    value={selectedId}
+                    onChange={e => setOauthChoice(prev => ({ ...prev, [req.id]: e.target.value }))}
+                    style={{ maxWidth: 280 }}
+                  >
+                    {req.mapleClients.map(c => (
+                      <option key={c.clientId} value={c.clientId}>
+                        {c.name} ({c.clientId}){c.shared ? ' [SHARED]' : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={oauthBusy || !selectedId}
+                    onClick={async () => {
+                      setOauthBusy(true);
+                      try {
+                        await api.decidePendingOAuth(req.id, 'approve', selectedId);
+                        setPendingOAuth(prev => prev.filter(x => x.id !== req.id));
+                        handleInfo(`Approved Remote OAuth link for ${req.clientName || req.oauthClientId} -> ${selectedId}.`);
+                      } catch (err) {
+                        handleError(err);
+                      } finally {
+                        setOauthBusy(false);
+                      }
+                    }}
+                  >
+                    Approve Account Link
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    disabled={oauthBusy}
+                    onClick={async () => {
+                      setOauthBusy(true);
+                      try {
+                        await api.decidePendingOAuth(req.id, 'deny');
+                        setPendingOAuth(prev => prev.filter(x => x.id !== req.id));
+                        handleInfo(`Denied Remote OAuth link for ${req.clientName || req.oauthClientId}.`);
+                      } catch (err) {
+                        handleError(err);
+                      } finally {
+                        setOauthBusy(false);
+                      }
+                    }}
+                  >
+                    Deny
+                  </button>
+                </div>
+              </div>
+            );
+          })}
 
           {activeTab === 'agent' && (
             <AgentView

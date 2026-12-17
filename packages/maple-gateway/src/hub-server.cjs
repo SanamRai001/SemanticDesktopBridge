@@ -660,6 +660,7 @@ async function main() {
         authzEngine: runtime.authzEngine,
         auditLogger: runtime.auditLogger,
         oauthStore,
+        oauthGateway,
         providerStore,
         providerRegistry: adapterRegistry,
         providerRouter,

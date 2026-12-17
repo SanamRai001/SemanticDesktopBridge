@@ -514,6 +514,31 @@ export class ControlApiClient {
 
   getRuntimeStatus() { return this.request<RuntimeStatusResponse>('GET', '/api/v1/runtime'); }
 
+  listPendingOAuth() {
+    return this.request<{
+      ok: boolean;
+      pending: Array<{
+        id: string;
+        clientName: string;
+        oauthClientId: string;
+        preferredMapleClientId: string;
+        mapleClients: Array<{ clientId: string; name: string; shared: boolean }>;
+        resource: string;
+        scope: string;
+        redirectUri: string;
+        createdAt: string;
+      }>;
+    }>('GET', '/api/v1/oauth/pending');
+  }
+
+  decidePendingOAuth(id: string, decision: 'approve' | 'deny', mapleClientId?: string) {
+    return this.request<{ ok: boolean; status: string; mapleClientId?: string }>(
+      'POST',
+      `/api/v1/oauth/pending/${encodeURIComponent(id)}/decide`,
+      { decision, ...(mapleClientId ? { mapleClientId } : {}) }
+    );
+  }
+
   // Existing configuration domains. Read-only contracts for now; mutations stay with the
   // feature that can apply them safely (for example client revocation on the MCP page).
   getConfig() {

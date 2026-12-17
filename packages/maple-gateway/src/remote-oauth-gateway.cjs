@@ -338,6 +338,41 @@ function createRemoteOAuthGateway({
   const allowMcpRate = createRateLimiter({ maxPerWindow: mcpRateLimitPerMin, windowMs: 60000, now });
 
   let pendingConsentActive = false;
+  const pendingConsents = new Map();
+
+  function listPendingConsents() {
+    return [...pendingConsents.values()].map(item => ({
+      id: item.id,
+      clientName: item.clientName,
+      oauthClientId: item.oauthClientId,
+      preferredMapleClientId: item.preferredMapleClientId,
+      mapleClients: item.mapleClients.map(c => ({ clientId: c.clientId, name: c.name, shared: Boolean(c.shared) })),
+      resource: item.resource,
+      scope: item.scope,
+      redirectUri: item.redirectUri,
+      createdAt: item.createdAt
+    }));
+  }
+
+  function decidePendingConsent({ id, decision, mapleClientId } = {}) {
+    const entry = pendingConsents.get(String(id || ''));
+    if (!entry) return { ok: false, reason: 'pending_consent_not_found' };
+    if (decision === 'deny') {
+      entry.resolve({ status: 'DENIED', reason: 'owner_declined_control_center' });
+      return { ok: true, status: 'DENIED' };
+    }
+    if (decision === 'approve') {
+      const targetId = typeof mapleClientId === 'string' && mapleClientId.trim()
+        ? mapleClientId.trim()
+        : entry.preferredMapleClientId;
+      if (!entry.mapleClients.some(c => c.clientId === targetId)) {
+        return { ok: false, reason: 'invalid_maple_client_id' };
+      }
+      entry.resolve({ status: 'APPROVED', mapleClientId: targetId });
+      return { ok: true, status: 'APPROVED', mapleClientId: targetId };
+    }
+    return { ok: false, reason: 'invalid_decision' };
+  }
   let boundPort = port;
   let closed = false;
 
@@ -766,20 +801,49 @@ function createRemoteOAuthGateway({
 
       const preferredMapleClientId = existingBinding ? existingBinding.mapleClientId : mapleClientId;
       pendingConsentActive = true;
+      const consentId = `oa_${crypto.randomBytes(6).toString('hex')}`;
       let consent;
       try {
-        consent = await approveConsent({
-          clientName: client.clientName,
-          oauthClientId: client.clientId,
-          mapleClientId: preferredMapleClientId,
-          mapleClients: availableMapleClients,
-          resource: checked.params.resource,
-          scope: checked.params.scope,
-          redirectUri: checked.params.redirectUri
+        consent = await new Promise((resolveConsent, rejectConsent) => {
+          let settled = false;
+          const finish = val => {
+            if (settled) return;
+            settled = true;
+            pendingConsents.delete(consentId);
+            resolveConsent(val);
+          };
+          pendingConsents.set(consentId, {
+            id: consentId,
+            clientName: client.clientName,
+            oauthClientId: client.clientId,
+            preferredMapleClientId,
+            mapleClients: availableMapleClients,
+            resource: checked.params.resource,
+            scope: checked.params.scope,
+            redirectUri: checked.params.redirectUri,
+            createdAt: new Date().toISOString(),
+            resolve: finish
+          });
+          Promise.resolve(approveConsent({
+            clientName: client.clientName,
+            oauthClientId: client.clientId,
+            mapleClientId: preferredMapleClientId,
+            mapleClients: availableMapleClients,
+            resource: checked.params.resource,
+            scope: checked.params.scope,
+            redirectUri: checked.params.redirectUri
+          })).then(finish, err => {
+            if (!settled) {
+              settled = true;
+              pendingConsents.delete(consentId);
+              rejectConsent(err);
+            }
+          });
         });
       } catch {
         consent = { status: 'BLOCKED', reason: 'owner_consent_error' };
       } finally {
+        pendingConsents.delete(consentId);
         pendingConsentActive = false;
       }
 
@@ -1189,6 +1253,8 @@ function createRemoteOAuthGateway({
     listen,
     close,
     syncRevocationState,
+    listPendingConsents,
+    decidePendingConsent,
     sessionManager,
     getAddress: () => ({ host: '127.0.0.1', port: boundPort, url: `http://127.0.0.1:${boundPort}`, publicUrl: issuer, resource: expectedResource }),
     wwwAuthDefault

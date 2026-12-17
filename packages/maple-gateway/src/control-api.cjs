@@ -279,6 +279,7 @@ function createControlApiServer({
   codingAgent = null,
   allowDevPreviewSession = false,
   gatewayRuntime = null,
+  oauthGateway = null,
   hubUrl = 'http://127.0.0.1:47821/mcp',
   onBootstrapTokenRotated = null,
   isPidDeadFn = isPidDead,
@@ -1442,6 +1443,42 @@ function createControlApiServer({
         return;
       }
       sendJson(res, 200, buildRuntimeStatus());
+      return;
+    }
+
+    // Pending Remote OAuth account-linking requests (owner-only loopback approval surface)
+    if (p === '/api/v1/oauth/pending') {
+      if (method !== 'GET') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET' });
+        return;
+      }
+      const pending = oauthGateway && typeof oauthGateway.listPendingConsents === 'function'
+        ? oauthGateway.listPendingConsents()
+        : [];
+      sendJson(res, 200, { ok: true, pending });
+      return;
+    }
+    const oauthDecideMatch = p.match(/^\/api\/v1\/oauth\/pending\/([a-zA-Z0-9_-]{3,40})\/decide$/);
+    if (oauthDecideMatch) {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+      if (!oauthGateway || typeof oauthGateway.decidePendingConsent !== 'function') {
+        sendJson(res, 404, { error: 'oauth_gateway_unavailable' });
+        return;
+      }
+      const body = await readBoundedJson(req, maxBodyBytes);
+      const result = oauthGateway.decidePendingConsent({
+        id: oauthDecideMatch[1],
+        decision: body?.decision,
+        mapleClientId: body?.mapleClientId
+      });
+      if (!result.ok) {
+        sendJson(res, result.reason === 'pending_consent_not_found' ? 404 : 400, { ok: false, error: result.reason });
+        return;
+      }
+      sendJson(res, 200, result);
       return;
     }
     // Hot-rotate owner bootstrap token (never returns plaintext token in HTTP response)
