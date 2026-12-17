@@ -5,6 +5,7 @@
 // and proxies ONLY /mcp to the existing local loopback Maple Hub using Maple's internal
 // per-client Bearer credential. Never bypasses Maple's authorization engine or grant store.
 const { execFile } = require('node:child_process');
+const crypto = require('node:crypto');
 const http = require('node:http');
 const path = require('node:path');
 
@@ -801,9 +802,10 @@ function createRemoteOAuthGateway({
 
       const preferredMapleClientId = existingBinding ? existingBinding.mapleClientId : mapleClientId;
       pendingConsentActive = true;
-      const consentId = `oa_${crypto.randomBytes(6).toString('hex')}`;
+      let consentId = null;
       let consent;
       try {
+        consentId = `oa_${crypto.randomBytes(6).toString('hex')}`;
         consent = await new Promise((resolveConsent, rejectConsent) => {
           let settled = false;
           const finish = val => {
@@ -843,7 +845,7 @@ function createRemoteOAuthGateway({
       } catch {
         consent = { status: 'BLOCKED', reason: 'owner_consent_error' };
       } finally {
-        pendingConsents.delete(consentId);
+        if (consentId) pendingConsents.delete(consentId);
         pendingConsentActive = false;
       }
 
