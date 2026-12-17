@@ -42,9 +42,11 @@
 
   const els = {
     banner: document.getElementById('banner'),
+    connPill: document.getElementById('conn-pill'),
     siteLabel: document.getElementById('site-label'),
     pairView: document.getElementById('pair-view'),
     workspaceView: document.getElementById('workspace-view'),
+    autoPairBtn: document.getElementById('auto-pair-btn'),
     gatewayUrl: document.getElementById('gateway-url'),
     pairingCode: document.getElementById('pairing-code'),
     pairBtn: document.getElementById('pair-btn'),
@@ -130,8 +132,12 @@
     els.pairView.classList.toggle('hidden', paired);
     els.workspaceView.classList.toggle('hidden', !paired);
     els.siteLabel.textContent = state.siteLabel;
+    if (els.connPill) {
+      els.connPill.textContent = paired ? 'Connected' : 'Unpaired';
+      els.connPill.className = `conn-pill ${paired ? 'conn-on' : 'conn-off'}`;
+    }
     if (paired) {
-      els.sessionMeta.textContent = `${state.gatewayUrl} · ${state.sessionId || 'paired'}`;
+      els.sessionMeta.textContent = `${state.gatewayUrl.replace('http://', '')} · ${state.sessionId || 'paired'}`;
     }
   }
 
@@ -194,8 +200,11 @@
       title.className = 'mono';
       title.textContent = call.tool;
       const meta = document.createElement('span');
-      meta.className = 'call-meta';
-      meta.textContent = call.status || 'Pending approval';
+      const statusText = call.status || (SAFE_AUTO_READ_TOOLS.has(call.tool) ? 'Queued' : 'Needs approval');
+      const isOk = /VERIFIED|DONE/i.test(statusText);
+      const isErr = /Failed|BLOCKED|DENIED|FAILED/i.test(statusText);
+      meta.className = `status-badge ${isOk ? 'status-ok' : (isErr ? 'status-err' : 'status-wait')}`;
+      meta.textContent = statusText;
       header.appendChild(title);
       header.appendChild(meta);
       card.appendChild(header);
@@ -207,26 +216,36 @@
         card.appendChild(noteEl);
       }
 
-      const pre = document.createElement('pre');
-      pre.className = 'call-args mono';
-      pre.textContent = JSON.stringify(call.args || {}, null, 2);
-      card.appendChild(pre);
+      if (call.args && Object.keys(call.args).length > 0) {
+        const details = document.createElement('details');
+        details.className = 'args-toggle';
+        const summary = document.createElement('summary');
+        summary.textContent = 'Args';
+        const pre = document.createElement('pre');
+        pre.className = 'call-args mono';
+        pre.textContent = JSON.stringify(call.args, null, 2);
+        details.appendChild(summary);
+        details.appendChild(pre);
+        card.appendChild(details);
+      }
 
       const actions = document.createElement('div');
       actions.className = 'call-actions';
 
-      const runBtn = document.createElement('button');
-      runBtn.type = 'button';
-      runBtn.className = 'btn btn-sm btn-primary';
-      runBtn.textContent = 'Approve & Run';
-      runBtn.addEventListener('click', () => void executeDetectedCall(call));
-      actions.appendChild(runBtn);
+      if (!isOk) {
+        const runBtn = document.createElement('button');
+        runBtn.type = 'button';
+        runBtn.className = 'btn btn-sm btn-primary';
+        runBtn.textContent = 'Approve & Run';
+        runBtn.addEventListener('click', () => void executeDetectedCall(call));
+        actions.appendChild(runBtn);
+      }
 
       if (call.formattedResult) {
         const insertBtn = document.createElement('button');
         insertBtn.type = 'button';
         insertBtn.className = 'btn btn-sm';
-        insertBtn.textContent = 'Insert Result';
+        insertBtn.textContent = 'Insert';
         insertBtn.addEventListener('click', () => void insertTextToChat(call.formattedResult));
         actions.appendChild(insertBtn);
       }
@@ -347,23 +366,51 @@
     }
   }
 
+  async function completePairingWithCode(code) {
+    state.gatewayUrl = assertLoopbackUrl(els.gatewayUrl.value);
+    const res = await bridgeFetch('/api/v1/extension-bridge/pair', {
+      method: 'POST',
+      body: JSON.stringify({ pairingCode: code, browserName: 'Chrome/Edge' })
+    });
+    state.sessionToken = res.sessionToken;
+    state.sessionId = res.sessionId;
+    await saveSession();
+    renderViews();
+    await loadCatalog();
+    showBanner('Connected to local Maple Gateway.', 'info');
+  }
+
+  if (els.autoPairBtn) {
+    els.autoPairBtn.addEventListener('click', async () => {
+      clearBanner();
+      try {
+        const tabs = await chrome.tabs.query({ url: ['http://127.0.0.1/*', 'http://localhost/*'] });
+        let foundCode = '';
+        for (const tab of tabs || []) {
+          if (!tab.id) continue;
+          const resp = await chrome.tabs.sendMessage(tab.id, { type: 'MAPLE_GET_PAIRING_CODE' }).catch(() => null);
+          if (resp && resp.ok && resp.pairingCode) {
+            foundCode = resp.pairingCode;
+            break;
+          }
+        }
+        if (!foundCode) {
+          throw new Error('Open Control Center (Connect -> Web AI Bridge) and click Generate Pairing Code first.');
+        }
+        await completePairingWithCode(foundCode);
+      } catch (err) {
+        showBanner(err.message || 'Auto-pair failed.', 'error');
+      }
+    });
+  }
+
   // Event handlers
   els.pairBtn.addEventListener('click', async () => {
     clearBanner();
     try {
-      state.gatewayUrl = assertLoopbackUrl(els.gatewayUrl.value);
       const code = els.pairingCode.value.trim();
       if (!code) throw new Error('Enter the pairing code from Maple Control Center.');
-      const res = await bridgeFetch('/api/v1/extension-bridge/pair', {
-        method: 'POST',
-        body: JSON.stringify({ pairingCode: code, browserName: 'Chrome/Edge' })
-      });
-      state.sessionToken = res.sessionToken;
-      state.sessionId = res.sessionId;
-      await saveSession();
-      renderViews();
-      await loadCatalog();
-      showBanner('Paired with local Maple Gateway.', 'info');
+      await completePairingWithCode(code);
     } catch (err) {
       showBanner(`Pairing failed: ${err.message}`, 'error');
     }

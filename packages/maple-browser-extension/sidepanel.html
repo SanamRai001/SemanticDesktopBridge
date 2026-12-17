@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Maple Web AI Bridge</title>
+  <title>Maple Bridge</title>
   <link rel="stylesheet" href="sidepanel.css" />
 </head>
 <body>
@@ -11,7 +11,8 @@
     <header class="panel-header">
       <div class="brand-lockup">
         <span class="brand-dot" aria-hidden="true">M</span>
-        <span class="brand-name">Maple Bridge</span>
+        <span class="brand-name">Maple</span>
+        <span id="conn-pill" class="conn-pill conn-off">Unpaired</span>
       </div>
       <div id="site-label" class="site-meta">Detecting tab...</div>
     </header>
@@ -20,73 +21,88 @@
       <div id="banner" class="banner hidden" role="status"></div>
 
       <!-- Unpaired state -->
-      <section id="pair-view" class="section-block">
-        <h2 class="section-title">Pair with Local Maple</h2>
-        <p class="section-desc">
-          Generate a one-time pairing code in Maple Control Center under Connect → Browser Extension.
+      <section id="pair-view" class="panel-card">
+        <h2 class="card-title">Connect to Maple</h2>
+        <p class="card-desc">
+          Generate a pairing code in Control Center (<span class="mono">Connect → Web AI Bridge</span>), then click below.
         </p>
-        <label class="field-label" for="gateway-url">Local Gateway URL</label>
-        <input id="gateway-url" class="text-input mono" type="text" value="http://127.0.0.1:47823" />
 
-        <label class="field-label" for="pairing-code">Pairing Code</label>
-        <input id="pairing-code" class="text-input mono" type="text" placeholder="MPL-XXXXXX-XXXXXX" />
+        <button id="auto-pair-btn" class="btn btn-primary btn-lg" type="button">
+          Auto-Pair from Control Center
+        </button>
 
-        <button id="pair-btn" class="btn btn-primary" type="button">Pair Extension</button>
+        <details class="disclosure">
+          <summary>Or pair manually with a code</summary>
+          <div class="disclosure-body">
+            <label class="field-label" for="gateway-url">Gateway URL</label>
+            <input id="gateway-url" class="text-input mono" type="text" value="http://127.0.0.1:47823" />
+
+            <label class="field-label" for="pairing-code">Pairing Code</label>
+            <input id="pairing-code" class="text-input mono" type="text" placeholder="MPL-XXXXXX-XXXXXX" />
+
+            <button id="pair-btn" class="btn" type="button">Pair with Code</button>
+          </div>
+        </details>
       </section>
 
       <!-- Paired workspace -->
-      <div id="workspace-view" class="hidden">
-        <section class="section-block">
-          <div class="row-between">
-            <h2 class="section-title">Inject Maple Context</h2>
-            <button id="refresh-btn" class="btn btn-sm" type="button">Refresh</button>
-          </div>
-          <p class="section-desc">
-            Select active Skills, a Subagent, Specialist Agents, and Plugins to inject the Maple tool protocol into this chat.
-          </p>
+      <div id="workspace-view" class="workspace-stack hidden">
+        <section class="panel-card">
+          <button id="inject-context-btn" class="btn btn-primary btn-lg" type="button">
+            Connect This Chat to Maple
+          </button>
 
-          <label class="field-label" for="subagent-select">Subagent Persona</label>
-          <select id="subagent-select" class="text-input">
-            <option value="">None (Standard Maple Protocol)</option>
-          </select>
-
-          <div class="field-label">Skills to Load</div>
-          <div id="skills-checklist" class="check-list"></div>
-
-          <div class="field-label">Specialist Agents &amp; Plugins</div>
-          <div class="agent-toggles">
-            <label class="check-item"><input type="checkbox" id="chk-terminal" checked /> Terminal Agent</label>
-            <label class="check-item"><input type="checkbox" id="chk-browser" checked /> Browser Agent</label>
-            <label class="check-item"><input type="checkbox" id="chk-desktop" checked /> Desktop Agent</label>
-            <label class="check-item"><input type="checkbox" id="chk-plugins" checked /> Federated Plugins</label>
+          <div class="toggle-bar">
+            <label class="toggle-pill">
+              <input type="checkbox" id="chk-auto-reads" checked />
+              <span>Auto-run reads</span>
+            </label>
+            <label class="toggle-pill">
+              <input type="checkbox" id="chk-auto-send" checked />
+              <span>Auto-send results</span>
+            </label>
           </div>
 
-          <div class="field-label">Automation (Safe Mode)</div>
-          <div class="agent-toggles">
-            <label class="check-item"><input type="checkbox" id="chk-auto-reads" checked /> Auto-run safe reads</label>
-            <label class="check-item"><input type="checkbox" id="chk-auto-send" checked /> Auto-send results</label>
-          </div>
+          <details class="disclosure">
+            <summary>Customize persona, skills &amp; agents</summary>
+            <div class="disclosure-body">
+              <label class="field-label" for="subagent-select">Persona</label>
+              <select id="subagent-select" class="text-input">
+                <option value="">Standard Maple Protocol</option>
+              </select>
 
-          <button id="inject-context-btn" class="btn btn-primary" type="button">Inject Maple Context into Chat</button>
+              <div class="field-label">Skills</div>
+              <div id="skills-checklist" class="check-list"></div>
+
+              <div class="field-label">Capabilities</div>
+              <div class="agent-toggles">
+                <label class="check-item"><input type="checkbox" id="chk-terminal" checked /> Terminal</label>
+                <label class="check-item"><input type="checkbox" id="chk-browser" checked /> Browser</label>
+                <label class="check-item"><input type="checkbox" id="chk-desktop" checked /> Desktop</label>
+                <label class="check-item"><input type="checkbox" id="chk-plugins" checked /> Plugins</label>
+              </div>
+
+              <div class="row-between">
+                <button id="refresh-btn" class="btn btn-sm" type="button">Refresh Catalog</button>
+              </div>
+            </div>
+          </details>
         </section>
 
-        <section class="section-block">
+        <section class="activity-section">
           <div class="row-between">
-            <h2 class="section-title">Detected Tool Calls</h2>
-            <button id="rescan-btn" class="btn btn-sm" type="button">Rescan Chat</button>
+            <h2 class="section-label">Activity</h2>
+            <button id="rescan-btn" class="btn-link" type="button">Rescan chat</button>
           </div>
           <div id="calls-list" class="calls-list">
-            <div class="empty-note">Waiting for a <code>maple-tool</code> block in the AI reply.</div>
+            <div class="empty-note">Ask the AI to inspect or work on your workspace — reads run automatically.</div>
           </div>
         </section>
 
-        <section class="section-block">
-          <div class="row-between">
-            <h2 class="section-title">Session</h2>
-            <button id="unpair-btn" class="btn btn-sm btn-danger" type="button">Disconnect</button>
-          </div>
-          <div id="session-meta" class="meta-line mono"></div>
-        </section>
+        <footer class="panel-footer">
+          <span id="session-meta" class="meta-line mono"></span>
+          <button id="unpair-btn" class="btn-link danger-link" type="button">Disconnect</button>
+        </footer>
       </div>
     </main>
   </div>

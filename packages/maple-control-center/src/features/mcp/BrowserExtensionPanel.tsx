@@ -105,9 +105,9 @@ export function BrowserExtensionPanel({
       <div className="panel section-stack">
         <div className="panel-header" style={{ marginBottom: 0 }}>
           <div>
-            <h3>Non-MCP Web AI Browser Extension (DeepSeek, Google AI Studio &amp; Beyond)</h3>
+            <h3>Web AI Browser Extension</h3>
             <p className="panel-subtitle">
-              Load <code className="mono">packages/maple-browser-extension</code> as an unpacked Chrome/Edge Manifest V3 extension, then pair it below so web AI chats without native MCP support can safely use Maple Skills, Plugins, and Specialist Agents via the Side Panel.
+              Use ChatGPT, Gemini, AI Studio, DeepSeek, or Claude with Maple. Generate a pairing code below, then click <strong>Auto-Pair</strong> in the Maple Bridge side panel.
             </p>
           </div>
           <button type="button" className="btn btn-sm" onClick={() => void load()} disabled={loading}>
@@ -131,13 +131,17 @@ export function BrowserExtensionPanel({
         </form>
 
         {pairingResult && (
-          <div className="banner banner-info" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}>
+          <div
+            className="banner banner-info"
+            data-maple-pairing-code={pairingResult.pairingCode}
+            style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}
+          >
             <div>
-              <strong>One-Time Pairing Code:</strong>{' '}
+              <strong>Pairing Code:</strong>{' '}
               <code className="mono" style={{ fontSize: 15, fontWeight: 700 }}>{pairingResult.pairingCode}</code>
             </div>
             <div className="muted" style={{ fontSize: 12 }}>
-              Expires in {Math.floor(pairingResult.ttlSeconds / 60)} minutes ({new Date(pairingResult.expiresAt).toLocaleTimeString()}). Transport pairing never bypasses Rank 2/3 approval gates.
+              Open the Maple Bridge side panel and click <strong>Auto-Pair from Control Center</strong> (expires {new Date(pairingResult.expiresAt).toLocaleTimeString()}).
             </div>
           </div>
         )}

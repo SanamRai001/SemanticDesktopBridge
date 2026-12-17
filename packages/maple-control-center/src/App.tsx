@@ -27,10 +27,10 @@ function getInitialTheme(): 'light' | 'dark' {
 
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(getInitialTheme);
-  const [surface, setSurface] = useState<'control-center' | 'my-maple'>('my-maple');
+  const [surface, setSurface] = useState<'control-center' | 'my-maple'>('control-center');
   const [authenticated, setAuthenticated] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<TabId>('agent');
+  const [activeTab, setActiveTab] = useState<TabId>('connect');
   const [handoffAgentSessionId, setHandoffAgentSessionId] = useState<string | null>(null);
 
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -198,14 +198,9 @@ export default function App() {
       <div className="main-column">
         <header className="topbar">
           <div className="topbar-left">
-            <span className="topbar-crumb">Control Center</span>
+            <span className="topbar-crumb">Maple</span>
             <span className="meta-sep">/</span>
             <span className="topbar-title">{currentNav.label}</span>
-          </div>
-          <div className="topbar-right">
-            <button type="button" className="btn btn-sm" onClick={() => setSurface('my-maple')}>
-              Back to My Maple
-            </button>
           </div>
         </header>
 
