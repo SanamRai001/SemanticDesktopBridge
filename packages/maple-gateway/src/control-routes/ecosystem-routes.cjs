@@ -43,7 +43,8 @@ function createEcosystemRouteHandler({
     let origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
     if (!origin && req.method === 'GET' && typeof req.headers.referer === 'string' && req.headers.referer.trim()) {
       try {
-        origin = new URL(req.headers.referer.trim()).origin;
+        const refUrl = new URL(req.headers.referer.trim());
+        origin = `${refUrl.protocol}//${refUrl.host}`;
       } catch {
         origin = '';
       }

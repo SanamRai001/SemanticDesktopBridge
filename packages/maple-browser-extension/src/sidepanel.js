@@ -62,7 +62,7 @@
       ...(state.sessionToken ? { Authorization: `Bearer ${state.sessionToken}` } : {}),
       ...(options.headers || {})
     };
-    const res = await fetch(`${base}${path}`, { ...options, headers });
+    const res = await fetch(`${base}${path}`, { mode: 'cors', ...options, headers });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || `HTTP ${res.status}`);
