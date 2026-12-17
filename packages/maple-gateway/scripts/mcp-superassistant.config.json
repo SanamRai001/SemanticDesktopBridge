@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "maple": {
+      "command": "node",
+      "args": [
+        "E:\\Projects\\SemanticDesktopBridge-main\\packages\\maple-gateway\\src\\server.cjs"
+      ]
+    }
+  }
+}
