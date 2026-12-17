@@ -1,6 +1,8 @@
 # Maple architecture
 
-**Current product framing · 4 December 2026.** Maple is a local-first AI execution shell and workspace, not another AI model or a replacement agent framework. Connected assistants and coding agents supply reasoning; Maple supplies local tools, execution lifecycle, permissions, task state, audit and verification. See [product vision](PRODUCT_VISION.md). The [roadmap](ROADMAP.md) defines delivery order, [project state](PROJECT_STATE.md) records implementation/runtime evidence, and the [reuse register](OPEN_SOURCE_REUSE_DECISION_20261101.md) owns dependency choices.
+**Current product framing · 17 December 2026.** Maple is a local-first AI execution shell and workspace, not another AI model or a replacement agent framework. Connected assistants and coding agents supply reasoning; Maple supplies local tools, execution lifecycle, permissions, task state, audit and verification. See [product vision](PRODUCT_VISION.md). The [stabilization roadmap](STABILIZATION_ROADMAP.md) defines the current stabilization sequence; [current status](CURRENT_STATUS.md) records implementation/runtime evidence; the [reuse register](archive/OPEN_SOURCE_REUSE_DECISION_20261101.md) owns dependency choices.
+
+> **Evidence rule:** This architecture describes intended boundaries and observed contracts, not a claim that every feature is currently verified or release-ready. The latest CI state and outstanding acceptance gates are recorded in [CURRENT_STATUS.md](CURRENT_STATUS.md).
 
 ## Current system architecture and product boundaries
 

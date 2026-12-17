@@ -1,7 +1,9 @@
-# Maple — Authoritative Feature Map & Master Phased Roadmap
+# Maple — Authoritative Feature Inventory & Verification Map
 
-> **Document Role:** Single authoritative feature inventory and phased execution tracker for Maple (`Option B+` — Personal Windows AI Agent evolving toward an AI operating layer).
-> **Governance:** Every capability tracks **Implementation Status** (`IMPLEMENTED`, `PARTIAL`, `PLANNED`, `UNKNOWN`, `HISTORICAL`) separately from **Verification Status** (`SOURCE INSPECTED`, `TEST VERIFIED`, `LIVE VERIFIED`, `END-TO-END ACCEPTED`, `NOT VERIFIED`). Source existence is never reported as live runtime proof.
+> **Document Role:** Authoritative capability inventory for Maple (`Option B+` — Personal Windows AI Agent evolving toward an AI operating layer). Execution order and stabilization gates are maintained in [docs/STABILIZATION_ROADMAP.md](./STABILIZATION_ROADMAP.md).
+> **Governance:** Every capability tracks **Implementation Status** (`IMPLEMENTED`, `PARTIAL`, `PLANNED`, `UNKNOWN`, `HISTORICAL`) separately from **Verification Status** (`SOURCE INSPECTED`, `TEST VERIFIED`, `LIVE VERIFIED`, `END-TO-END ACCEPTED`, `NOT VERIFIED`). Source existence is never reported as live runtime proof. Historical phase completion does not imply current release qualification.
+>
+> **Reconciliation note (2026-12-17):** This inventory contains historical surface and phase descriptions that must be reconciled with [CURRENT_STATUS.md](./CURRENT_STATUS.md), which describes the current four-tab Control Center. The latest main CI run is failing; see [STABILIZATION_ROADMAP.md](./STABILIZATION_ROADMAP.md). Do not use the historical phase table alone as a release-readiness signal.
 
 ---
 
