@@ -66,8 +66,12 @@
       ],
       messageSelectors: [
         '[data-message-author-role="assistant"]',
+        'article',
         '.markdown',
-        'pre code'
+        '.cm-content',
+        'pre',
+        'pre code',
+        'code'
       ]
     },
     {

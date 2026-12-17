@@ -334,7 +334,14 @@
     const res = await queryActiveTab({ type: 'MAPLE_RESCAN_PAGE' });
     if (res && res.ok) {
       mergeDetectedCalls(res.calls || []);
-      showBanner(`Scanned ${res.siteLabel}: ${res.calls?.length || 0} tool block(s) found.`, 'info');
+      const count = res.calls?.length || 0;
+      if (count > 0) {
+        showBanner(`Scanned ${res.siteLabel}: ${count} tool block(s) found.`, 'info');
+      } else if (res.debug) {
+        showBanner(`Scanned ${res.siteLabel}: 0 found (${res.debug.scriptVersion}; json=${res.debug.pageMentionsToolJson}; counts=${JSON.stringify(res.debug.selectorCounts)})`, 'info');
+      } else {
+        showBanner(`Scanned ${res.siteLabel}: 0 tool block(s) found.`, 'info');
+      }
     }
   });
 

@@ -59,7 +59,23 @@
       reportedIds.clear();
       const detected = adapters.collectAssistantBlocks(document, activeAdapter);
       for (const c of detected) reportedIds.add(c.id);
-      sendResponse({ ok: true, calls: detected, siteId: activeAdapter.id, siteLabel: activeAdapter.label });
+      const bodyText = document.body ? document.body.textContent || '' : '';
+      const selectorCounts = {};
+      for (const sel of activeAdapter.messageSelectors) {
+        try { selectorCounts[sel] = document.querySelectorAll(sel).length; } catch { selectorCounts[sel] = -1; }
+      }
+      sendResponse({
+        ok: true,
+        calls: detected,
+        siteId: activeAdapter.id,
+        siteLabel: activeAdapter.label,
+        debug: {
+          scriptVersion: 'detector-v3',
+          pageMentionsMapleTool: bodyText.includes('maple-tool'),
+          pageMentionsToolJson: /"tool"\s*:\s*"maple_/.test(bodyText),
+          selectorCounts
+        }
+      });
       return true;
     }
     return false;
