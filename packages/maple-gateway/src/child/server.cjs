@@ -243,7 +243,7 @@ async function handle(message) {
     if (args.name === 'maple_windows_diagnostic') {
       const receipt = await windowsDiagnose(args.arguments ?? {});
       reply(id, {content:[{type:'text',text:JSON.stringify(receipt)}],
-        isError: !['VERIFIED','UNAVAILABLE'].includes(receipt.status)});
+        isError: !['VERIFIED','UNAVAILABLE','UNKNOWN'].includes(receipt.status)});
       return;
     }
     if (args.name === 'maple_owned_process') {
@@ -299,14 +299,14 @@ async function handle(message) {
       const receipt = await observeMediaStatus(args.arguments ?? {});
       reply(id, {
         content: [{ type: 'text', text: JSON.stringify(receipt) }],
-        isError: receipt.status === 'BLOCKED' || receipt.status === 'UNKNOWN'
+        isError: receipt.status === 'BLOCKED'
       });
       return;
     }
     if (args.name === 'maple_playwright_preflight') {
       const receipt = inspectPlaywrightPreflight(args.arguments ?? {});
       reply(id, {content:[{type:'text',text:JSON.stringify(receipt)}],
-        isError: receipt.status === 'BLOCKED' || receipt.status === 'UNAVAILABLE' || receipt.status === 'TARGET_STALE'});
+        isError: receipt.status === 'BLOCKED' || receipt.status === 'TARGET_STALE'});
       return;
     }
     const result = invoke(args.name, args.arguments ?? {});

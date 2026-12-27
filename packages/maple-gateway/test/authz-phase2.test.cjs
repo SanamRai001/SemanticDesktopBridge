@@ -918,11 +918,11 @@ test('Milestone 2.2 authz-engine: Rank 1/2/3 under balanced & maximum modes, cro
     assert.equal(testMaxReuse.allowed, true);
     assert.equal(testMaxReuse.approvalMode, 'GRANT_REUSE');
 
-    // 6. Rank 3 ALWAYS requires fresh one-time approval even in maximum mode; reusable choice rejected!
+    // 6. Rank 3 (unallowlisted custom script) ALWAYS requires fresh one-time approval even in maximum mode; reusable choice rejected!
     nextDialogDecision = { status: 'ALLOW_TEMPORARY' };
     const r3BadChoice = await engine.authorize({
-      tool: 'maple_dev_git_commit',
-      args: { paths: ['package.json'], message: 'commit' },
+      tool: 'maple_dev_check',
+      args: { operation: 'npm_script', script: 'custom-unallowlisted' },
       ctx: ctxClaude,
       target: repoTarget
     });
@@ -931,8 +931,8 @@ test('Milestone 2.2 authz-engine: Rank 1/2/3 under balanced & maximum modes, cro
 
     nextDialogDecision = { status: 'ALLOW_ONCE' };
     const r3Once = await engine.authorize({
-      tool: 'maple_dev_git_commit',
-      args: { paths: ['package.json'], message: 'commit' },
+      tool: 'maple_dev_check',
+      args: { operation: 'npm_script', script: 'custom-unallowlisted' },
       ctx: ctxClaude,
       target: repoTarget
     });
@@ -1353,12 +1353,14 @@ test('Milestone 2.3.2 & 2.3.3: HTTP JSON-RPC allowlist, default-off writes, Tier
       }, sG1)).body).result.content[0].text);
       assert.equal(editG.status, 'DENIED');
 
-      // Git commit remains BLOCKED over HTTP even when httpDevWritesEnabled=true
+      // Git commit over HTTP requires explicit opt-in authorization (not covered by source.edit grant)
+      const approvalsBeforeCommit = approvals;
       const commitC = JSON.parse(JSON.parse((await postMcp(cClaude.token, {
         jsonrpc: '2.0', id: 6, method: 'tools/call',
         params: { name: 'maple_dev_git_commit', arguments: { repo: repoId, paths: ['package.json'], message: 'x', expectedBranch: 'feat/m23', expectedHead: sel.project.head } }
       }, sC2)).body).result.content[0].text);
-      assert.equal(commitC.status, 'BLOCKED');
+      assert.equal(commitC.status, 'OK');
+      assert.equal(approvals, approvalsBeforeCommit + 1, 'git.commit must NOT reuse source.edit grant; requires its own authorization');
 
       // 3. REAL TWO-PROCESS CLI REVOCATION TEST (hub-server.cjs --revoke-all-global in separate OS process!)
       const hubServerPath = path.resolve(__dirname, '..', 'src', 'hub-server.cjs');
@@ -1369,13 +1371,14 @@ test('Milestone 2.3.2 & 2.3.3: HTTP JSON-RPC allowlist, default-off writes, Tier
       assert.equal(cliGlobal.status, 0, cliGlobal.stderr);
       assert.equal(JSON.parse(cliGlobal.stdout).globalEpoch, 2);
 
-      // Next edit by claude MUST NOT reuse pre-epoch grant (triggers fresh approval -> count rises to 3)
+      // Next edit by claude MUST NOT reuse pre-epoch grant (triggers fresh approval)
+      const approvalsBeforeGlobal = approvals;
       const editAfterGlobal = JSON.parse(JSON.parse((await postMcp(cClaude.token, {
         jsonrpc: '2.0', id: 7, method: 'tools/call',
         params: { name: 'maple_dev_replace_text', arguments: { repo: repoId, path: 'package.json', expectedSha256: editC.afterSha256, oldText: '"1.0.1"', newText: '"1.0.2"' } }
       }, sC2)).body).result.content[0].text);
       assert.equal(editAfterGlobal.status, 'OK');
-      assert.equal(approvals, 3, 'globalEpoch bump from separate CLI process must invalidate pre-epoch grant');
+      assert.equal(approvals, approvalsBeforeGlobal + 1, 'globalEpoch bump from separate CLI process must invalidate pre-epoch grant');
 
       // 4. REAL TWO-PROCESS ADMISSION-WINS vs REVOCATION-WINS + CRASH RECOVERY
       // 4a. Revocation wins before admission (separate CLI process --revoke claude)

@@ -260,6 +260,7 @@ function createControlApiServer({
   runtimeRegistry = null,
   workspaceGrantDispatcher = null,
   configStore = null,
+  tunnelCredentialStore = null,
   outboundMcpManager = null,
   adapterRegistry = null,
   receiptStore = null,
@@ -686,6 +687,7 @@ function createControlApiServer({
 
   const handleConfigRoutes = createConfigRouteHandler({
     configStore,
+    tunnelCredentialStore,
     outboundMcpManager,
     readBoundedJson,
     maxBodyBytes,
@@ -1468,7 +1470,11 @@ function createControlApiServer({
         sendJson(res, 404, { error: 'oauth_gateway_unavailable' });
         return;
       }
-      const body = await readBoundedJson(req, maxBodyBytes);
+      let body;
+      try { body = await readBoundedJson(req, maxBodyBytes); } catch (err) {
+        sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
+        return;
+      }
       const result = oauthGateway.decidePendingConsent({
         id: oauthDecideMatch[1],
         decision: body?.decision,
@@ -2508,7 +2514,7 @@ function createControlApiServer({
       }
       const grantRes = grantStore.revokeClientGrants(clientId, 'owner_control_api_revoke_client');
       if (oauthStore && typeof oauthStore.revokeByMapleClient === 'function') {
-        try { oauthStore.revokeByMapleClient(clientId); } catch {}
+        try { oauthStore.revokeByMapleClient(clientId, { releaseBinding: true }); } catch {}
       }
       auditLogger.recordRevocationEvent({
         clientId,
@@ -3150,6 +3156,9 @@ function createControlApiServer({
     if (closed) return Promise.resolve();
     closed = true;
     revokeAllSessions();
+    if (typeof server.closeAllConnections === 'function') {
+      try { server.closeAllConnections(); } catch {}
+    }
     return new Promise(resolve => {
       server.close(() => resolve());
     });

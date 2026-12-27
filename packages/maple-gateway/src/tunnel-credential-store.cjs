@@ -51,6 +51,11 @@ function readEnvelope(filePath, { verifyAcl = verifyOwnerOnlyAcl } = {}) {
     if (st.size <= 0) return { ok: false, reason: 'corrupted_empty' };
     if (st.size > MAX_FILE_BYTES) return { ok: false, reason: 'corrupted_oversized' };
 
+    const acl = verifyAcl(filePath);
+    if (!acl || acl.ok !== true) {
+      return { ok: false, reason: `acl_${acl?.reason || 'unverified'}` };
+    }
+
     let parsed;
     try {
       parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -70,10 +75,6 @@ function readEnvelope(filePath, { verifyAcl = verifyOwnerOnlyAcl } = {}) {
       return { ok: false, reason: 'corrupted_structure' };
     }
 
-    const acl = verifyAcl(filePath);
-    if (!acl || acl.ok !== true) {
-      return { ok: false, reason: `acl_${acl?.reason || 'unverified'}` };
-    }
     return { ok: true, envelope: parsed };
   } catch (err) {
     return { ok: false, reason: `read_failed_${err?.code || 'unknown'}` };
@@ -145,7 +146,6 @@ function createTunnelCredentialStore({
       alg: ALG,
       label: LABEL,
       protected: protectedBuf.toString('base64'),
-      byteLength: Buffer.byteLength(normalized, 'utf8'),
       updatedAt
     };
     writeAtomicProtectedFile(resolvedPath, `${JSON.stringify(envelope, null, 2)}\n`);

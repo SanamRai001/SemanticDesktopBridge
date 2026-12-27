@@ -351,9 +351,11 @@ function createRoadmapRouteHandler({
         return true;
       }
       const staged = urlObj.searchParams.get('staged') === 'true';
-      const action = p === '/api/v1/git/status' ? 'status' : (staged ? 'diff_staged' : 'diff');
+      const filePath = urlObj.searchParams.get('path') || '';
+      const operation = p === '/api/v1/git/status' ? 'status' : (staged ? 'staged_diff' : 'diff');
+      const gitArgs = filePath ? { repo, operation, path: filePath } : { repo, operation };
       try {
-        const result = gatewayRuntime.invoke('maple_dev_git', { repo, action });
+        const result = gatewayRuntime.invoke('maple_dev_git', gitArgs);
         const status = result?.status === 'OK' ? 200 : 400;
         sendJson(res, status, {
           ok: result?.status === 'OK',

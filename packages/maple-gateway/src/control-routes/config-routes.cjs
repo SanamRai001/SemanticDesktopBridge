@@ -12,6 +12,7 @@ function statusForConfigError(code) {
 
 function createConfigRouteHandler({
   configStore,
+  tunnelCredentialStore = null,
   outboundMcpManager = null,
   readBoundedJson,
   maxBodyBytes,
@@ -86,6 +87,56 @@ function createConfigRouteHandler({
         return true;
       }
       sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET, PATCH' });
+      return true;
+    }
+
+    if (p === '/api/v1/config/tunnels/legacy-credential') {
+      if (!tunnelCredentialStore) {
+        sendJson(res, 501, { error: 'tunnel_credential_store_not_configured' });
+        return true;
+      }
+      if (method === 'GET') {
+        const st = tunnelCredentialStore.status();
+        sendJson(res, 200, {
+          ok: true,
+          configured: Boolean(st.configured),
+          updatedAt: st.updatedAt || null,
+          reason: st.configured ? null : (st.reason || 'not_configured')
+        });
+        return true;
+      }
+      if (method === 'POST') {
+        let body;
+        try { body = await readBoundedJson(req, maxBodyBytes); } catch (err) {
+          sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
+          return true;
+        }
+        const secret = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
+        if (!secret) {
+          sendJson(res, 400, { error: 'invalid_tunnel_secret' });
+          return true;
+        }
+        try {
+          const saved = tunnelCredentialStore.set(secret);
+          recordControlAudit({ action: 'config_legacy_tunnel_key_set', decision: 'ALLOW', targetSummary: 'chatgpt-tunnel' });
+          sendJson(res, 200, { ok: true, configured: true, updatedAt: saved.updatedAt });
+        } catch (err) {
+          sendErr(err);
+        }
+        return true;
+      }
+      if (method === 'DELETE') {
+        const cleared = tunnelCredentialStore.clear();
+        recordControlAudit({ action: 'config_legacy_tunnel_key_clear', decision: 'ALLOW', targetSummary: 'chatgpt-tunnel' });
+        sendJson(res, cleared.ok ? 200 : 500, {
+          ok: Boolean(cleared.ok),
+          configured: false,
+          cleared: Boolean(cleared.cleared),
+          reason: cleared.reason || null
+        });
+        return true;
+      }
+      sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET, POST, DELETE' });
       return true;
     }
 

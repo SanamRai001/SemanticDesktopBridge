@@ -5,7 +5,8 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 
 const root = path.resolve(__dirname, '../../..');
-const script = path.join(root, 'scripts', 'maple-owned-browser-task.cjs');
+const repoRoot = path.resolve(__dirname, '../../../../..');
+const script = path.join(repoRoot, 'scripts', 'maple-owned-browser-task.cjs');
 const SCHEMA = 'maple.owned-browser-task/0.1';
 const DEADLINE_MS = 11000;
 const MAX_OUTPUT_BYTES = 8192;

@@ -230,7 +230,13 @@ function createRateLimiter({ maxPerWindow = 60, windowMs = 60000, now = () => Da
     while (arr.length > 0 && ts - arr[0] > windowMs) arr.shift();
     if (arr.length >= maxPerWindow) return false;
     arr.push(ts);
-    if (buckets.size > 256) buckets.clear();
+    if (buckets.size > 256) {
+      for (const [k, v] of buckets) {
+        while (v.length > 0 && ts - v[0] > windowMs) v.shift();
+        if (v.length === 0) buckets.delete(k);
+      }
+      if (buckets.size > 512) buckets.clear();
+    }
     return true;
   };
 }
@@ -521,19 +527,32 @@ function createRemoteOAuthGateway({
       ...(bodyBuf ? { 'Content-Length': bodyBuf.length } : {})
     };
 
+    let reqEnded = false;
+    const endActiveRequest = () => {
+      if (reqEnded) return;
+      reqEnded = true;
+      if (!isModernProtocol && incomingSid && !isDelete) {
+        sessionManager.endRequest(incomingSid);
+      }
+    };
+
     const upReq = http.request({
       hostname: '127.0.0.1',
       port: hubPort,
       path: '/mcp',
       method,
-      headers: upstreamHeaders
+      headers: upstreamHeaders,
+      timeout: 30000
     }, upRes => {
       const chunks = [];
+      upRes.on('error', () => {
+        endActiveRequest();
+        if (!res.headersSent) sendJson(res, 502, { error: 'upstream_hub_error' });
+        else { try { res.end(); } catch {} }
+      });
       upRes.on('data', c => chunks.push(c));
       upRes.on('end', () => {
-        if (!isModernProtocol && incomingSid && !isDelete) {
-          sessionManager.endRequest(incomingSid);
-        }
+        endActiveRequest();
         const outSid = !isModernProtocol && typeof upRes.headers['mcp-session-id'] === 'string' ? upRes.headers['mcp-session-id'].trim() : '';
         if (!isModernProtocol && isInitialize && upRes.statusCode === 200 && outSid) {
           sessionManager.registerSession({
@@ -555,13 +574,25 @@ function createRemoteOAuthGateway({
           ...(upRes.headers['mcp-protocol-version'] ? { 'MCP-Protocol-Version': upRes.headers['mcp-protocol-version'] } : {}),
           ...(upRes.statusCode !== 204 ? { 'Content-Length': respBuf.length } : {})
         };
-        res.writeHead(upRes.statusCode || 502, respHeaders);
-        res.end(upRes.statusCode === 204 ? undefined : respBuf);
+        if (!res.headersSent) {
+          res.writeHead(upRes.statusCode || 502, respHeaders);
+          res.end(upRes.statusCode === 204 ? undefined : respBuf);
+        }
       });
     });
 
+    const abortUpstream = () => {
+      endActiveRequest();
+      try { upReq.destroy(); } catch {}
+    };
+    req.on('aborted', abortUpstream);
+    res.on('close', () => { if (!res.writableEnded) abortUpstream(); });
+    upReq.on('timeout', () => {
+      abortUpstream();
+      if (!res.headersSent) sendJson(res, 504, { error: 'upstream_hub_timeout' });
+    });
     upReq.on('error', () => {
-      if (!isModernProtocol && incomingSid && !isDelete) sessionManager.endRequest(incomingSid);
+      endActiveRequest();
       if (!res.headersSent) sendJson(res, 502, { error: 'upstream_hub_unavailable' });
     });
 
@@ -612,15 +643,21 @@ function createRemoteOAuthGateway({
     }, upRes => {
       if (upRes.statusCode !== 200) {
         const chunks = [];
+        upRes.on('error', () => {
+          if (!res.headersSent) sendJson(res, 502, { error: 'upstream_hub_error' });
+          else { try { res.end(); } catch {} }
+        });
         upRes.on('data', c => chunks.push(c));
         upRes.on('end', () => {
           const buf = Buffer.concat(chunks);
-          res.writeHead(upRes.statusCode || 502, {
-            'Content-Type': upRes.headers['content-type'] || 'application/json; charset=utf-8',
-            'Cache-Control': 'no-store',
-            'Content-Length': buf.length
-          });
-          res.end(buf);
+          if (!res.headersSent) {
+            res.writeHead(upRes.statusCode || 502, {
+              'Content-Type': upRes.headers['content-type'] || 'application/json; charset=utf-8',
+              'Cache-Control': 'no-store',
+              'Content-Length': buf.length
+            });
+            res.end(buf);
+          }
         });
         return;
       }
@@ -632,11 +669,12 @@ function createRemoteOAuthGateway({
         ...(upRes.headers['mcp-protocol-version'] ? { 'MCP-Protocol-Version': upRes.headers['mcp-protocol-version'] } : {})
       });
       sessionManager.attachSse(incomingSid, res);
-      upRes.pipe(res);
       const cleanup = () => {
         sessionManager.detachSse(incomingSid, res);
         try { upReq.destroy(); } catch {}
       };
+      upRes.on('error', cleanup);
+      upRes.pipe(res);
       req.on('close', cleanup);
       res.on('close', cleanup);
     });

@@ -184,7 +184,7 @@ function statusForError(err) {
 
 function routeKey(method, pathname) {
   if (pathname === '/lifecycle/status') return method === 'GET' ? 'status' : null;
-  const match = pathname.match(/^\/lifecycle\/(start|stop|restart|full-restart|shutdown)$/);
+  const match = pathname.match(/^\/lifecycle\/(start|stop|restart|full-restart|shutdown|tunnel-start|tunnel-stop)$/);
   if (!match) return null;
   return method === 'POST' ? match[1] : null;
 }
@@ -341,7 +341,7 @@ function createSupervisorControlServer({
     }
     if (!key) {
       const unsupportedMethod = ['/lifecycle/status'].includes(pathname) ||
-        /^\/lifecycle\/(start|stop|restart|full-restart|shutdown)$/.test(pathname);
+        /^\/lifecycle\/(start|stop|restart|full-restart|shutdown|tunnel-start|tunnel-stop)$/.test(pathname);
       deny(req, res, unsupportedMethod ? 405 : 404, unsupportedMethod ? 'method_not_allowed' : 'unsupported_lifecycle_route');
       return;
     }

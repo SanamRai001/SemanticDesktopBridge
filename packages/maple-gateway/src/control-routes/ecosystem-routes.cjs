@@ -127,6 +127,12 @@ function createEcosystemRouteHandler({
       return true;
     }
 
+    if (p === '/api/v1/extension-bridge/revoke-self' && req.method === 'POST') {
+      const out = extensionBridge.revokeSession(session.sessionId);
+      sendJson(res, 200, { ok: Boolean(out?.revoked), ...out }, cors);
+      return true;
+    }
+
     if (p === '/api/v1/extension-bridge/execute' && req.method === 'POST') {
       try {
         const body = await readBoundedJson(req, maxBodyBytes);

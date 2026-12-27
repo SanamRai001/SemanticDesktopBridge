@@ -3,7 +3,8 @@
 const path=require('node:path');
 const {spawnSync}=require('node:child_process');
 const root=path.resolve(__dirname,'../../..');
-const script=path.join(root,'scripts','maple-owned-visual-fixture.cjs');
+const repoRoot=path.resolve(__dirname,'../../../../..');
+const script=path.join(repoRoot,'scripts','maple-owned-visual-fixture.cjs');
 const MAX_BYTES=90000;
 const PNG_HEADER=Buffer.from('89504e470d0a1a0a','hex');
 function blocked(reason){

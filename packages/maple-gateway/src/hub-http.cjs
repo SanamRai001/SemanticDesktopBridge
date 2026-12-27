@@ -616,6 +616,7 @@ function createHubHttpServer({
       transport: 'http',
       clientId: auth.clientId,
       clientName: auth.name,
+      clientGeneration,
       sessionId,
       authenticated: true
     });

@@ -23,6 +23,7 @@ const { createAgentMcpBridge } = require('./agent-mcp-bridge.cjs');
 const { createRuntimeRegistry } = require('./runtime-registry.cjs');
 const { createConfigStore } = require('./config-store.cjs');
 const { createOutboundMcpManager } = require('./outbound-mcp-manager.cjs');
+const { createTunnelCredentialStore } = require('./tunnel-credential-store.cjs');
 const { createAdapterRegistry } = require('./adapter-registry.cjs');
 const { createReceiptStore } = require('./receipt-store.cjs');
 const { createMemoryStore } = require('./memory-store.cjs');
@@ -669,6 +670,7 @@ async function main() {
         runtimeRegistry,
         workspaceGrantDispatcher: runtime.rankDispatcher,
         configStore,
+        tunnelCredentialStore: createTunnelCredentialStore(),
         outboundMcpManager,
         adapterRegistry: executionAdapterRegistry,
         receiptStore,

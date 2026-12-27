@@ -788,11 +788,24 @@ function createGatewayRuntime({
         critical: { state: 'SEPARATE_EXPLICIT_APPROVAL_REQUIRED', rank2Included: false }
       },
       ...(ctx?.transport === 'http' ? (() => {
-        const activeGrants = getClientActiveDevGrants(ctx.clientId);
+        const capabilityStoreRecords = getClientActiveDevGrants(ctx.clientId);
+        const brokerGrants = typeof rankDispatcher?.listGrants === 'function'
+          ? rankDispatcher.listGrants().filter(g => g && g.clientId === ctx.clientId)
+          : [];
+        const activeRank2Grants = brokerGrants.map(g => ({
+          authority: 'ENFORCED_RANK2_BROKER',
+          repoId: g.repository || null,
+          scopeKey: g.scopeKey || null,
+          rank: g.rank ?? 2,
+          actions: Array.isArray(g.actions) ? g.actions : [],
+          expiresInMs: g.expiresInMs ?? null,
+          createdAt: g.createdAt ?? null,
+          lastUsedAt: g.lastUsedAt ?? null
+        }));
         const recoveryHint = !effectiveHttpDevWrites
           ? 'Tier B dev writes/tests are disabled. Ask the owner to restart Maple with -EnableHttpDevWrites.'
-          : (activeGrants.length === 0
-            ? 'Tier B is enabled, but no active Rank 2 repository grants exist for this client. Ask the owner to authorize a repository in Maple Control Center -> Grants & Clients.'
+          : (activeRank2Grants.length === 0
+            ? 'Tier B is enabled, but no live Rank 2 broker grants exist for this client. Ask the owner to authorize a repository in Maple Control Center -> Grants & Clients.'
             : null);
         return {
           authenticatedClient: {
@@ -802,7 +815,11 @@ function createGatewayRuntime({
             sessionId: ctx.sessionId || null,
             httpPolicy: effectiveHttpDevWrites ? 'PHASE2_TIER_B_DEV_WRITES_ENABLED' : 'PHASE2_TIER_A_READ_ONLY_DEFAULT',
             httpDevWritesEnabled: effectiveHttpDevWrites,
-            activeGrants,
+            activeGrants: activeRank2Grants,
+            activeRank2Grants,
+            activeRank2Authority: 'ENFORCED_RANK2_BROKER',
+            capabilityStoreRecords: capabilityStoreRecords.map(r => ({ ...r, authority: 'AUDIT_VISIBILITY_ONLY' })),
+            capabilityStoreAuthority: 'AUDIT_VISIBILITY_ONLY',
             recoveryHint
           }
         };
@@ -2277,7 +2294,7 @@ function createGatewayRuntime({
     desktopSession,
     existingBrowser,
     browserRoute,
-    jobRoute: typeof longJob === 'function' ? longJob : (longJob && typeof longJob.handle === 'function' ? a => longJob.handle(a) : null),
+    jobRoute,
     managedProcesses: typeof managedProcesses !== 'undefined' ? managedProcesses : null,
     setOutboundMcpManager,
     setUnifiedToolHub

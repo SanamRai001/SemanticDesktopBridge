@@ -26,7 +26,9 @@ const ALLOWED_ROUTES = Object.freeze([
   { method: 'POST', path: '/supervisor/lifecycle/stop' },
   { method: 'POST', path: '/supervisor/lifecycle/restart' },
   { method: 'POST', path: '/supervisor/lifecycle/full-restart' },
-  { method: 'POST', path: '/supervisor/lifecycle/shutdown' }
+  { method: 'POST', path: '/supervisor/lifecycle/shutdown' },
+  { method: 'POST', path: '/supervisor/lifecycle/tunnel-start' },
+  { method: 'POST', path: '/supervisor/lifecycle/tunnel-stop' }
 ]);
 
 function stripHeaders(headers) {

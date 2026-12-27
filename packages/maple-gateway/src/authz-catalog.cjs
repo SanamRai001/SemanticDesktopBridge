@@ -303,9 +303,9 @@ function normalizeToolCall(rawToolName, rawArgs = {}) {
       if (typeof args.path !== 'string' || !args.path) return fail('invalid_arguments');
       return ok(canonical, 'source.read', RISK_RANK.LOW, { targetKind: 'repository', targetSpec: { path: args.path }, reusableGrantAllowed: false });
     case 'maple_visual_fixture':
-      return ok(canonical, 'fixture.visual', RISK_RANK.LOW, { targetKind: 'host', reusableGrantAllowed: false });
+      return ok(canonical, 'fixture.visual', RISK_RANK.LOW, { targetKind: 'host', reusableGrantAllowed: false, httpAvailability: 'always' });
     case 'maple_browser_fixture':
-      return ok(canonical, 'fixture.browser', RISK_RANK.LOW, { targetKind: 'browser_session', reusableGrantAllowed: false });
+      return ok(canonical, 'fixture.browser', RISK_RANK.LOW, { targetKind: 'browser_session', reusableGrantAllowed: false, httpAvailability: 'always' });
     case 'maple_browser_public_read':
       if (typeof args.site !== 'string' || !args.site) return fail('invalid_arguments');
       return ok(canonical, 'browser.public_read', RISK_RANK.CONTROLLED, { targetKind: 'browser_session', targetSpec: { site: args.site } });
@@ -667,7 +667,7 @@ function normalizeToolCall(rawToolName, rawArgs = {}) {
     case 'maple_media_audio_context':
       return ok(canonical, 'media.audio_share', RISK_RANK.CONTROLLED, { targetKind: 'filesystem', reusableGrantAllowed: false, consentOwner: 'resource' });
     case 'maple_dc_status':
-      return ok(canonical, 'dc.status', RISK_RANK.LOW, { targetKind: 'host', reusableGrantAllowed: false });
+      return ok(canonical, 'dc.status', RISK_RANK.LOW, { targetKind: 'host', reusableGrantAllowed: false, httpAvailability: 'always' });
     case 'maple_dc_poll':
       return ok(canonical, 'dc.poll', RISK_RANK.CONTROLLED, { targetKind: 'job', callerOwnershipRequired: true });
     case 'maple_dc_submit':

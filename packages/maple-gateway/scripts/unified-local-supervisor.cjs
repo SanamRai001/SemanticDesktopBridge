@@ -442,7 +442,7 @@ function createUnifiedSupervisor({
         state: lifecycle === 'STOPPED' ? 'STOPPED' : lifecycle === 'STOPPING' ? 'STOPPING' : 'RUNNING',
         pid: process.pid,
         startedAtMs: supervisorStartedAtMs,
-        alive: true
+        alive: lifecycle !== 'STOPPED'
       },
       gateway: {
         state: gatewayState,
@@ -468,8 +468,8 @@ function createUnifiedSupervisor({
         port: enableUi ? uiPort : null
       },
       tunnel: {
-        enabled: Boolean(enableTunnel),
-        state: !enableTunnel ? 'DISABLED' : (tunnelProc && tunnelProc.exitCode === null ? 'RUNNING' : 'STOPPED'),
+        enabled: Boolean(enableTunnel || (tunnelProc && tunnelProc.exitCode === null)),
+        state: (tunnelProc && tunnelProc.exitCode === null) ? 'RUNNING' : (enableTunnel ? 'STOPPED' : 'DISABLED'),
         pid: tunnelProc && tunnelProc.exitCode === null ? childPidOf(tunnelProc) : null
       },
       transition: transition ? { ...transition } : null
@@ -970,13 +970,13 @@ function createUnifiedSupervisor({
         resolve(false);
         return;
       }
-      uiProc = proc;
       proc.stderr?.on('data', chunk => safeLog(`[Vite] ${chunk.toString('utf8').trimEnd()}`));
       let done = false;
       const finish = ok => {
         if (done) return;
         done = true;
         if (ok) {
+          uiProc = proc;
           armUiMonitor(proc);
           updateRegistryComponent('ui', {
             pid: childPidOf(proc),
@@ -986,6 +986,7 @@ function createUnifiedSupervisor({
           });
           resolve(true);
         } else {
+          if (uiProc === proc) uiProc = null;
           // F2: never leave a failed respawn child running.
           void terminateChild(proc, 2000).then(() => resolve(false));
         }
@@ -1268,6 +1269,10 @@ function createUnifiedSupervisor({
         shell: process.platform === 'win32'
       }
     );
+    mcpProxyProc.on('error', err => {
+      safeLog(`[MCP-Proxy] Failed to spawn proxy: ${err?.message || 'unknown'}`);
+      mcpProxyProc = null;
+    });
     mcpProxyProc.stderr?.on('data', chunk => {
       const text = chunk.toString('utf8').trimEnd();
       if (text) safeLog(`[MCP-Proxy] ${text}`);
@@ -1278,8 +1283,8 @@ function createUnifiedSupervisor({
     return `http://127.0.0.1:${mcpProxyPort}/mcp`;
   }
 
-  async function launchTunnelProcess(clientAuth) {
-    if (!enableTunnel) return;
+  async function launchTunnelProcess(clientAuth, { force = false } = {}) {
+    if (!enableTunnel && !force) return;
     const tunnelEnv = {
       ...process.env,
       MAPLE_HUB_URL: hubInfo.hubUrl,
@@ -1302,6 +1307,8 @@ function createUnifiedSupervisor({
     } else {
       fs.mkdirSync(resolvedStateDir, { recursive: true });
       const tunnelRunId = crypto.randomBytes(12).toString('hex');
+      const healthUrlFile = path.join(resolvedStateDir, `${tunnelRunId}.txt`);
+      const pidFile = path.join(resolvedStateDir, `${tunnelRunId}.pid`);
       const tunnelArgs = [
         'run',
         '--profile', profileName,
@@ -1309,8 +1316,8 @@ function createUnifiedSupervisor({
         '--mcp.command', proxyCmd,
         '--mcp.stdio-failure-policy', 'exit',
         '--health.listen-addr', '127.0.0.1:0',
-        '--health.url-file', path.join(resolvedStateDir, `${tunnelRunId}.txt`),
-        '--pid.file', path.join(resolvedStateDir, `${tunnelRunId}.pid`),
+        '--health.url-file', healthUrlFile,
+        '--pid.file', pidFile,
         '--log.level', 'warn'
       ];
       tunnelProc = spawn(tunnelBin, tunnelArgs, {
@@ -1318,6 +1325,19 @@ function createUnifiedSupervisor({
         env: tunnelEnv,
         stdio: ['ignore', 'inherit', 'inherit'],
         windowsHide: true
+      });
+      const cleanupRunFiles = () => {
+        try { if (fs.existsSync(healthUrlFile)) fs.unlinkSync(healthUrlFile); } catch {}
+        try { if (fs.existsSync(pidFile)) fs.unlinkSync(pidFile); } catch {}
+      };
+      tunnelProc.once('exit', () => {
+        cleanupRunFiles();
+        tunnelProc = null;
+      });
+      tunnelProc.once('error', err => {
+        safeLog(`[Maple Unified] Tunnel process error: ${err?.message || 'unknown'}`);
+        cleanupRunFiles();
+        tunnelProc = null;
       });
     }
   }
@@ -1716,6 +1736,67 @@ function createUnifiedSupervisor({
     }
   }
 
+  async function startTunnel() {
+    return runTransition('tunnel-start', async () => {
+      if (lifecycle !== 'RUNNING') {
+        throw lifecycleError('supervisor_unavailable', `supervisor_${lifecycle.toLowerCase()}`);
+      }
+      if (!hubProc || hubProc.exitCode !== null || !hubInfo?.hubUrl) {
+        throw lifecycleError('gateway_not_running', 'gateway_not_running');
+      }
+      if (tunnelProc && tunnelProc.exitCode === null) {
+        return { ok: true, decision: 'already_running', pid: childPidOf(tunnelProc), state: getLifecycleState() };
+      }
+      if (!spawnTunnelProcess && !fs.existsSync(tunnelBin)) {
+        throw lifecycleError('tunnel_binary_missing', `tunnel_binary_missing:${tunnelBin}`);
+      }
+      if (!spawnTunnelProcess) {
+        const existingTunnels = listRunningTunnels();
+        if (existingTunnels.length > 0) {
+          throw lifecycleError('tunnel_already_running_external', `existing_tunnel_pid:${existingTunnels[0].pid}`);
+        }
+        const resolved = resolveTunnelCredential({ store: tunnelCredentialStore });
+        if (!resolved.ok) {
+          const errCode = resolved.reason === 'tunnel_api_key_missing' ? 'tunnel_api_key_missing' : 'tunnel_credential_unreadable';
+          throw lifecycleError(errCode, resolved.reason || errCode);
+        }
+        resolvedTunnelSecret = resolved.secret;
+      }
+      const clientAuth = ensureChatGptClientToken({
+        storePath,
+        clientId: chatgptClientId,
+        tokenFile: chatgptTokenFile,
+        verifyAcl
+      });
+      await launchTunnelProcess(clientAuth, { force: true });
+      const pid = childPidOf(tunnelProc);
+      updateRegistryComponent('tunnel', { pid, ppid: process.pid, spawnedAtMs: Date.now(), lifecycle: 'RUNNING' });
+      safeLog(`[Maple Unified] ChatGPT tunnel started on demand (${chatgptClientId}, PID: ${pid ?? 'unknown'}).`);
+      return { ok: true, decision: 'started', pid, state: getLifecycleState() };
+    });
+  }
+
+  async function stopTunnel() {
+    return runTransition('tunnel-stop', async () => {
+      if (!tunnelProc || tunnelProc.exitCode !== null) {
+        tunnelProc = null;
+        resolvedTunnelSecret = null;
+        return { ok: true, decision: 'already_stopped', state: getLifecycleState() };
+      }
+      const proc = tunnelProc;
+      const term = await terminateChild(proc, 4000);
+      if (term && term.stopped === false) {
+        safeLog('[Maple Unified] ChatGPT tunnel stop could not be confirmed.');
+        return { ok: false, decision: 'stop_unconfirmed', state: getLifecycleState() };
+      }
+      tunnelProc = null;
+      resolvedTunnelSecret = null;
+      updateRegistryComponent('tunnel', { pid: null, lifecycle: 'STOPPED' });
+      safeLog('[Maple Unified] ChatGPT tunnel stopped on demand.');
+      return { ok: true, decision: 'stopped', state: getLifecycleState() };
+    });
+  }
+
   return Object.freeze({
     start,
     shutdown,
@@ -1723,6 +1804,8 @@ function createUnifiedSupervisor({
     startGateway,
     stopGateway,
     restartGateway,
+    startTunnel,
+    stopTunnel,
     fullRestartAll,
     shutdownAll,
     getLifecycleState,
@@ -1898,8 +1981,20 @@ if (require.main === module) {
       '--ui-port', String(args.uiPort),
       '--lifecycle-port', String(lifecyclePort),
       ...(Number.isInteger(args.oauthPort) && args.oauthPort > 0 ? ['--oauth-port', String(args.oauthPort)] : []),
+      ...(args.oauthPublicUrl ? ['--oauth-public-url', args.oauthPublicUrl] : []),
       ...(args.storePath ? ['--store', args.storePath] : []),
       ...(args.enableHttpDevWrites ? ['--enable-http-dev-writes'] : []),
+      ...(args.enableFeedback ? ['--enable-feedback'] : []),
+      ...(args.enableFeedbackRead ? ['--enable-feedback-read'] : []),
+      ...(args.enableTunnel ? ['--tunnel'] : ['--no-tunnel']),
+      ...(!args.enableMcpProxy ? ['--no-mcp-proxy'] : []),
+      ...(args.mcpProxyPort ? ['--mcp-proxy-port', String(args.mcpProxyPort)] : []),
+      ...(args.chatgptClientId ? ['--chatgpt-client-id', args.chatgptClientId] : []),
+      ...(args.chatgptTokenFile ? ['--chatgpt-token-file', args.chatgptTokenFile] : []),
+      ...(args.tunnelBin ? ['--tunnel-bin', args.tunnelBin] : []),
+      ...(args.tunnelCredentialPath ? ['--tunnel-credential-path', args.tunnelCredentialPath] : []),
+      ...(args.profileName ? ['--profile', args.profileName] : []),
+      ...(args.profileDir ? ['--profile-dir', args.profileDir] : []),
       ...(!args.enableUi ? ['--no-ui'] : [])
     ];
     try {
@@ -1949,6 +2044,8 @@ if (require.main === module) {
         start: () => supervisor.startGateway(),
         stop: () => supervisor.stopGateway(),
         restart: () => supervisor.restartGateway(),
+        'tunnel-start': () => supervisor.startTunnel(),
+        'tunnel-stop': () => supervisor.stopTunnel(),
         'full-restart': () => {
           stopTriggered = true;
           return supervisor.fullRestartAll({ deferUi: true });

@@ -409,6 +409,13 @@ function createExtensionBridge({
     if (!session || !session.sessionId) {
       return { status: 'BLOCKED', reason: 'extension_session_required' };
     }
+    try {
+      const storeState = readStoreRaw();
+      const siteEntry = storeState.sites.find(s => s.id === siteId);
+      if (siteEntry && siteEntry.enabled === false) {
+        return { status: 'BLOCKED', reason: 'site_adapter_disabled', siteId };
+      }
+    } catch {}
     const riskRank = resolveToolRiskRank(tool);
     // Strict Maple boundary: Rank 2+ actions from a web AI chat ALWAYS require explicit owner approval in Side Panel
     if (riskRank >= 2 && ownerApproved !== true) {

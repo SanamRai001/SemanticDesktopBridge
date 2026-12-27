@@ -205,11 +205,40 @@ test('HTTP transport availability is action-catalog metadata, not a gateway tool
     allowed: true,
     tier: 'B'
   });
-  assert.equal(classifyHttpTier('maple_dev_git_commit', 'maple_dev_git_commit', {
+  assert.deepEqual(classifyHttpTier('maple_dev_git_commit', 'maple_dev_git_commit', {
     paths: ['src/index.cjs'],
     message: 'review',
-    expectedBranch: 'main'
-  }, true).allowed, false);
+    expectedBranch: 'feat/review'
+  }, false), {
+    allowed: false,
+    tier: 'B',
+    outcome: 'BLOCKED',
+    reason: 'http_privileged_action_requires_phase2_client_scoping'
+  });
+  assert.deepEqual(classifyHttpTier('maple_dev_git_commit', 'maple_dev_git_commit', {
+    paths: ['src/index.cjs'],
+    message: 'review',
+    expectedBranch: 'feat/review'
+  }, true), {
+    allowed: true,
+    tier: 'B'
+  });
+  assert.deepEqual(classifyHttpTier('maple_dev_git_push_review', 'maple_dev_git_push_review', {
+    reviewBranch: 'review/test',
+    expectedBranch: 'feat/review'
+  }, false), {
+    allowed: false,
+    tier: 'B',
+    outcome: 'BLOCKED',
+    reason: 'http_privileged_action_requires_phase2_client_scoping'
+  });
+  assert.deepEqual(classifyHttpTier('maple_dev_git_push_review', 'maple_dev_git_push_review', {
+    reviewBranch: 'review/test',
+    expectedBranch: 'feat/review'
+  }, true), {
+    allowed: true,
+    tier: 'B'
+  });
   assert.deepEqual(classifyHttpTier('maple_rank_session', 'maple_rank_session', { action: 'preflight' }, true), { allowed: true, tier: 'A' });
 
   const status = normalizeToolCall('maple_rank_session', { action: 'status' });
@@ -1119,7 +1148,7 @@ test('critical exact approval is one-run across supported local transports and s
     assert.equal(classification.risk, 'critical');
     assert.equal(classification.consentPolicy.mode, 'exact_approval');
     assert.equal(classification.grantPolicy.mode, 'none');
-    assert.equal(classification.transportPolicy.http.availability, 'conditional');
+    assert.equal(classification.transportPolicy.http.availability, 'unavailable');
 
     const engine = createAuthzEngine({
       grantStore,
