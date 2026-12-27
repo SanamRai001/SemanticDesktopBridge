@@ -33,10 +33,11 @@
     sessionId: null,
     siteId: 'unknown',
     siteLabel: 'Web AI Tab',
+    activeTabId: null,
     catalog: { skills: [], subagents: [], plugins: [], agents: [] },
     detectedCalls: [],
-    autoRunReads: true,
-    autoSendResults: true,
+    autoRunReads: false,
+    autoSendResults: false,
     handledCallIds: new Set()
   };
 
@@ -98,7 +99,9 @@
     const res = await fetch(`${base}${path}`, { mode: 'cors', ...options, headers });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
     }
     return data;
   }
@@ -201,7 +204,7 @@
       title.textContent = call.tool;
       const meta = document.createElement('span');
       const statusText = call.status || (SAFE_AUTO_READ_TOOLS.has(call.tool) ? 'Queued' : 'Needs approval');
-      const isOk = /VERIFIED|DONE/i.test(statusText);
+      const isOk = /\b(OK|VERIFIED|COMPLETED|DONE)\b/i.test(statusText);
       const isErr = /Failed|BLOCKED|DENIED|FAILED/i.test(statusText);
       meta.className = `status-badge ${isOk ? 'status-ok' : (isErr ? 'status-err' : 'status-wait')}`;
       meta.textContent = statusText;
@@ -322,7 +325,7 @@
       };
       renderCatalog();
     } catch (err) {
-      if (String(err.message).includes('unauthorized')) {
+      if (err?.status === 401) {
         await clearSession();
         showBanner('Extension session was revoked or expired. Pair again.', 'error');
       } else {
@@ -332,13 +335,15 @@
   }
 
   async function refreshSiteInfo() {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    state.activeTabId = tabs && tabs[0] && tabs[0].id ? tabs[0].id : null;
     const info = await queryActiveTab({ type: 'MAPLE_GET_SITE_INFO' });
     if (info && info.ok) {
       state.siteId = info.siteId;
       state.siteLabel = info.siteLabel;
       mergeDetectedCalls(info.detectedCalls || []);
     } else {
-      state.siteLabel = 'Open DeepSeek or Google AI Studio';
+      state.siteLabel = 'Open ChatGPT, Gemini, AI Studio, DeepSeek, or Claude';
     }
     renderViews();
   }
@@ -384,7 +389,7 @@
     els.autoPairBtn.addEventListener('click', async () => {
       clearBanner();
       try {
-        const tabs = await chrome.tabs.query({ url: ['http://127.0.0.1/*', 'http://localhost/*'] });
+        const tabs = await chrome.tabs.query({ url: ['http://127.0.0.1:5173/*', 'http://localhost:5173/*'] });
         let foundCode = '';
         for (const tab of tabs || []) {
           if (!tab.id) continue;
@@ -427,11 +432,9 @@
       mergeDetectedCalls(res.calls || []);
       const count = res.calls?.length || 0;
       if (count > 0) {
-        showBanner(`Scanned ${res.siteLabel}: ${count} tool block(s) found.`, 'info');
-      } else if (res.debug) {
-        showBanner(`Scanned ${res.siteLabel}: 0 found (${res.debug.scriptVersion}; json=${res.debug.pageMentionsToolJson}; counts=${JSON.stringify(res.debug.selectorCounts)})`, 'info');
+        showBanner(`Scanned ${res.siteLabel}: ${count} tool request(s) found.`, 'info');
       } else {
-        showBanner(`Scanned ${res.siteLabel}: 0 tool block(s) found.`, 'info');
+        showBanner(`No Maple tool requests found in ${res.siteLabel} yet. Ask the AI to run a Maple tool and try again.`, 'info');
       }
     }
   });
@@ -460,13 +463,22 @@
     }
   });
 
-  els.unpairBtn.addEventListener('click', () => {
-    void clearSession();
-    showBanner('Disconnected extension session.', 'info');
+  els.unpairBtn.addEventListener('click', async () => {
+    try {
+      if (state.sessionToken) {
+        await bridgeFetch('/api/v1/extension-bridge/revoke-self', { method: 'POST', body: '{}' }).catch(() => {});
+      }
+    } finally {
+      await clearSession();
+      showBanner('Disconnected and revoked extension session.', 'info');
+    }
   });
 
   chrome.runtime.onMessage.addListener(msg => {
     if (msg && msg.type === 'MAPLE_TOOL_BLOCKS_DETECTED') {
+      if (state.activeTabId !== null && msg.tabId && msg.tabId !== state.activeTabId) {
+        return;
+      }
       state.siteId = msg.siteId || state.siteId;
       state.siteLabel = msg.siteLabel || state.siteLabel;
       mergeDetectedCalls(msg.calls || []);
@@ -499,6 +511,13 @@
   if (typeof chrome !== 'undefined' && chrome.tabs?.onActivated) {
     chrome.tabs.onActivated.addListener(() => {
       void refreshSiteInfo();
+    });
+  }
+  if (typeof chrome !== 'undefined' && chrome.tabs?.onUpdated) {
+    chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+      if (tabId === state.activeTabId && (changeInfo.url || changeInfo.status === 'complete')) {
+        void refreshSiteInfo();
+      }
     });
   }
 

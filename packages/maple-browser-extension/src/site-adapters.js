@@ -90,7 +90,6 @@
       ],
       messageSelectors: [
         '[data-message-author-role="assistant"]',
-        'article',
         '.markdown',
         '.cm-content',
         'pre',
@@ -211,10 +210,18 @@
     }
 
     if (composer.isContentEditable) {
-      const existing = composer.textContent || '';
-      const combined = existing ? `${existing}\n\n${safeText}` : safeText;
-      composer.textContent = combined;
-      composer.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: safeText }));
+      let inserted = false;
+      try {
+        if (typeof doc.execCommand === 'function') {
+          inserted = doc.execCommand('insertText', false, safeText);
+        }
+      } catch {}
+      if (!inserted) {
+        const existing = composer.textContent || '';
+        const combined = existing ? `${existing}\n\n${safeText}` : safeText;
+        composer.textContent = combined;
+        composer.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: safeText }));
+      }
       return { ok: true, mode: 'contenteditable', siteId: adapter.id };
     }
 
@@ -307,7 +314,7 @@
     for (const sel of adapter.messageSelectors) {
       const nodes = doc.querySelectorAll(sel);
       for (const el of nodes) {
-        if (el.closest && el.closest('[data-message-author-role="user"], user-query')) continue;
+        if (el.closest && el.closest('[data-message-author-role="user"], user-query, .ds-message:not(:has(.ds-markdown)), [data-testid="user-message"]')) continue;
         const txt = el.textContent || '';
         if (!txt.includes('maple-tool') && !txt.includes('"tool"')) continue;
         // 1. Fenced ```maple-tool blocks in raw markdown text
