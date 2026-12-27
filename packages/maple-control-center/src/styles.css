@@ -448,29 +448,35 @@ a:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.01em;
-  background: transparent;
-  padding: 0;
-  border: none;
-  border-radius: 0;
+  background: var(--surface-subtle, rgba(0, 0, 0, 0.05));
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
   white-space: nowrap;
 }
 
 .status-allow,
 .badge-allow {
   color: var(--allow-fg);
+  background: rgba(22, 163, 74, 0.08);
+  border-color: rgba(22, 163, 74, 0.25);
 }
 
 .status-ask,
 .badge-ask {
   color: var(--ask-fg);
+  background: rgba(217, 119, 6, 0.08);
+  border-color: rgba(217, 119, 6, 0.25);
 }
 
 .status-deny,
 .badge-deny {
   color: var(--deny-fg);
+  background: rgba(220, 38, 38, 0.08);
+  border-color: rgba(220, 38, 38, 0.25);
 }
 
 .status-info {
@@ -1606,8 +1612,8 @@ textarea::placeholder {
   font-size: 12px;
   padding: 6px 8px;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface-alt);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
 }
 
 .agent-git-diff {

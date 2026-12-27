@@ -205,7 +205,8 @@ export function AgentView({
     } catch (err) {
       onError(err);
     }
-  }, [initialSessionId, onClearInitialSession, onError, activeRepoPath]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialSessionId, onClearInitialSession, onError]);
 
   useEffect(() => {
     void loadBootstrap();
@@ -414,7 +415,7 @@ export function AgentView({
             className="btn btn-sm"
             onClick={() => setRailOpen(v => !v)}
           >
-            {railOpen ? 'Hide Rail' : 'Sessions, Git & Tools'}
+            {railOpen ? 'Hide Panel' : 'Sessions, Git & Tools'}
           </button>
         </div>
       </div>

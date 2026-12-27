@@ -125,7 +125,8 @@ export function McpView({
     } finally {
       setLoading(false);
     }
-  }, [onError, genClientId]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onError]);
 
   useEffect(() => { void load(); }, [load]);
 

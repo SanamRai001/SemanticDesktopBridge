@@ -122,7 +122,8 @@ export function PermissionsView({
     } finally {
       setLoading(false);
     }
-  }, [onError, selClient, selRepo]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onError]);
 
   useEffect(() => { void loadAll(); }, [loadAll]);
 
@@ -143,7 +144,8 @@ export function PermissionsView({
     if (!selClient || !selRepo) return;
     setPreviewLoading(true);
     try {
-      const ttlMs = lifetime === 'temporary' ? Math.max(1, Number(ttlHours) || 4) * 3600 * 1000 : null;
+      const clampedHours = Math.min(8, Math.max(1, Number(ttlHours) || 4));
+      const ttlMs = lifetime === 'temporary' ? clampedHours * 3600 * 1000 : null;
       const extraCaps = optInCapabilities();
       const res = await api.previewGrants({
         clientId: selClient,
@@ -166,7 +168,8 @@ export function PermissionsView({
     if (!preview) return;
     setIssuing(true);
     try {
-      const ttlMs = lifetime === 'temporary' ? Math.max(1, Number(ttlHours) || 4) * 3600 * 1000 : null;
+      const clampedHours = Math.min(8, Math.max(1, Number(ttlHours) || 4));
+      const ttlMs = lifetime === 'temporary' ? clampedHours * 3600 * 1000 : null;
       const extraCaps = optInCapabilities();
       await api.createGrantBatch({
         clientId: selClient,
@@ -410,7 +413,7 @@ export function PermissionsView({
                 )}
                 <div className="row-between">
                   <span className="muted" style={{ fontSize: 12 }}>
-                    {activeClients.length === 0 ? 'Provision a client on the MCP tab first.' : 'Read-only access never requires an elevated grant.'}
+                    {activeClients.length === 0 ? 'Provision a client under Connect → MCP Servers first.' : 'Read-only access never requires an elevated grant.'}
                   </span>
                   <button type="button" className="btn btn-primary" disabled={!selClient || !selRepo} onClick={() => setWizardStep(2)}>
                     Continue to Profile →
@@ -551,7 +554,7 @@ export function PermissionsView({
                       <tr key={g.grantId}>
                         <td className="mono">{g.clientId}</td>
                         <td className="mono">{g.capability}</td>
-                        <td className="mono muted" style={{ fontSize: 11.5 }}>{String(g.target?.path || '—')}</td>
+                        <td className="mono muted" style={{ fontSize: 11.5 }}>{String(g.target?.canonicalPath || g.target?.path || '—')}</td>
                         <td className="muted" style={{ fontSize: 12 }}>
                           {lifetimeLabel(g.expiresAt, v => new Date(String(v)).toLocaleString())}
                         </td>

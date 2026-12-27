@@ -557,6 +557,24 @@ export class ControlApiClient {
     return this.request<ConfigTunnelsResponse>('GET', '/api/v1/config/tunnels');
   }
 
+  getLegacyTunnelCredentialStatus() {
+    return this.request<{ ok: boolean; configured: boolean; updatedAt: number | null; reason: string | null }>(
+      'GET', '/api/v1/config/tunnels/legacy-credential'
+    );
+  }
+
+  saveLegacyTunnelCredential(apiKey: string) {
+    return this.request<{ ok: boolean; configured: boolean; updatedAt: number }>(
+      'POST', '/api/v1/config/tunnels/legacy-credential', { apiKey }
+    );
+  }
+
+  clearLegacyTunnelCredential() {
+    return this.request<{ ok: boolean; configured: boolean; cleared: boolean; reason: string | null }>(
+      'DELETE', '/api/v1/config/tunnels/legacy-credential'
+    );
+  }
+
   listWorkspaces() {
     return this.request<ConfigWorkspacesResponse>('GET', '/api/v1/config/workspaces');
   }
@@ -1104,9 +1122,10 @@ export class ControlApiClient {
     );
   }
 
-  gitDiff(repo: string, staged = false) {
+  gitDiff(repo: string, staged = false, filePath?: string) {
+    const pathQuery = filePath ? `&path=${encodeURIComponent(filePath)}` : '';
     return this.request<{ ok: boolean; protectedBranch: boolean | null; result: Record<string, unknown> }>(
-      'GET', `/api/v1/git/diff?repo=${encodeURIComponent(repo)}&staged=${staged ? 'true' : 'false'}`
+      'GET', `/api/v1/git/diff?repo=${encodeURIComponent(repo)}&staged=${staged ? 'true' : 'false'}${pathQuery}`
     );
   }
 

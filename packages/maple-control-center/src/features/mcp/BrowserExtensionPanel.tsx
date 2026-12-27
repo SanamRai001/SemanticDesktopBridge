@@ -156,7 +156,7 @@ export function BrowserExtensionPanel({
             </div>
           </div>
           <div className="table-wrap">
-            <table className="data-table">
+            <table className="table">
               <thead>
                 <tr>
                   <th>Web AI Site</th>
@@ -195,12 +195,12 @@ export function BrowserExtensionPanel({
             </div>
           </div>
           {sessions.length === 0 ? (
-            <div className="empty-state">
+            <div className="empty">
               No paired browser extensions yet. Generate a pairing code above and enter it in the Maple Side Panel.
             </div>
           ) : (
             <div className="table-wrap">
-              <table className="data-table">
+              <table className="table">
                 <thead>
                   <tr>
                     <th>Session</th>
@@ -243,7 +243,7 @@ export function BrowserExtensionPanel({
           <div>
             <h3>Maple Web AI Protocol Preamble Preview</h3>
             <p className="panel-subtitle">
-              Inspect the exact deterministic tool &amp; skill protocol injected into DeepSeek or Google AI Studio when you click Inject Maple Context.
+              Inspect the exact deterministic tool &amp; skill protocol injected into ChatGPT, Gemini, AI Studio, DeepSeek, or Claude when you click Connect This Chat to Maple.
             </p>
           </div>
           <button type="button" className="btn btn-sm" onClick={() => void handlePreviewContext()} disabled={previewing}>

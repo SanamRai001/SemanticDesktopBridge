@@ -31,7 +31,7 @@ const POLL_MS = 10000;
 function stateBadgeClass(state: string | null | undefined): string {
   if (state === 'RUNNING') return 'badge badge-allow';
   if (state === 'STARTING' || state === 'RECOVERING' || state === 'STOPPING' || state === 'UNKNOWN') return 'badge badge-ask';
-  if (state === 'DEGRADED' || state === 'FAILED' || state === 'STOPPED' || state === 'DISABLED') return 'badge badge-deny';
+  if (state === 'DEGRADED' || state === 'FAILED') return 'badge badge-deny';
   return 'badge badge-neutral';
 }
 
@@ -313,7 +313,7 @@ export function LifecycleControls({
         <button
           type="button"
           className="btn btn-danger"
-          disabled={Boolean(busy) || supervisorState === 'STOPPED'}
+          disabled={Boolean(busy) || Boolean(transition) || supervisorState === 'STOPPED'}
           onClick={() => confirmAndRun(
             'shutdown',
             'Shut down Maple?',

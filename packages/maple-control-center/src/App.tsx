@@ -30,7 +30,13 @@ export default function App() {
   const [surface, setSurface] = useState<'control-center' | 'my-maple'>('control-center');
   const [authenticated, setAuthenticated] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<TabId>('connect');
+  const [activeTab, setActiveTab] = useState<TabId>(() => {
+    try {
+      const h = window.location.hash.replace(/^#/, '');
+      if (h === 'agent' || h === 'permissions' || h === 'connect' || h === 'system') return h;
+    } catch {}
+    return 'connect';
+  });
   const [handoffAgentSessionId, setHandoffAgentSessionId] = useState<string | null>(null);
 
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -54,6 +60,10 @@ export default function App() {
       window.localStorage.setItem('maple_theme', theme);
     } catch {}
   }, [theme]);
+
+  useEffect(() => {
+    document.title = surface === 'my-maple' ? 'Maple — My Maple' : 'Maple — Control Center';
+  }, [surface]);
 
   useEffect(() => {
     api.setUnauthorizedHandler(() => {
@@ -86,6 +96,9 @@ export default function App() {
   // so My Maple syncs seamlessly without blocking the default dashboard.
   useEffect(() => {
     let active = true;
+    try {
+      if (window.sessionStorage.getItem('maple_signed_out') === '1') return;
+    } catch {}
     void api.getPreviewStatus().then(async res => {
       if (!active || !res.devPreviewAvailable) return;
       try {
@@ -109,7 +122,6 @@ export default function App() {
 
   const handleInfo = useCallback((msg: string) => {
     setInfoBanner(msg);
-    setErrorBanner(null);
   }, []);
 
   const handleSessionInvalidated = useCallback((msg: string) => {
@@ -119,6 +131,7 @@ export default function App() {
   }, []);
 
   const handleLogout = useCallback(async () => {
+    try { window.sessionStorage.setItem('maple_signed_out', '1'); } catch {}
     await api.logout();
     setAuthenticated(false);
     setAuthNotice('Signed out cleanly.');
@@ -168,6 +181,7 @@ export default function App() {
         theme={theme}
         onToggleTheme={toggleTheme}
         onAuthenticated={() => {
+          try { window.sessionStorage.removeItem('maple_signed_out'); } catch {}
           setAuthenticated(true);
           setAuthNotice(null);
           setErrorBanner(null);
@@ -201,9 +215,11 @@ export default function App() {
             <button
               key={item.id}
               type="button"
+              aria-current={activeTab === item.id ? 'page' : undefined}
               className={`nav-item ${activeTab === item.id ? 'active' : ''}`}
               onClick={() => {
                 setActiveTab(item.id);
+                try { window.location.hash = item.id; } catch {}
                 setErrorBanner(null);
               }}
             >

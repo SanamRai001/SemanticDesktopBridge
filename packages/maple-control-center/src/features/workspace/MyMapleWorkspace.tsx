@@ -651,19 +651,19 @@ export function MyMapleWorkspace({
               </div>
             </div>
 
-            <form className="row" onSubmit={handleAddTask} style={{ gap: 8 }}>
+            <form className="row" onSubmit={handleAddTask} style={{ gap: 8, alignItems: 'stretch' }}>
               <input
                 type="text"
                 value={taskTitle}
                 onChange={e => setTaskTitle(e.target.value)}
                 placeholder="Add a task and press Enter…"
-                style={{ flex: 1 }}
+                style={{ flex: 1, height: 34 }}
               />
               <select
                 value={taskPriority}
                 onChange={e => setTaskPriority(e.target.value as 'p1' | 'p2' | 'p3')}
                 aria-label="Task priority"
-                style={{ width: 96 }}
+                style={{ width: 96, height: 34, padding: '0 8px' }}
               >
                 <option value="p1">High</option>
                 <option value="p2">Normal</option>
@@ -672,6 +672,7 @@ export function MyMapleWorkspace({
               <button
                 type="submit"
                 className="btn btn-primary btn-sm"
+                style={{ height: 34 }}
                 disabled={!taskTitle.trim()}
               >
                 Add

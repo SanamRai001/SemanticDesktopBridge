@@ -134,6 +134,12 @@ export const supervisorApi = {
   fullRestart() {
     return lifecycleRequest<LifecycleActionResponse>('POST', '/supervisor/lifecycle/full-restart');
   },
+  startTunnel() {
+    return lifecycleRequest<LifecycleActionResponse>('POST', '/supervisor/lifecycle/tunnel-start');
+  },
+  stopTunnel() {
+    return lifecycleRequest<LifecycleActionResponse>('POST', '/supervisor/lifecycle/tunnel-stop');
+  },
   shutdown() {
     return lifecycleRequest<LifecycleActionResponse>('POST', '/supervisor/lifecycle/shutdown');
   }

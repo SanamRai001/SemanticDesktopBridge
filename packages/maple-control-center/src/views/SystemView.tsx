@@ -5,9 +5,8 @@ import { ScheduledWorkflowsPanel } from '../features/tasks/ScheduledWorkflowsPan
 import { SkillfulCatalogPanel } from '../features/tasks/SkillfulCatalogPanel';
 import type { TabId } from '../navigation';
 import { OverviewView } from './OverviewView';
-import { TasksView } from './TasksView';
 
-type SystemSubTab = 'skills' | 'workflows' | 'packages' | 'runtime' | 'legacy';
+type SystemSubTab = 'skills' | 'workflows' | 'packages' | 'runtime';
 
 export function SystemView({
   onNavigate,
@@ -23,38 +22,23 @@ export function SystemView({
   onSessionInvalidated: (msg: string) => void;
 }) {
   const [subTab, setSubTab] = useState<SystemSubTab>('skills');
-  const [showAdvancedLegacy, setShowAdvancedLegacy] = useState(false);
 
   return (
     <div className="section-stack">
       <div className="page-header">
         <div>
-          <h2>System &amp; Automations</h2>
+          <h2>System</h2>
           <p>
-            Reusable skills, subagents, scheduled workflows, capability packages, and host runtime controls.
+            Reusable skills, scheduled workflows, capability packages, and runtime health.
           </p>
-        </div>
-        <div className="row">
-          <button
-            type="button"
-            className={`btn ${showAdvancedLegacy ? 'btn-primary' : ''}`}
-            aria-pressed={showAdvancedLegacy}
-            onClick={() => {
-              setShowAdvancedLegacy(prev => {
-                const next = !prev;
-                if (!next && subTab === 'legacy') setSubTab('skills');
-                return next;
-              });
-            }}
-          >
-            {showAdvancedLegacy ? 'Hide Advanced & Legacy' : 'Advanced & Legacy'}
-          </button>
         </div>
       </div>
 
       <div className="subtabs" role="tablist">
         <button
           type="button"
+          role="tab"
+          aria-selected={subTab === 'skills'}
           className={`subtab ${subTab === 'skills' ? 'active' : ''}`}
           onClick={() => setSubTab('skills')}
         >
@@ -62,6 +46,8 @@ export function SystemView({
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={subTab === 'workflows'}
           className={`subtab ${subTab === 'workflows' ? 'active' : ''}`}
           onClick={() => setSubTab('workflows')}
         >
@@ -69,6 +55,8 @@ export function SystemView({
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={subTab === 'packages'}
           className={`subtab ${subTab === 'packages' ? 'active' : ''}`}
           onClick={() => setSubTab('packages')}
         >
@@ -76,20 +64,13 @@ export function SystemView({
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={subTab === 'runtime'}
           className={`subtab ${subTab === 'runtime' ? 'active' : ''}`}
           onClick={() => setSubTab('runtime')}
         >
           Runtime &amp; Health
         </button>
-        {showAdvancedLegacy && (
-          <button
-            type="button"
-            className={`subtab ${subTab === 'legacy' ? 'active' : ''}`}
-            onClick={() => setSubTab('legacy')}
-          >
-            Legacy Tasks &amp; Specialists
-          </button>
-        )}
       </div>
 
       {subTab === 'skills' && (
@@ -109,9 +90,6 @@ export function SystemView({
           requestConfirm={requestConfirm}
           onSessionInvalidated={onSessionInvalidated}
         />
-      )}
-      {subTab === 'legacy' && showAdvancedLegacy && (
-        <TasksView onError={onError} onInfo={onInfo} requestConfirm={requestConfirm} />
       )}
     </div>
   );
