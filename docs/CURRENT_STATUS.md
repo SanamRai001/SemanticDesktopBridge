@@ -1,66 +1,83 @@
 # Maple — Current Status (Single Source of Truth)
 
-**Last reconciled:** 2026-12-16  
-Historical milestone logs, dated proposals, and superseded catalogs are archived in `docs/archive/` for provenance without cluttering active docs.
+**Last reconciled:** 2026-12-27
+**Branch / HEAD:** `fix/maple-main-security-and-wiring-20261217` (`9dbfdfb`, synced with `origin`)
+**Roadmap:** [`docs/ROADMAP.md`](./ROADMAP.md)
+Historical milestone logs, dated proposals, and superseded catalogs are archived in [`docs/archive/`](./archive/).
 
 ---
 
-## 1. Product Surface Map (Simplified Architecture)
+## 1. Active Runtime & Ports
 
-Maple opens directly into your single-page daily dashboard with 1-click access to the streamlined 4-tab Control Center:
+Launched via `node packages/maple-gateway/scripts/unified-local-supervisor.cjs` (optional flags: `--no-tunnel`, `--no-browser`, `--enable-http-dev-writes`):
 
-- **My Maple (Default Home)** — Single-page daily workspace: Today Focus & top objectives, quick check-off personal tasks, daily habits & streaks, and an embedded **Ask Maple** quick bar (with handoff to full Agent sessions).
-- **Control Center (4 Primary Tabs)**:
-  1. **Agent** *(Default Control Center tab)* — Interactive Coding & Personal AI Agent backed by 40 live Maple tools (Gemini API primary + automatic local Ollama/LM Studio fallback), auto-run safe reads (Rank 0–1), inline `Approve & Run` / `Deny` cards for writes (Rank 2–4), plus a 3-mode right rail: **Sessions**, **Git Diff & Guarded Commit** (with wide-diff toggle), and **Tools (40)**.
-  2. **Permissions** — Strictly owner trust and safety: Guided Grant Wizard, Active Capability & Workspace Grants, Folder Guard rules, Resource Blocklist, and **Audit & Receipts** ledger. Policy Simulator, Autonomy Matrix, and Feature Toggles sit behind an explicit **Advanced Policy** toggle.
-  3. **Connect** — All external connections in one place: **AI Providers** (Gemini, Ollama, LM Studio & cost policy), **MCP Servers & Clients** (Inbound/Outbound MCP + Tunnels under Advanced), **Browser Extension** pairing, **Plugins Hub**, and **Mobile Devices**.
-  4. **System** — Reusable automations and host health: **Skills & Subagents**, **Workflows**, **Packages**, and **Runtime & Health** (Hub PID, Supervisor Start/Stop/Restart, collapsible QA/adapter diagnostics). Legacy Specialist Consoles, Durable Tasks/Jobs/Services, and Markdown Preferences sit behind an explicit **Advanced & Legacy** toggle.
-- **Terminal CLI (`maple-cli`)** — Full loopback parity across all Gateway domains, including first-class `maple agent <status|sessions|show|ask|approve|deny|delete>` and `maple tools <list|run>`.
-- **Android Companion (`packages/maple-android`)** — Offline-first `Today`, conversational Unified Agent `Ask` screen with inline `Approve & Run` / `Deny` cards (plus collapsible Direct Host Checks), `Activity` approvals/receipts, and `Devices` pairing via revocable `mdev_` Bearer tokens.
+| Service | Default Address | Purpose |
+|---|---|---|
+| **Maple Hub (MCP)** | `http://127.0.0.1:47821/mcp` | Loopback-only Streamable HTTP MCP Hub (`v0.3.1`), serving unified tools & Rank 2/3 enforcement |
+| **Remote OAuth Gateway** | `http://127.0.0.1:47822` | OAuth proxy for remote HTTPS connector (`https://maple-mcp.sanam-rai.com.np`) |
+| **Control API** | `http://127.0.0.1:47823` | Loopback REST API for Control Center, `maple-cli`, and Browser Extension Bridge |
+| **Lifecycle Control** | `http://127.0.0.1:47824` | Token-protected supervisor lifecycle endpoints (tunnel start/stop, status, restart) |
+| **Control Center UI** | `http://127.0.0.1:5173` | Vite React UI (`My Maple` home + 4-tab Control Center) |
+| **MCP SuperAssistant Proxy** | `http://127.0.0.1:3006/mcp` | Streamable HTTP proxy bridged to the live Hub via `stdio-http-proxy.cjs` (71 tools verified) |
 
 ---
 
-## 2. Status Matrix
+## 2. Product Surface Map
 
-### A. Implemented & Automated-Test Verified
+- **My Maple (Default Home):** Single-page daily workspace (focus objectives, quick tasks, habits/streaks, embedded **Ask Maple** quick bar).
+- **Control Center (4 Primary Tabs, hash-routed):**
+  1. **Agent:** Multi-turn Coding & Personal AI Agent with safe read auto-run, inline `Approve & Run` / `Deny` cards for Rank 2–4 writes, and right rail (`Sessions`, `Git Diff & Guarded Commit`, `Tools`).
+  2. **Permissions:** Guided Grant Wizard, Active Grants, Folder Guard, Resource Blocklist, and Audit & Receipts ledger (Policy Simulator / Autonomy Matrix behind **Advanced Policy**).
+  3. **Connect:** Simplified 3-card chooser & tabs for **ChatGPT Tunnel** (DPAPI key save/replace/clear + Start/Stop Tunnel), **Web AI Bridge** (extension pairing), **AI Providers**, **MCP Servers**, **Plugins**, and **Mobile** (on hold).
+  4. **System:** Skills & Subagents, Workflows, Packages, and Runtime & Health (Hub PID, lifecycle controls, diagnostics). `TasksView.tsx` was removed to reduce duplication.
+- **Terminal CLI (`maple-cli`):** Loopback parity across Gateway domains.
+- **Browser Extension (MV3):** Side Panel bridge for web AI chats — fail-closed defaults (auto-run/send off), cross-tab leak guard, port-`5173` auto-pair scope, `sites[i].enabled` enforcement, and `revoke-self` on disconnect.
+- **Android Companion (`packages/maple-android`):** Present in repo, **on hold** per owner direction.
 
-| Capability Area | Implementation & Verification |
+---
+
+## 3. Verification Status (Observed on 2026-12-27)
+
+### A. Verified Automatically & Live Locally
+
+| Check | Result |
 |---|---|
-| **Security Core & Policy Engine** | Loopback-only Control API (`127.0.0.1`), owner session + CSRF, Rank 0–4 policy engine, Folder Guard, Resource Blocklist, Guided Grant Wizard, Emergency Revoke All, Action Receipts & Audit Ledger. |
-| **Unified Maple Tool Hub (40 Tools)** | Single tool catalog spanning `coding`, `terminal`, `browser`, `desktop`, `personal`, `skills`, and `automation` — exposed identically to the Built-in Agent, MCP `/mcp`, Browser Extension Bridge, REST `/api/v1/tools/*`, and `maple tools`. |
-| **Built-In Coding & Personal Agent** | Interactive multi-turn agent (`gemini-4-hydrogen` primary + automatic Ollama/LM Studio fallback), safe read auto-execution, Rank 2–4 inline approval pause/resume, persistent sessions across desktop, CLI, and Android. |
-| **Git Diff & Guarded Commits** | Merged directly into Agent's right rail (`Git` tab): working/staged unified diffs, explicit path staging, HEAD-anchored Rank 2 commits, non-force `review/*` push, protected-branch enforcement (`main`, `master`, `production`, `release/*`). |
-| **Personal Workspace (`My Maple`)** | Single-page daily objectives, tasks, habits/streaks, offline-friendly sync with Gateway and Android companion, and Ask Maple quick bar. |
-| **Ecosystem & Automation** | Outbound/Inbound MCP Hub, Manifest V3 Browser Extension Bridge, Plugins Hub, Skillful Catalog & Subagents, Scheduled Workflows, Capability Packages, Provider Routing & Cost Policy. |
-| **CLI & Android Companion Parity** | `maple agent` + `maple tools` CLI domains; Bearer-authenticated `/api/v1/mobile/agent/*` endpoints + upgraded Android `Ask` screen with inline approvals. |
+| Gateway test suite (`mcp-audit-blockers`, `owned-fixtures`, `tunnel-credential-store`, `authz-phase2`, `authorization-contract`) | **68 / 68 PASS** (`0` fail, `0` skipped) |
+| Control Center production build (`npm --prefix packages/maple-control-center run build`) | **PASS** (`dist/assets/index-BYLfMc5B.js`, `4.64s`) |
+| Extension unit/contract tests (host detection, extraction, filtering, DOM IDs, fail-closed defaults, manifest scope) | **PASS** |
+| Live Supervisor API E2E (`47821`/`47822`/`47823`/`5173`, incl. Git status/diff, malformed JSON `400`, DPAPI key `configured:true`, extension pair → disable `403` → `revoke-self` → `401`) | **23 / 23 PASS** |
+| Live Control Center browser UI (`http://127.0.0.1:5173`) | **PASS** (AuthGate, Light/Dark toggle, My Maple, zero console errors) |
+| Live MCP SuperAssistant Proxy (`http://127.0.0.1:3006/mcp` → `stdio-http-proxy.cjs` → Hub `47821`) | **PASS** (`HEALTHY: true`, `INIT: 200`, **71 tools**, `maple.maple_status` authenticated as `mcp-superassistant`, `maple.maple_code_repos` live) |
+| Syntax checks (`node --check` on changed Gateway/Supervisor scripts) | **PASS** |
 
-### B. Hardware-Only Owner Verification Remaining
+### B. Recent Commits (`94c011a..9dbfdfb`)
 
-These items are implemented in code and covered by automated unit/integration mocks, but require live verification on the owner's physical Windows PC + Android phone:
+- **`ade1b5f`** — `fix(gateway): harden authz reporting, OAuth proxy, tunnel lifecycle, and API wiring` (Phase 1 consolidation ports + Wave 1 backend/security fixes + tests)
+- **`058c64c`** — `fix(extension): default auto-run/send off, block cross-tab leaks, and revoke on disconnect`
+- **`b3e0bab`** — `feat(control-center): add ChatGPT tunnel panel, simplify Connect/System/Providers, and polish UI`
+- **`9dbfdfb`** — `feat(proxy): bridge MCP SuperAssistant to live Maple Hub via stdio-http-proxy`
 
-1. **Windows Native Desktop Adapter (UIA)** — Live PowerShell / UI Automation window inspection and guarded desktop input on Windows 11.
-2. **Windows DPAPI Secret Store** — Live `CryptProtectData` / `CryptUnprotectData` provider key round-trip on Windows (non-Windows dev environments use the memory/dev fallback).
-3. **Live Cloudflare Remote Tunnel & Web Chat** — End-to-end TLS tunnel routing from external AI web clients (`claude.ai` / ChatGPT) with OAuth + remote approval cards.
-4. **Physical Android Device Run** — Running `packages/maple-android` via Expo Go / EAS build against the Windows LAN host to verify pairing QR/code, offline Today sync, and live mobile Agent approvals.
+### C. Remaining Live Owner-Device Checks
 
-### C. Intentionally Deferred (Out of Current Scope)
-
-- Local media player / music control adapter
-- Creative app integrations (Photoshop, CapCut, Premiere)
-- Always-on wake-word voice listener
+1. **DeepSeek Web via MCP SuperAssistant** (`http://127.0.0.1:3006/mcp` in the browser extension).
+2. **Cloudflare Tunnel + Remote OAuth** (`https://maple-mcp.sanam-rai.com.np/mcp`) end-to-end with ChatGPT / Gemini Web.
+3. **Windows UIA live desktop check** against a non-sensitive foreground window.
+4. **Optional Playwright `1.64.1` install in `-main`** (currently installed only in `SemanticDesktopBridge-consolidation-20261204/tools/browser`).
+5. **Android companion device run** (deferred / on hold).
 
 ---
 
-## 3. Quick Verification Commands
+## 4. Quick Verification Commands
 
-```bash
-# Gateway unified AI agent, mobile agent & CLI tests
-node --test packages/maple-gateway/test/unified-ai-agent.test.cjs
+```powershell
+# Syntax check supervisor
+node --check packages/maple-gateway/scripts/unified-local-supervisor.cjs
 
-# Gateway full smoke check (MCP + Control API + Tool Hub)
-npm --prefix packages/maple-gateway run smoke
+# Focused Gateway security & audit tests
+Push-Location packages/maple-gateway
+node --test --test-concurrency=1 test/mcp-audit-blockers.test.cjs test/owned-fixtures.test.cjs test/tunnel-credential-store.test.cjs test/authz-phase2.test.cjs test/authorization-contract.test.cjs
+Pop-Location
 
-# Control Center unit tests & production build
-npm --prefix packages/maple-control-center test
-npm run build
+# Control Center production build
+npm --prefix packages/maple-control-center run build
 ```
