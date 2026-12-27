@@ -3,7 +3,9 @@
     "maple": {
       "command": "node",
       "args": [
-        "E:\\Projects\\SemanticDesktopBridge-main\\packages\\maple-gateway\\src\\server.cjs"
+        "E:\\Projects\\SemanticDesktopBridge-main\\packages\\maple-gateway\\src\\stdio-http-proxy.cjs",
+        "--url",
+        "http://127.0.0.1:47821/mcp"
       ]
     }
   }

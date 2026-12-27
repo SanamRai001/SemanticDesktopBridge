@@ -45,6 +45,7 @@ const DEFAULT_CONTROL_PORT = 47823;
 const DEFAULT_UI_PORT = 5173;
 const DEFAULT_LIFECYCLE_TOKEN_FILE = 'supervisor-control.token';
 const DEFAULT_CHATGPT_CLIENT_ID = 'chatgpt-tunnel';
+const DEFAULT_MCP_PROXY_CLIENT_ID = 'mcp-superassistant';
 const DEFAULT_TUNNEL_BIN = process.env.MAPLE_TUNNEL_BIN || 'C:\\Maple\\tools\\tunnel-client.exe';
 const DEFAULT_PROFILE_NAME = 'maple-power-managed';
 
@@ -196,6 +197,7 @@ function defaultOpenBrowser(url) {
 function ensureChatGptClientToken({
   storePath,
   clientId = DEFAULT_CHATGPT_CLIENT_ID,
+  name = 'ChatGPT Tunnel (Unified)',
   tokenFile,
   verifyAcl = verifyOwnerOnlyAcl
 }) {
@@ -210,7 +212,7 @@ function ensureChatGptClientToken({
     }
     const provisioned = tokenStore.provisionClient({
       clientId,
-      name: 'ChatGPT Tunnel (Unified)'
+      name
     });
     writeNoOverwriteProtectedTokenFile(resolvedTokenFile, provisioned.token);
     return {
@@ -1257,13 +1259,30 @@ function createUnifiedSupervisor({
       safeLog(`[Maple Unified] MCP-SuperAssistant proxy skipped: port ${mcpProxyPort} already in use.`);
       return `http://127.0.0.1:${mcpProxyPort}/mcp`;
     }
+    let mcpProxyAuth = null;
+    try {
+      mcpProxyAuth = ensureChatGptClientToken({
+        storePath,
+        clientId: DEFAULT_MCP_PROXY_CLIENT_ID,
+        name: 'MCP SuperAssistant (Local Proxy)',
+        verifyAcl
+      });
+    } catch (err) {
+      safeLog(`[Maple Unified] MCP-SuperAssistant proxy skipped: ${err?.message || 'client_token_unavailable'}`);
+      return null;
+    }
+    const mcpProxyEnv = {
+      ...buildNonTunnelEnv(process.env),
+      MAPLE_HUB_URL: hubInfo.hubUrl,
+      MAPLE_HUB_TOKEN_FILE: mcpProxyAuth.tokenFile
+    };
     const npxBin = process.platform === 'win32' ? 'npx.cmd' : 'npx';
     mcpProxyProc = spawn(
       npxBin,
       ['-y', '@srbhptl39/mcp-superassistant-proxy@latest', '--config', mcpProxyConfigPath, '--outputTransport', 'streamableHttp', '--host', '127.0.0.1', '--port', String(mcpProxyPort), '--healthEndpoint', '/healthz'],
       {
         cwd: gatewayRoot,
-        env: buildNonTunnelEnv(process.env),
+        env: mcpProxyEnv,
         stdio: ['ignore', 'ignore', 'pipe'],
         windowsHide: true,
         shell: process.platform === 'win32'
@@ -1684,7 +1703,7 @@ function createUnifiedSupervisor({
       // 7. Start ChatGPT tunnel running stdio-http-proxy.cjs (ONLY process receiving CONTROL_PLANE_API_KEY).
       await launchTunnelProcess(clientAuth);
 
-      // 8. Start local MCP-SuperAssistant SSE proxy (48-tool bridge on http://127.0.0.1:3006/sse).
+      // 8. Start local MCP-SuperAssistant streamableHttp proxy bridged to the live Maple Hub.
       const mcpProxyUrl = await launchMcpProxyProcess();
 
       assertNotCancelled();
