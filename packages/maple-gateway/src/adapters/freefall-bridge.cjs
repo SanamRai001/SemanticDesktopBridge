@@ -666,7 +666,7 @@ function createFreefallController() {
   let instance = null;
   let clientChild = null;
   let clientInfo = { running: false, pid: null, app: null, mode: null, lastLine: null };
-  const ALLOWED_MODES = new Set(['dry-run', 'background', 'guide']);
+  const ALLOWED_MODES = new Set(['dry-run', 'background', 'drive', 'guide']);
   const APP_NAME_RE = /^[a-zA-Z0-9_.\- ]{1,64}$/;
 
   const emptyStatus = () => ({
