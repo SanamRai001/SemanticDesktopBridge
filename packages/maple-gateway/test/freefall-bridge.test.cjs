@@ -124,6 +124,47 @@ test('password manager stem matcher detects protected apps', () => {
   assert.equal(isBlockedPasswordApp('notepad.exe'), false);
 });
 
+test('responds to /v1/freefall-probe with WS close code 1008 (Policy)', async () => {
+  const bridge = createFreefallBridge({ port: 0 });
+  const info = await bridge.start();
+  try {
+    const code = await new Promise((resolve, reject) => {
+      const key = crypto.randomBytes(16).toString('base64');
+      const socket = net.connect({ host: '127.0.0.1', port: info.port });
+      let headerDone = false;
+      let buf = Buffer.alloc(0);
+      socket.on('connect', () => {
+        socket.write(
+          `GET /v1/freefall-probe HTTP/1.1\r\n` +
+          `Host: 127.0.0.1:${info.port}\r\n` +
+          'Upgrade: websocket\r\n' +
+          'Connection: Upgrade\r\n' +
+          `Sec-WebSocket-Key: ${key}\r\n` +
+          'Sec-WebSocket-Version: 13\r\n\r\n'
+        );
+      });
+      socket.on('data', chunk => {
+        buf = Buffer.concat([buf, chunk]);
+        if (!headerDone) {
+          const idx = buf.indexOf('\r\n\r\n');
+          if (idx === -1) return;
+          buf = buf.subarray(idx + 4);
+          headerDone = true;
+        }
+        if (buf.length >= 4 && (buf[0] & 0x0f) === 0x8) {
+          const closeCode = buf.readUInt16BE(2);
+          socket.destroy();
+          resolve(closeCode);
+        }
+      });
+      socket.on('error', reject);
+    });
+    assert.equal(code, 1008);
+  } finally {
+    await bridge.close();
+  }
+});
+
 test('rejects wrong upgrade path with 404', async () => {
   const bridge = createFreefallBridge({ port: 0 });
   const info = await bridge.start();

@@ -16,6 +16,8 @@ const http = require('node:http');
 const WS_MAGIC = '258EAFA5-E914-47DA-95CC-AD5ABDC85B11';
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 const SESSION_PATH = '/v1/session';
+const PROBE_PATH = '/v1/freefall-probe';
+const WS_CLOSE_POLICY = 1008; // RFC 6455 CloseCode::Policy expected by Freefall's owner::listener probe
 const MAX_FRAME_BYTES = 4 * 1024 * 1024; // 4 MiB hard cap per frame
 const MEDIA_HEADER_BYTES = 13; // >BdI: uint8 kind, float64 ts, uint32 seq
 const MEDIA_KIND_SCREEN_FRAME = 1;
@@ -413,6 +415,26 @@ function createFreefallBridge({
           reqUrl = new URL(req.url || '/', `http://${boundHost}`);
         } catch {
           socket.destroy();
+          return;
+        }
+        if (reqUrl.pathname === PROBE_PATH) {
+          const probeKey = req.headers['sec-websocket-key'];
+          if (typeof probeKey !== 'string' || !probeKey.trim()) {
+            socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+            socket.destroy();
+            return;
+          }
+          const probeAccept = crypto.createHash('sha1').update(probeKey.trim() + WS_MAGIC).digest('base64');
+          socket.write(
+            'HTTP/1.1 101 Switching Protocols\r\n' +
+            'Upgrade: websocket\r\n' +
+            'Connection: Upgrade\r\n' +
+            `Sec-WebSocket-Accept: ${probeAccept}\r\n\r\n`
+          );
+          const closePayload = Buffer.allocUnsafe(2);
+          closePayload.writeUInt16BE(WS_CLOSE_POLICY, 0);
+          socket.write(encodeWsFrame(0x8, closePayload));
+          socket.end();
           return;
         }
         if (reqUrl.pathname !== sessionPath) {
