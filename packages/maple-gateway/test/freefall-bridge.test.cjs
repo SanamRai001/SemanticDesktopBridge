@@ -251,6 +251,33 @@ test('dry-run commands allowed; background requires ownerApproved; password apps
       () => bridge.sendCommands([{ line: 'click "Copy"' }], { ownerApproved: true }),
       /blocked_password_manager_app/
     );
+    client.close();
+    await waitForDisconnect(bridge);
+
+    // Batch limit (>20 rejected) & stopOnError halts on first failure
+    client = await connectWsClient(info.port);
+    client.sendJson('session.create', { mode: 'dry-run', modes: ['dry-run'], target_app: 'notepad' });
+    await client.nextJson();
+    const tooMany = Array.from({ length: 21 }, (_, i) => ({ line: `key ${i}` }));
+    await assert.rejects(() => bridge.sendCommands(tooMany), /freefall_too_many_commands/);
+
+    const batchPromise = bridge.sendCommands([
+      { line: 'key ctrl+b' },
+      { line: 'click "Missing"' },
+      { line: 'key delete' }
+    ], { stopOnError: true });
+    const c1 = await client.nextJson();
+    client.sendJson('computer.command.results', {
+      results: [{ cmd_id: c1.data.cmds[0].cmd_id, ok: true, at: Date.now() / 1000 }]
+    });
+    const c2 = await client.nextJson();
+    client.sendJson('computer.command.results', {
+      results: [{ cmd_id: c2.data.cmds[0].cmd_id, ok: false, error: 'not_found', at: Date.now() / 1000 }]
+    });
+    const batchRes = await batchPromise;
+    assert.equal(batchRes.length, 2);
+    assert.equal(batchRes[0].ok, true);
+    assert.equal(batchRes[1].ok, false);
   } finally {
     client.close();
     await bridge.close();

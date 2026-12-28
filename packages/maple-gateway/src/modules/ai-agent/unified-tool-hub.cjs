@@ -17,6 +17,8 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { probeMedia, runFfmpegOperation } = require('../../adapters/ffmpeg-adapter.cjs');
+const { listCapCutDrafts } = require('../../adapters/capcut-draft-reader.cjs');
 const { spawn } = require('node:child_process');
 const { scrubSecrets } = require('../../provider-credential-store.cjs');
 
@@ -558,7 +560,8 @@ function createUnifiedToolHub({
         type: 'object',
         properties: {
           app: { type: 'string', description: 'Optional target executable stem (e.g. "notepad").' },
-          windowsOnly: { type: 'boolean', description: 'Set true to return visible windows only.' }
+          windowsOnly: { type: 'boolean', description: 'Set true to return visible windows only.' },
+          includeFrame: { type: 'boolean', description: 'Set true to also include the latest screenshot metadata/JPEG (default false for fast UIA inspection).' }
         }
       }
     },
@@ -566,7 +569,7 @@ function createUnifiedToolHub({
       name: 'maple_freefall_act',
       domain: 'desktop',
       riskRank: 3,
-      description: 'Execute up to 5 guarded Freefall desktop commands (click, type, scroll) on the bound app. Requires Rank 3 owner approval for non-dry-run sessions; password managers and WindowsTerminal background mode remain blocked.',
+      description: 'Execute up to 20 guarded Freefall desktop commands (click, type, scroll, key) on the bound app in one batch. Stops on first failure by default. Requires Rank 3 owner approval for non-dry-run sessions.',
       inputSchema: {
         type: 'object',
         required: ['commands'],
@@ -574,20 +577,67 @@ function createUnifiedToolHub({
           commands: {
             type: 'array',
             minItems: 1,
-            maxItems: 5,
-            description: 'Ordered Freefall command lines to run (e.g. { "line": "click \\"Add New Tab\\"" }).',
+            maxItems: 20,
+            description: 'Ordered Freefall command lines (e.g. { "line": "key ctrl+b", "delay_ms": 150 }).',
             items: {
               type: 'object',
               required: ['line'],
               properties: {
                 line: { type: 'string', description: 'Freefall command line (click, type, scroll, key).' },
                 target: { type: 'string', description: 'Optional target app name.' },
-                ax_only: { type: 'boolean', description: 'Restrict matching to UIA accessibility elements only.' }
+                ax_only: { type: 'boolean', description: 'Restrict matching to UIA accessibility elements only.' },
+                delay_ms: { type: 'number', description: 'Optional delay before this step (0..2000 ms).' }
               }
             }
-          }
+          },
+          stopOnError: { type: 'boolean', description: 'Stop immediately on first failed step (default true).' },
+          includeFrame: { type: 'boolean', description: 'Return the latest frame summary after the batch completes (default false).' }
         }
       }
+    },
+    {
+      name: 'maple_media_probe',
+      domain: 'media',
+      riskRank: 0,
+      description: 'Read-only probe of a local media file (duration, resolution, fps, codecs, size) via installed FFmpeg/FFprobe.',
+      inputSchema: {
+        type: 'object',
+        required: ['input'],
+        properties: {
+          input: { type: 'string', description: 'Absolute path to local media file.' }
+        }
+      }
+    },
+    {
+      name: 'maple_media_ffmpeg',
+      domain: 'media',
+      riskRank: 2,
+      description: 'Run a safe, typed FFmpeg operation (trim, concat, extract_audio, thumbnail, transcode) with shell: false and overwrite protection.',
+      inputSchema: {
+        type: 'object',
+        required: ['operation', 'output'],
+        properties: {
+          operation: { type: 'string', enum: ['trim', 'concat', 'extract_audio', 'thumbnail', 'transcode'] },
+          input: { type: 'string', description: 'Input file path (trim, extract_audio, thumbnail, transcode).' },
+          inputs: { type: 'array', items: { type: 'string' }, description: 'Input file paths (concat: 2..50 files).' },
+          output: { type: 'string', description: 'Output file path.' },
+          startSec: { type: 'number' },
+          endSec: { type: 'number' },
+          atSec: { type: 'number' },
+          audioCodec: { type: 'string', enum: ['mp3', 'aac', 'wav'] },
+          preset: { type: 'string', enum: ['ultrafast', 'fast', 'medium'] },
+          maxWidth: { type: 'number' },
+          reencode: { type: 'boolean' },
+          overwrite: { type: 'boolean' }
+        }
+      }
+    },
+    {
+      name: 'maple_capcut_drafts',
+      domain: 'media',
+      riskRank: 0,
+      description: 'Read-only listing of local CapCut desktop drafts (name, updated time, duration, track count, clip count).',
+      inputSchema: { type: 'object', properties: {} }
     },
     {
       name: 'maple_desktop_act',
@@ -1197,7 +1247,9 @@ function createUnifiedToolHub({
             app: typeof safeArgs.app === 'string' && safeArgs.app.trim() ? safeArgs.app.trim() : null,
             windowsOnly: Boolean(safeArgs.windowsOnly)
           });
-          data = res;
+          data = safeArgs.includeFrame === true
+            ? { ...res, latestFrame: freefallController.getLatestFrame({ includeBase64: true }) }
+            : res;
         }
       } else if (name === 'maple_freefall_act') {
         if (!freefallController || !freefallController.getStatus().connected) {
@@ -1205,23 +1257,51 @@ function createUnifiedToolHub({
           error = 'freefall_client_not_connected';
           data = { status: 'UNAVAILABLE', reason: 'freefall_client_not_connected' };
         } else {
-          const cmds = Array.isArray(safeArgs.commands) ? safeArgs.commands.slice(0, 5) : [];
+          const cmds = Array.isArray(safeArgs.commands) ? safeArgs.commands.slice(0, 20) : [];
           if (cmds.length === 0) {
             status = 'FAILED';
             error = 'freefall_empty_commands';
             data = { status: 'FAILED', reason: 'freefall_empty_commands' };
           } else {
+            const stopOnError = safeArgs.stopOnError !== false;
             // Never accept model-supplied approved flags; only the host's owner-approval bit counts.
-            const results = await freefallController.sendCommands(cmds, { ownerApproved: ownerApproved === true });
-            const allOk = Array.isArray(results) && results.every(r => r && r.ok);
+            const results = await freefallController.sendCommands(cmds, {
+              ownerApproved: ownerApproved === true,
+              stopOnError
+            });
+            const allOk = Array.isArray(results) && results.length === cmds.length && results.every(r => r && r.ok);
             if (!allOk) status = 'FAILED';
             data = {
               status: allOk ? 'COMPLETED' : 'FAILED',
               mode: freefallController.getStatus().session?.mode || 'unknown',
-              results
+              requestedCount: cmds.length,
+              completedCount: results.length,
+              results,
+              ...(safeArgs.includeFrame === true
+                ? { latestFrame: freefallController.getLatestFrame({ includeBase64: false }) }
+                : {})
             };
           }
         }
+      } else if (name === 'maple_media_probe') {
+        data = await probeMedia(safeArgs.input);
+      } else if (name === 'maple_media_ffmpeg') {
+        data = await runFfmpegOperation({
+          operation: safeArgs.operation,
+          input: safeArgs.input,
+          inputs: safeArgs.inputs,
+          output: safeArgs.output,
+          startSec: safeArgs.startSec ?? null,
+          endSec: safeArgs.endSec ?? null,
+          atSec: safeArgs.atSec ?? 0,
+          audioCodec: safeArgs.audioCodec ?? 'mp3',
+          preset: safeArgs.preset ?? 'fast',
+          maxWidth: safeArgs.maxWidth ?? null,
+          reencode: safeArgs.reencode === true,
+          overwrite: safeArgs.overwrite === true
+        });
+      } else if (name === 'maple_capcut_drafts') {
+        data = listCapCutDrafts();
       } else if (name === 'maple_desktop_act') {
         if (!agentOrchestrator) throw new Error('desktop_agent_unavailable');
         const res = await agentOrchestrator.dispatch({

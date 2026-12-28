@@ -242,6 +242,25 @@ export function FreefallBridgePanel({
           </pre>
         )}
       </div>
+
+      <details className="panel">
+        <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
+          CapCut &amp; Video Editor Shortcuts (Tip for Faster Batches)
+        </summary>
+        <p className="muted" style={{ marginTop: 8, fontSize: 13 }}>
+          For heavy edits (trim, concat, extract audio, thumbnails, transcode), use Maple&apos;s typed FFmpeg tools
+          (<code className="mono">maple_media_probe</code> / <code className="mono">maple_media_ffmpeg</code>).
+          For GUI shortcuts, batch up to 20 commands in one <code className="mono">maple_freefall_act</code> call:
+        </p>
+        <div className="mono" style={{ fontSize: 12, display: 'grid', gap: 4, marginTop: 6 }}>
+          <div>Space — Play / Pause</div>
+          <div>Ctrl+B — Split clip at playhead</div>
+          <div>Delete — Delete selected clip</div>
+          <div>Ctrl+Z — Undo</div>
+          <div>Ctrl+E — Open Export dialog</div>
+          <div>Left / Right — Step frame</div>
+        </div>
+      </details>
     </div>
   );
 }

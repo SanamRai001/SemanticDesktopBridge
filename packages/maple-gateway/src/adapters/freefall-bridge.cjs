@@ -556,24 +556,27 @@ function createFreefallBridge({
     });
   }
 
-  function sendCommands(cmds, { ownerApproved = false, timeoutMs = 15000 } = {}) {
+  async function sendCommands(cmds, { ownerApproved = false, stopOnError = true, timeoutMs = 15000 } = {}) {
     if (!activeSocket || activeSocket.destroyed || !sessionId || !sessionMeta) {
-      return Promise.reject(new Error('freefall_client_not_connected'));
+      throw new Error('freefall_client_not_connected');
     }
     if (!Array.isArray(cmds) || cmds.length === 0) {
-      return Promise.reject(new Error('freefall_empty_commands'));
+      throw new Error('freefall_empty_commands');
+    }
+    if (cmds.length > 20) {
+      throw new Error('freefall_too_many_commands');
     }
     if (sessionMeta.mode !== 'dry-run' && ownerApproved !== true) {
-      return Promise.reject(new Error('freefall_owner_approval_required'));
+      throw new Error('freefall_owner_approval_required');
     }
     if (sessionMeta.target_app && isBlockedPasswordApp(sessionMeta.target_app)) {
-      return Promise.reject(new Error('blocked_password_manager_app'));
+      throw new Error('blocked_password_manager_app');
     }
     if (latestState?.frontmost_app && isBlockedPasswordApp(latestState.frontmost_app) && sessionMeta.mode !== 'background') {
-      return Promise.reject(new Error('blocked_password_manager_foreground'));
+      throw new Error('blocked_password_manager_foreground');
     }
     if (sessionMeta.mode === 'background' && normalizeAppStem(sessionMeta.target_app) === 'windowsterminal') {
-      return Promise.reject(new Error('blocked_windowsterminal_background'));
+      throw new Error('blocked_windowsterminal_background');
     }
 
     const wireCmds = cmds.map(c => {
@@ -583,43 +586,67 @@ function createFreefallBridge({
       if (c.target && isBlockedPasswordApp(c.target)) {
         throw new Error('blocked_password_manager_app');
       }
+      const rawDelay = c.delay_ms === undefined ? 0 : Number(c.delay_ms);
+      const delayMs = Number.isFinite(rawDelay) ? Math.max(0, Math.min(2000, Math.floor(rawDelay))) : 0;
       return {
-        cmd_id: typeof c.cmd_id === 'string' && c.cmd_id.trim()
-          ? c.cmd_id.trim()
-          : `cmd_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`,
-        line: c.line,
-        mode: typeof c.mode === 'string' ? c.mode : sessionMeta.mode,
-        ...(c.target ? { target: String(c.target) } : {}),
-        ...(typeof c.ax_only === 'boolean' ? { ax_only: c.ax_only } : {}),
-        ...(ownerApproved === true ? { confirmed: true } : {})
+        delayMs,
+        wire: {
+          cmd_id: typeof c.cmd_id === 'string' && c.cmd_id.trim()
+            ? c.cmd_id.trim()
+            : `cmd_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`,
+          line: c.line,
+          mode: typeof c.mode === 'string' ? c.mode : sessionMeta.mode,
+          ...(c.target ? { target: String(c.target) } : {}),
+          ...(typeof c.ax_only === 'boolean' ? { ax_only: c.ax_only } : {}),
+          ...(ownerApproved === true ? { confirmed: true } : {})
+        }
       };
     });
 
-    const waiters = wireCmds.map(cmd => new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pendingCmds.delete(cmd.cmd_id);
-        reject(new Error(`freefall_command_timeout:${cmd.cmd_id}`));
-      }, timeoutMs);
-      pendingCmds.set(cmd.cmd_id, { resolve, reject, timer });
-    }));
-
-    try {
+    // If no step specifies a delay and stopOnError is disabled, dispatch in one batch.
+    const hasDelay = wireCmds.some(item => item.delayMs > 0);
+    if (!hasDelay && !stopOnError) {
+      const waiters = wireCmds.map(({ wire }) => new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pendingCmds.delete(wire.cmd_id);
+          reject(new Error(`freefall_command_timeout:${wire.cmd_id}`));
+        }, timeoutMs);
+        pendingCmds.set(wire.cmd_id, { resolve, reject, timer });
+      }));
       sendJson('computer.commands', {
-        cmds: wireCmds,
+        cmds: wireCmds.map(w => w.wire),
         ...(latestFrameMeta ? { frame_seq: latestFrameMeta.seq } : {})
       });
-    } catch (err) {
-      for (const cmd of wireCmds) {
-        const w = pendingCmds.get(cmd.cmd_id);
-        if (w) {
-          clearTimeout(w.timer);
-          pendingCmds.delete(cmd.cmd_id);
-        }
-      }
-      return Promise.reject(err);
+      return Promise.all(waiters);
     }
 
-    return Promise.all(waiters);
+    // Sequential dispatch with optional per-step delay and stop-on-first-failure.
+    const results = [];
+    for (const { wire, delayMs } of wireCmds) {
+      if (delayMs > 0) {
+        await new Promise(r => setTimeout(r, delayMs));
+      }
+      const res = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pendingCmds.delete(wire.cmd_id);
+          reject(new Error(`freefall_command_timeout:${wire.cmd_id}`));
+        }, timeoutMs);
+        pendingCmds.set(wire.cmd_id, { resolve, reject, timer });
+        try {
+          sendJson('computer.commands', {
+            cmds: [wire],
+            ...(latestFrameMeta ? { frame_seq: latestFrameMeta.seq } : {})
+          });
+        } catch (err) {
+          clearTimeout(timer);
+          pendingCmds.delete(wire.cmd_id);
+          reject(err);
+        }
+      });
+      results.push(res);
+      if (stopOnError && (!res || !res.ok)) break;
+    }
+    return results;
   }
 
   return Object.freeze({
@@ -670,11 +697,12 @@ function createFreefallController() {
       }
       return instance.queryAx({ app, windowsOnly, timeoutMs });
     },
-    sendCommands: async (cmds, { ownerApproved = false, timeoutMs = 15000 } = {}) => {
+    getLatestFrame: ({ includeBase64 = false } = {}) => (instance ? instance.getLatestFrame({ includeBase64 }) : null),
+    sendCommands: async (cmds, { ownerApproved = false, stopOnError = true, timeoutMs = 15000 } = {}) => {
       if (!instance || !instance.getStatus().connected) {
         throw new Error('freefall_client_not_connected');
       }
-      return instance.sendCommands(cmds, { ownerApproved, timeoutMs });
+      return instance.sendCommands(cmds, { ownerApproved, stopOnError, timeoutMs });
     },
     close: async () => {
       if (instance) {
