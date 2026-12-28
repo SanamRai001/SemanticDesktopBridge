@@ -397,6 +397,18 @@ test('dry-run commands allowed; background requires ownerApproved; password apps
     });
     await elemTargetP;
 
+    // frame_seq is attached on both outer envelope and each WireCommand (prevents no_frame_mapping)
+    client.sendJson('media.frame.meta', { seq: 42, width: 800, height: 600, scale: 1 });
+    await new Promise(r => setTimeout(r, 30));
+    const seqP = bridge.sendCommands([{ line: 'key ctrl+t', cmd_id: 'wt_seq' }]);
+    const seqWire = await client.nextJson();
+    assert.equal(seqWire.data.frame_seq, 42);
+    assert.equal(seqWire.data.cmds[0].frame_seq, 42);
+    client.sendJson('computer.command.results', {
+      results: [{ cmd_id: 'wt_seq', ok: true, at: Date.now() / 1000 }]
+    });
+    await seqP;
+
     // Frame cleared when password manager becomes frontmost
     const hdr = Buffer.alloc(13);
     hdr.writeUInt8(MEDIA_KIND_SCREEN_FRAME, 0);

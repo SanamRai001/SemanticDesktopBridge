@@ -804,9 +804,10 @@ function createFreefallBridge({
         }, timeoutMs);
         pendingCmds.set(wire.cmd_id, { resolve, reject, timer });
       }));
+      const seq = latestFrameMeta && Number.isInteger(latestFrameMeta.seq) ? latestFrameMeta.seq : null;
       sendJson('computer.commands', {
-        cmds: wireCmds.map(w => w.wire),
-        ...(latestFrameMeta ? { frame_seq: latestFrameMeta.seq } : {})
+        cmds: wireCmds.map(w => (seq !== null ? { ...w.wire, frame_seq: seq } : w.wire)),
+        ...(seq !== null ? { frame_seq: seq } : {})
       });
       return Promise.all(waiters);
     }
@@ -827,9 +828,10 @@ function createFreefallBridge({
         }, timeoutMs);
         pendingCmds.set(wire.cmd_id, { resolve, reject, timer });
         try {
+          const seq = latestFrameMeta && Number.isInteger(latestFrameMeta.seq) ? latestFrameMeta.seq : null;
           sendJson('computer.commands', {
-            cmds: [wire],
-            ...(latestFrameMeta ? { frame_seq: latestFrameMeta.seq } : {})
+            cmds: [seq !== null ? { ...wire, frame_seq: seq } : wire],
+            ...(seq !== null ? { frame_seq: seq } : {})
           });
         } catch (err) {
           clearTimeout(timer);
@@ -1223,13 +1225,31 @@ function createFreefallController() {
           const deadline = Date.now() + 8000;
           while (Date.now() < deadline) {
             const st = instance ? instance.getStatus() : null;
-            if (st?.connected && st.session?.mode === 'background' && normalizeAppStem(st.session?.target_app || '') === wantTarget) {
+            if (
+              st?.connected &&
+              st.session?.mode === 'background' &&
+              normalizeAppStem(st.session?.target_app || '') === wantTarget &&
+              st.frameMeta &&
+              Number.isInteger(st.frameMeta.seq)
+            ) {
               break;
             }
             if (!clientChild && clientInfo.failed) {
               throw new Error(clientInfo.lastLine || 'freefall_rebind_failed');
             }
             await new Promise(r => setTimeout(r, 200));
+          }
+        } else if (!curStatus?.frameMeta || !Number.isInteger(curStatus.frameMeta.seq)) {
+          const deadline = Date.now() + 4000;
+          while (Date.now() < deadline) {
+            const st = instance ? instance.getStatus() : null;
+            if (st?.frameMeta && Number.isInteger(st.frameMeta.seq)) {
+              break;
+            }
+            if (!clientChild && clientInfo.failed) {
+              throw new Error(clientInfo.lastLine || 'freefall_rebind_failed');
+            }
+            await new Promise(r => setTimeout(r, 100));
           }
         }
       }
