@@ -12,7 +12,9 @@
 
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
 const http = require('node:http');
+const path = require('node:path');
 
 const WS_MAGIC = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
@@ -720,7 +722,13 @@ function createFreefallController() {
       const bridgeUrl = instance.getStatus().url;
       stopClientProc();
 
-      const exe = process.env.MAPLE_FREEFALL_BIN || 'freefall-windows.exe';
+      const candidates = [
+        process.env.MAPLE_FREEFALL_BIN,
+        process.env.ProgramFiles ? path.join(process.env.ProgramFiles, 'Freefall', 'bin', 'freefall-windows.exe') : null,
+        process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Programs', 'Freefall', 'bin', 'freefall-windows.exe') : null,
+        process.env['ProgramFiles(x86)'] ? path.join(process.env['ProgramFiles(x86)'], 'Freefall', 'bin', 'freefall-windows.exe') : null
+      ].filter(Boolean);
+      const exe = candidates.find(p => { try { return fs.existsSync(p); } catch { return false; } }) || 'freefall-windows.exe';
       const args = [
         '--brain', bridgeUrl,
         '--mode', cleanMode,
