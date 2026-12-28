@@ -19,6 +19,8 @@ export function FreefallBridgePanel({
   const [busy, setBusy] = useState(false);
   const [axBusy, setAxBusy] = useState(false);
   const [axOutput, setAxOutput] = useState<string | null>(null);
+  const [axResult, setAxResult] = useState<Record<string, unknown> | null>(null);
+  const [axView, setAxView] = useState<'table' | 'json'>('table');
   const [grantScope, setGrantScope] = useState<'all' | 'specific'>('all');
   const [grantAppsInput, setGrantAppsInput] = useState('firefox, notepad');
   const [grantMinutes, setGrantMinutes] = useState(15);
@@ -101,6 +103,7 @@ export function FreefallBridgePanel({
       await api.freefallStop();
       if (!mountedRef.current) return;
       setAxOutput(null);
+      setAxResult(null);
       onInfo('Desktop disconnected.');
       await refresh({ silent: true });
     } catch (err) {
@@ -116,7 +119,10 @@ export function FreefallBridgePanel({
       const res = await api.freefallQueryAx(
         windowsOnly ? { windowsOnly: true } : { app: appName.trim() || undefined }
       );
-      if (mountedRef.current) setAxOutput(JSON.stringify(res.result, null, 2));
+      if (mountedRef.current) {
+        setAxResult(res.result);
+        setAxOutput(JSON.stringify(res.result, null, 2));
+      }
     } catch (err) {
       if (mountedRef.current) onError(err);
     } finally {
@@ -420,22 +426,123 @@ export function FreefallBridgePanel({
           <div className="empty">Click <strong>Connect Desktop</strong> above to start live inspection.</div>
         )}
 
-        {axOutput && (
-          <pre
-            className="mono"
-            style={{
-              margin: 0,
-              padding: 12,
-              maxHeight: 320,
-              overflow: 'auto',
-              fontSize: 12,
-              background: 'var(--surface-subtle)',
-              borderRadius: 'var(--radius-md)'
-            }}
-          >
-            {axOutput}
-          </pre>
-        )}
+        {axOutput && (() => {
+          const elements = Array.isArray(axResult?.elements)
+            ? (axResult!.elements as Array<Record<string, unknown>>)
+            : [];
+          const windows = Array.isArray(axResult?.windows)
+            ? (axResult!.windows as Array<Record<string, unknown>>)
+            : [];
+          return (
+            <div className="section-stack" style={{ gap: 10 }}>
+              <div className="row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  {elements.length > 0
+                    ? `${elements.length} controls found`
+                    : `${windows.length} windows found`}
+                </span>
+                <div className="row" style={{ gap: 4 }}>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${axView === 'table' ? 'btn-primary' : 'btn-ghost'}`}
+                    onClick={() => setAxView('table')}
+                  >
+                    Summary
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${axView === 'json' ? 'btn-primary' : 'btn-ghost'}`}
+                    onClick={() => setAxView('json')}
+                  >
+                    Raw JSON
+                  </button>
+                </div>
+              </div>
+
+              {axView === 'table' && (elements.length > 0 || windows.length > 0) ? (
+                <div className="table-wrap" style={{ maxHeight: 320, overflow: 'auto' }}>
+                  {elements.length > 0 ? (
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th>Role</th>
+                          <th>Title / Label</th>
+                          <th>Center</th>
+                          <th>Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {elements.slice(0, 60).map((el, idx) => {
+                          const x = Number(el.x);
+                          const y = Number(el.y);
+                          const w = Number(el.w);
+                          const h = Number(el.h);
+                          const hasCoords = Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(w) && Number.isFinite(h);
+                          const cx = hasCoords ? Math.round(x + w / 2) : null;
+                          const cy = hasCoords ? Math.round(y + h / 2) : null;
+                          const title = String(el.title || el.label || el.id || '—');
+                          return (
+                            <tr key={`${el.id || idx}-${idx}`}>
+                              <td className="mono">{String(el.role || '—')}</td>
+                              <td>{title}</td>
+                              <td className="mono">{cx !== null && cy !== null ? `${cx}, ${cy}` : '—'}</td>
+                              <td>
+                                {cx !== null && cy !== null ? (
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-ghost"
+                                    onClick={() => {
+                                      void navigator.clipboard?.writeText(`click ${cx} ${cy}`);
+                                      onInfo(`Copied: click ${cx} ${cy}`);
+                                    }}
+                                  >
+                                    Copy click
+                                  </button>
+                                ) : '—'}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  ) : (
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th>App</th>
+                          <th>Window Title</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {windows.slice(0, 60).map((win, idx) => (
+                          <tr key={`${win.pid || idx}-${idx}`}>
+                            <td className="mono">{String(win.app || win.process || '—')}</td>
+                            <td>{String(win.title || '—')}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              ) : (
+                <pre
+                  className="mono"
+                  style={{
+                    margin: 0,
+                    padding: 12,
+                    maxHeight: 320,
+                    overflow: 'auto',
+                    fontSize: 12,
+                    background: 'var(--surface-subtle)',
+                    borderRadius: 'var(--radius-md)'
+                  }}
+                >
+                  {axOutput}
+                </pre>
+              )}
+            </div>
+          );
+        })()}
       </div>
     </div>
   );

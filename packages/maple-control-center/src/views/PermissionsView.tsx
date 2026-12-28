@@ -22,7 +22,7 @@ import type { ConfirmRequest } from '../components/ConfirmDialog';
 import { groupGrants, lifetimeLabel, workspaceGrantRemainingLabel } from '../grantPresentation';
 import { ActivityView } from './ActivityView';
 
-type PermTab = 'wizard' | 'folders' | 'blocks' | 'audit' | 'features' | 'autonomy' | 'simulator';
+type PermTab = 'wizard' | 'rules' | 'audit' | 'features' | 'autonomy' | 'simulator';
 
 const FOLDER_CAPS: FolderCapability[] = ['read', 'list', 'write', 'create', 'delete', 'execute'];
 
@@ -347,11 +347,8 @@ export function PermissionsView({
         <button type="button" className={`subtab ${tab === 'wizard' ? 'active' : ''}`} onClick={() => setTab('wizard')}>
           Grants ({activeGrants.length})
         </button>
-        <button type="button" className={`subtab ${tab === 'folders' ? 'active' : ''}`} onClick={() => setTab('folders')}>
-          Folders ({folders.length})
-        </button>
-        <button type="button" className={`subtab ${tab === 'blocks' ? 'active' : ''}`} onClick={() => setTab('blocks')}>
-          Blocks ({blocks.length})
+        <button type="button" className={`subtab ${tab === 'rules' ? 'active' : ''}`} onClick={() => setTab('rules')}>
+          Safety Rules ({folders.length + blocks.length})
         </button>
         <button type="button" className={`subtab ${tab === 'audit' ? 'active' : ''}`} onClick={() => setTab('audit')}>
           Audit &amp; Receipts
@@ -862,8 +859,8 @@ export function PermissionsView({
         <ActivityView onError={onError} onInfo={onInfo} />
       )}
 
-      {/* SUBTAB 3: Folder Rules */}
-      {tab === 'folders' && (
+      {/* SUBTAB 2: Safety Rules (Folders + Blocks) */}
+      {tab === 'rules' && (
         <div className="section-stack">
           <form className="panel section-stack" onSubmit={handleAddFolder}>
             <h3>Add Folder Permission Rule</h3>
@@ -940,12 +937,7 @@ export function PermissionsView({
               </div>
             )}
           </div>
-        </div>
-      )}
 
-      {/* SUBTAB 3: Blocks */}
-      {tab === 'blocks' && (
-        <div className="section-stack">
           <form className="panel section-stack" onSubmit={handleAddBlock}>
             <h3>Add Blocked Resource</h3>
             <div className="grid-3">

@@ -6,7 +6,7 @@ import { SkillfulCatalogPanel } from '../features/tasks/SkillfulCatalogPanel';
 import type { TabId } from '../navigation';
 import { OverviewView } from './OverviewView';
 
-type SystemSubTab = 'skills' | 'workflows' | 'packages' | 'runtime';
+type SystemSubTab = 'runtime' | 'automation' | 'more';
 
 export function SystemView({
   onNavigate,
@@ -21,47 +21,18 @@ export function SystemView({
   requestConfirm: (req: ConfirmRequest) => void;
   onSessionInvalidated: (msg: string) => void;
 }) {
-  const [subTab, setSubTab] = useState<SystemSubTab>('skills');
+  const [subTab, setSubTab] = useState<SystemSubTab>('runtime');
 
   return (
     <div className="section-stack">
       <div className="page-header">
         <div>
           <h2>System</h2>
-          <p>
-            Reusable skills, scheduled workflows, capability packages, and runtime health.
-          </p>
+          <p>Runtime health, lifecycle controls, workflows, and reusable skills.</p>
         </div>
       </div>
 
       <div className="subtabs" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === 'skills'}
-          className={`subtab ${subTab === 'skills' ? 'active' : ''}`}
-          onClick={() => setSubTab('skills')}
-        >
-          Skills &amp; Subagents
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === 'workflows'}
-          className={`subtab ${subTab === 'workflows' ? 'active' : ''}`}
-          onClick={() => setSubTab('workflows')}
-        >
-          Workflows
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === 'packages'}
-          className={`subtab ${subTab === 'packages' ? 'active' : ''}`}
-          onClick={() => setSubTab('packages')}
-        >
-          Packages
-        </button>
         <button
           type="button"
           role="tab"
@@ -71,17 +42,26 @@ export function SystemView({
         >
           Runtime &amp; Health
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'automation'}
+          className={`subtab ${subTab === 'automation' ? 'active' : ''}`}
+          onClick={() => setSubTab('automation')}
+        >
+          Skills &amp; Workflows
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'more'}
+          className={`subtab ${subTab === 'more' ? 'active' : ''}`}
+          onClick={() => setSubTab('more')}
+        >
+          Packages
+        </button>
       </div>
 
-      {subTab === 'skills' && (
-        <SkillfulCatalogPanel onError={onError} onInfo={onInfo} requestConfirm={requestConfirm} />
-      )}
-      {subTab === 'workflows' && (
-        <ScheduledWorkflowsPanel onError={onError} onInfo={onInfo} requestConfirm={requestConfirm} />
-      )}
-      {subTab === 'packages' && (
-        <F8CapabilitiesPanel onError={onError} onInfo={onInfo} requestConfirm={requestConfirm} />
-      )}
       {subTab === 'runtime' && (
         <OverviewView
           onNavigate={onNavigate}
@@ -90,6 +70,17 @@ export function SystemView({
           requestConfirm={requestConfirm}
           onSessionInvalidated={onSessionInvalidated}
         />
+      )}
+
+      {subTab === 'automation' && (
+        <div className="section-stack">
+          <ScheduledWorkflowsPanel onError={onError} onInfo={onInfo} requestConfirm={requestConfirm} />
+          <SkillfulCatalogPanel onError={onError} onInfo={onInfo} requestConfirm={requestConfirm} />
+        </div>
+      )}
+
+      {subTab === 'more' && (
+        <F8CapabilitiesPanel onError={onError} onInfo={onInfo} requestConfirm={requestConfirm} />
       )}
     </div>
   );

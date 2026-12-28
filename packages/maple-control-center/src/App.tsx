@@ -2,10 +2,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError } from './api';
 import { AuthGate } from './components/AuthGate';
 import { ConfirmDialog, type ConfirmRequest } from './components/ConfirmDialog';
+import { ToastStack, type ToastItem } from './components/ToastStack';
 import { MyMapleWorkspace } from './features/workspace/MyMapleWorkspace';
-import { PRIMARY_NAV_ITEMS, type TabId } from './navigation';
+import { normalizeTabId, PRIMARY_NAV_ITEMS, type TabId } from './navigation';
 import { AgentView } from './views/AgentView';
 import { ConnectView } from './views/ConnectView';
+import { HomeView } from './views/HomeView';
 import { PermissionsView } from './views/PermissionsView';
 import { SystemView } from './views/SystemView';
 
@@ -33,14 +35,13 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>(() => {
     try {
       const h = window.location.hash.replace(/^#/, '');
-      if (h === 'agent' || h === 'permissions' || h === 'connect' || h === 'system') return h;
+      if (h) return normalizeTabId(h);
     } catch {}
-    return 'connect';
+    return 'home';
   });
   const [handoffAgentSessionId, setHandoffAgentSessionId] = useState<string | null>(null);
 
-  const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [infoBanner, setInfoBanner] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [pendingOAuth, setPendingOAuth] = useState<Array<{
@@ -115,14 +116,23 @@ export default function App() {
     setTheme(prev => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
-  const handleError = useCallback((err: unknown) => {
-    if (err instanceof ApiError && err.status === 401) return;
-    setErrorBanner(formatError(err));
+  const pushToast = useCallback((tone: 'info' | 'error', message: string) => {
+    const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    setToasts(prev => [...prev.slice(-3), { id, tone, message }]);
   }, []);
 
-  const handleInfo = useCallback((msg: string) => {
-    setInfoBanner(msg);
+  const dismissToast = useCallback((id: string) => {
+    setToasts(prev => prev.filter(t => t.id !== id));
   }, []);
+
+  const handleError = useCallback((err: unknown) => {
+    if (err instanceof ApiError && err.status === 401) return;
+    pushToast('error', formatError(err));
+  }, [pushToast]);
+
+  const handleInfo = useCallback((msg: string) => {
+    pushToast('info', msg);
+  }, [pushToast]);
 
   const handleSessionInvalidated = useCallback((msg: string) => {
     api.setCsrfToken(null);
@@ -135,8 +145,7 @@ export default function App() {
     await api.logout();
     setAuthenticated(false);
     setAuthNotice('Signed out cleanly.');
-    setErrorBanner(null);
-    setInfoBanner(null);
+    setToasts([]);
   }, []);
 
   const executeConfirm = useCallback(async () => {
@@ -157,7 +166,6 @@ export default function App() {
     setHandoffAgentSessionId(sessionId || null);
     setActiveTab('agent');
     setSurface('control-center');
-    setErrorBanner(null);
   }, []);
 
   if (surface === 'my-maple') {
@@ -184,7 +192,7 @@ export default function App() {
           try { window.sessionStorage.removeItem('maple_signed_out'); } catch {}
           setAuthenticated(true);
           setAuthNotice(null);
-          setErrorBanner(null);
+          setToasts([]);
         }}
         onOpenMyMaple={() => setSurface('my-maple')}
         onError={handleError}
@@ -220,7 +228,6 @@ export default function App() {
               onClick={() => {
                 setActiveTab(item.id);
                 try { window.location.hash = item.id; } catch {}
-                setErrorBanner(null);
               }}
             >
               <span>{item.label}</span>
@@ -251,19 +258,6 @@ export default function App() {
         </header>
 
         <main className="main-content">
-          {errorBanner && (
-            <div className="banner banner-error" role="alert">
-              <span>{errorBanner}</span>
-              <button type="button" className="btn btn-sm" onClick={() => setErrorBanner(null)}>Dismiss</button>
-            </div>
-          )}
-          {infoBanner && (
-            <div className="banner banner-info" role="status">
-              <span>{infoBanner}</span>
-              <button type="button" className="btn btn-sm" onClick={() => setInfoBanner(null)}>Dismiss</button>
-            </div>
-          )}
-
           {pendingOAuth.map(req => {
             const selectedId = oauthChoice[req.id] || req.preferredMapleClientId || req.mapleClients[0]?.clientId || '';
             return (
@@ -327,6 +321,18 @@ export default function App() {
             );
           })}
 
+          {activeTab === 'home' && (
+            <HomeView
+              onNavigate={tab => {
+                setActiveTab(tab);
+                try { window.location.hash = tab; } catch {}
+              }}
+              onError={handleError}
+              onInfo={handleInfo}
+              requestConfirm={setConfirmReq}
+            />
+          )}
+
           {activeTab === 'agent' && (
             <AgentView
               initialSessionId={handoffAgentSessionId}
@@ -371,6 +377,8 @@ export default function App() {
         onCancel={() => setConfirmReq(null)}
         onAccept={() => void executeConfirm()}
       />
+
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

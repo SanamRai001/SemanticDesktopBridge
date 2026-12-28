@@ -23,6 +23,7 @@ export function ChatGptTunnelPanel({
   const [saving, setSaving] = useState(false);
   const [toggling, setToggling] = useState(false);
   const [apiKeyDraft, setApiKeyDraft] = useState('');
+  const [showKeyForm, setShowKeyForm] = useState(false);
   const pollInFlight = useRef(false);
   const mutationSeq = useRef(0);
   const mountedRef = useRef(true);
@@ -103,6 +104,7 @@ export function ChatGptTunnelPanel({
       setConfigured(true);
       setUpdatedAt(res.updatedAt);
       setReason(null);
+      setShowKeyForm(false);
       onInfo('Saved ChatGPT tunnel key securely with Windows DPAPI.');
     } catch (err) {
       onError(err);
@@ -225,30 +227,41 @@ export function ChatGptTunnelPanel({
           <button type="button" className="btn" onClick={() => void load()} disabled={toggling || loading}>
             Refresh Status
           </button>
+          {configured && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => setShowKeyForm(v => !v)}
+            >
+              {showKeyForm ? 'Hide Key Settings' : 'Update Key'}
+            </button>
+          )}
         </div>
 
-        <form onSubmit={handleSave} style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
-          <div className="row" style={{ alignItems: 'flex-end', flexWrap: 'wrap', gap: 10 }}>
-            <label className="field" style={{ flex: '1 1 280px', marginBottom: 0 }}>
-              {configured ? 'Replace Tunnel Key (CONTROL_PLANE_API_KEY)' : 'Tunnel Key (CONTROL_PLANE_API_KEY)'}
-              <input
-                type="password"
-                value={apiKeyDraft}
-                onChange={(e) => setApiKeyDraft(e.target.value)}
-                placeholder={configured ? 'Paste a new key to replace the saved key' : 'Paste your ChatGPT tunnel key'}
-                autoComplete="off"
-              />
-            </label>
-            <button type="submit" className="btn" disabled={saving || !apiKeyDraft.trim()}>
-              {saving ? 'Saving…' : configured ? 'Update Key' : 'Save Key'}
-            </button>
-            {configured && (
-              <button type="button" className="btn btn-danger" onClick={handleClear} disabled={saving || toggling}>
-                Clear Key
+        {(!configured || showKeyForm) && (
+          <form onSubmit={handleSave} style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+            <div className="row" style={{ alignItems: 'flex-end', flexWrap: 'wrap', gap: 10 }}>
+              <label className="field" style={{ flex: '1 1 280px', marginBottom: 0 }}>
+                {configured ? 'Replace Tunnel Key (CONTROL_PLANE_API_KEY)' : 'Tunnel Key (CONTROL_PLANE_API_KEY)'}
+                <input
+                  type="password"
+                  value={apiKeyDraft}
+                  onChange={(e) => setApiKeyDraft(e.target.value)}
+                  placeholder={configured ? 'Paste a new key to replace the saved key' : 'Paste your ChatGPT tunnel key'}
+                  autoComplete="off"
+                />
+              </label>
+              <button type="submit" className="btn" disabled={saving || !apiKeyDraft.trim()}>
+                {saving ? 'Saving…' : configured ? 'Update Key' : 'Save Key'}
               </button>
-            )}
-          </div>
-        </form>
+              {configured && (
+                <button type="button" className="btn btn-danger" onClick={handleClear} disabled={saving || toggling}>
+                  Clear Key
+                </button>
+              )}
+            </div>
+          </form>
+        )}
 
         <div className="muted" style={{ fontSize: 12, marginTop: 10 }}>
           Profile: <span className="mono">{profileName}</span>
