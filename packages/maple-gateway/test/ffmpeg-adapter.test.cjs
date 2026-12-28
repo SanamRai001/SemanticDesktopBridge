@@ -53,6 +53,19 @@ test('FFmpeg adapter probes, trims, extracts audio, thumbnails, and protects ove
       () => runFfmpegOperation({ operation: 'arbitrary_exec', input: src, output: path.join(dir, 'x.mp4') }),
       /unsupported_ffmpeg_operation/
     );
+
+    // Phase 1 security tests: allowedRoots confinement, newline injection, corrupt file probe
+    await assert.rejects(
+      () => probeMedia(src, { allowedRoots: [path.join(dir, 'other-root')] }),
+      /media_path_outside_allowed_roots/
+    );
+    await assert.rejects(
+      () => runFfmpegOperation({ operation: 'concat', inputs: [src, src + '\nfile \'http://evil\''], output: path.join(dir, 'c.mp4') }),
+      /invalid_input_path/
+    );
+    const corrupt = path.join(dir, 'corrupt.mp4');
+    fs.writeFileSync(corrupt, 'not a real media file at all');
+    await assert.rejects(() => probeMedia(corrupt), /media_probe_failed/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -48,7 +48,8 @@ const BLOCKED_PASSWORD_APPS = new Set([
 
 function normalizeAppStem(name) {
   if (typeof name !== 'string') return '';
-  return name.trim().toLowerCase().replace(/\.exe$/i, '');
+  const base = path.win32.basename(name.trim()).replace(/\.exe$/i, '');
+  return path.posix.basename(base).trim().toLowerCase();
 }
 
 function isBlockedPasswordApp(name) {
@@ -201,6 +202,9 @@ function createFreefallBridge({
 
     if (type === 'client.state') {
       latestState = sanitizeClientState(data);
+      if (latestState?.frontmost_app && isBlockedPasswordApp(latestState.frontmost_app)) {
+        latestScreenFrame = null;
+      }
       onEvent({ type: 'client.state', state: latestState });
       return;
     }
@@ -284,6 +288,7 @@ function createFreefallBridge({
     let buffer = Buffer.alloc(0);
     let fragOpcode = null;
     let fragChunks = [];
+    let fragBytes = 0;
 
     const closeWithProtocolError = () => {
       try {
@@ -352,13 +357,22 @@ function createFreefallBridge({
         }
 
         if (opcode === 0x0) {
-          if (fragOpcode === null) continue;
+          if (fragOpcode === null) {
+            closeWithProtocolError();
+            return;
+          }
+          fragBytes += payload.length;
+          if (fragBytes > MAX_FRAME_BYTES) {
+            closeWithProtocolError();
+            return;
+          }
           fragChunks.push(payload);
           if (!fin) continue;
           const full = Buffer.concat(fragChunks);
           const effective = fragOpcode;
           fragOpcode = null;
           fragChunks = [];
+          fragBytes = 0;
           if (effective === 0x1) {
             try { handleEnvelope(JSON.parse(full.toString('utf8'))); } catch {}
           } else if (effective === 0x2) {
@@ -367,9 +381,15 @@ function createFreefallBridge({
           continue;
         }
 
+        if (fragOpcode !== null) {
+          closeWithProtocolError();
+          return;
+        }
+
         if (!fin) {
           fragOpcode = opcode;
           fragChunks = [payload];
+          fragBytes = payload.length;
           continue;
         }
 
@@ -437,21 +457,41 @@ function createFreefallBridge({
           );
           const closePayload = Buffer.allocUnsafe(2);
           closePayload.writeUInt16BE(WS_CLOSE_POLICY, 0);
-          setTimeout(() => {
+          let destroyTimer = null;
+          const closeTimer = setTimeout(() => {
             if (!socket.destroyed && socket.writable) {
               try {
                 socket.write(encodeWsFrame(0x8, closePayload));
                 socket.end();
-                setTimeout(() => { try { socket.destroy(); } catch {} }, 50);
+                destroyTimer = setTimeout(() => { try { socket.destroy(); } catch {} }, 50);
+                destroyTimer.unref?.();
               } catch {}
             }
           }, 15);
+          closeTimer.unref?.();
+          socket.once('close', () => {
+            clearTimeout(closeTimer);
+            if (destroyTimer) clearTimeout(destroyTimer);
+          });
           return;
         }
         if (reqUrl.pathname !== sessionPath) {
           socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
           socket.destroy();
           return;
+        }
+        const origin = req.headers.origin;
+        if (typeof origin === 'string' && origin.trim()) {
+          let okOrigin = false;
+          try {
+            const parsedOrigin = new URL(origin.trim());
+            okOrigin = parsedOrigin.protocol === 'http:' && LOOPBACK_HOSTS.has(parsedOrigin.hostname.toLowerCase());
+          } catch {}
+          if (!okOrigin) {
+            socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+            socket.destroy();
+            return;
+          }
         }
         const key = req.headers['sec-websocket-key'];
         if (typeof key !== 'string' || !key.trim()) {
@@ -465,6 +505,7 @@ function createFreefallBridge({
           return;
         }
         const accept = crypto.createHash('sha1').update(key.trim() + WS_MAGIC).digest('base64');
+        socket.on('error', () => {});
         socket.write(
           'HTTP/1.1 101 Switching Protocols\r\n' +
           'Upgrade: websocket\r\n' +
@@ -519,8 +560,16 @@ function createFreefallBridge({
     };
   }
 
-  function getLatestFrame({ includeBase64 = false } = {}) {
+  function getLatestFrame({ includeBase64 = false, maxAgeMs = 30_000 } = {}) {
     if (!latestScreenFrame) return null;
+    if (latestState?.frontmost_app && isBlockedPasswordApp(latestState.frontmost_app)) {
+      latestScreenFrame = null;
+      return null;
+    }
+    if (Date.now() - latestScreenFrame.updatedAtMs > maxAgeMs) {
+      latestScreenFrame = null;
+      return null;
+    }
     const out = {
       seq: latestScreenFrame.seq,
       ts: latestScreenFrame.ts,
@@ -582,6 +631,8 @@ function createFreefallBridge({
       throw new Error('blocked_windowsterminal_background');
     }
 
+    const expectedSessionId = sessionId;
+    const seenCmdIds = new Set();
     const wireCmds = cmds.map(c => {
       if (!c || typeof c.line !== 'string' || !c.line.trim()) {
         throw new Error('freefall_invalid_command_line');
@@ -589,16 +640,25 @@ function createFreefallBridge({
       if (c.target && isBlockedPasswordApp(c.target)) {
         throw new Error('blocked_password_manager_app');
       }
+      if (sessionMeta.mode === 'background' && c.target && normalizeAppStem(c.target) === 'windowsterminal') {
+        throw new Error('blocked_windowsterminal_background');
+      }
+      const cmdId = typeof c.cmd_id === 'string' && c.cmd_id.trim()
+        ? c.cmd_id.trim()
+        : `cmd_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
+      if (pendingCmds.has(cmdId) || seenCmdIds.has(cmdId)) {
+        throw new Error(`freefall_duplicate_cmd_id:${cmdId}`);
+      }
+      seenCmdIds.add(cmdId);
       const rawDelay = c.delay_ms === undefined ? 0 : Number(c.delay_ms);
       const delayMs = Number.isFinite(rawDelay) ? Math.max(0, Math.min(2000, Math.floor(rawDelay))) : 0;
       return {
         delayMs,
         wire: {
-          cmd_id: typeof c.cmd_id === 'string' && c.cmd_id.trim()
-            ? c.cmd_id.trim()
-            : `cmd_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`,
+          cmd_id: cmdId,
           line: c.line,
-          mode: typeof c.mode === 'string' ? c.mode : sessionMeta.mode,
+          // Never allow per-command mode to override the session's authorized mode.
+          mode: sessionMeta.mode,
           ...(c.target ? { target: String(c.target) } : {}),
           ...(typeof c.ax_only === 'boolean' ? { ax_only: c.ax_only } : {}),
           ...(ownerApproved === true ? { confirmed: true } : {})
@@ -628,6 +688,9 @@ function createFreefallBridge({
     for (const { wire, delayMs } of wireCmds) {
       if (delayMs > 0) {
         await new Promise(r => setTimeout(r, delayMs));
+      }
+      if (!activeSocket || activeSocket.destroyed || sessionId !== expectedSessionId) {
+        throw new Error('freefall_session_changed');
       }
       const res = await new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
@@ -664,8 +727,9 @@ function createFreefallBridge({
 
 function createFreefallController() {
   let instance = null;
+  let startingPromise = null;
   let clientChild = null;
-  let clientInfo = { running: false, pid: null, app: null, mode: null, lastLine: null };
+  let clientInfo = { running: false, pid: null, app: null, mode: null, lastLine: null, exitCode: null, failed: false };
   const ALLOWED_MODES = new Set(['dry-run', 'background', 'guide']);
   const APP_NAME_RE = /^[a-zA-Z0-9_.\- ]{1,64}$/;
 
@@ -685,23 +749,43 @@ function createFreefallController() {
   function stopClientProc() {
     if (clientChild) {
       const proc = clientChild;
+      const pid = proc.pid;
       clientChild = null;
       try { proc.kill(); } catch {}
+      if (process.platform === 'win32' && pid) {
+        try {
+          const tk = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' });
+          tk.unref?.();
+        } catch {}
+      }
     }
-    clientInfo = { running: false, pid: null, app: null, mode: null, lastLine: null };
+    clientInfo = { running: false, pid: null, app: null, mode: null, lastLine: null, exitCode: null, failed: false };
     return { ...clientInfo };
+  }
+
+  async function ensureListening(port) {
+    if (instance && instance.getStatus().listening) {
+      return { alreadyRunning: true, status: instance.getStatus() };
+    }
+    if (!startingPromise) {
+      startingPromise = (async () => {
+        const next = createFreefallBridge({ host: '127.0.0.1', port });
+        await next.start();
+        instance = next;
+        return next.getStatus();
+      })().finally(() => {
+        startingPromise = null;
+      });
+    }
+    const status = await startingPromise;
+    return { alreadyRunning: false, status };
   }
 
   return Object.freeze({
     getStatus: () => (instance ? { ...instance.getStatus(), clientProc: { ...clientInfo } } : emptyStatus()),
     start: async ({ port = 8765 } = {}) => {
-      if (instance && instance.getStatus().listening) {
-        return { alreadyRunning: true, ...instance.getStatus(), clientProc: { ...clientInfo } };
-      }
-      const next = createFreefallBridge({ host: '127.0.0.1', port });
-      await next.start();
-      instance = next;
-      return { ...next.getStatus(), clientProc: { ...clientInfo } };
+      const { alreadyRunning, status } = await ensureListening(port);
+      return { ...(alreadyRunning ? { alreadyRunning: true } : {}), ...status, clientProc: { ...clientInfo } };
     },
     launchClient: async ({ app = null, mode = 'guide', seconds = null, port = 8765 } = {}) => {
       const cleanApp = typeof app === 'string' && app.trim() ? app.trim() : null;
@@ -716,11 +800,7 @@ function createFreefallController() {
         throw new Error('blocked_windowsterminal_background');
       }
 
-      if (!instance || !instance.getStatus().listening) {
-        const next = createFreefallBridge({ host: '127.0.0.1', port });
-        await next.start();
-        instance = next;
-      }
+      await ensureListening(port);
       const bridgeUrl = instance.getStatus().url;
       stopClientProc();
 
@@ -742,21 +822,23 @@ function createFreefallController() {
         args.push('--seconds', String(cleanSeconds));
       }
       let consentSent = false;
+      let rollingTail = '';
       const proc = spawn(exe, args, {
         shell: false,
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe']
       });
       clientChild = proc;
-      clientInfo = { running: true, pid: proc.pid ?? null, app: cleanApp || 'desktop', mode: cleanMode, lastLine: 'Launching…' };
+      clientInfo = { running: true, pid: proc.pid ?? null, app: cleanApp || 'desktop', mode: cleanMode, lastLine: 'Launching…', exitCode: null, failed: false };
 
       const handleChunk = chunk => {
         const text = chunk.toString('utf8');
+        rollingTail = (rollingTail + text).slice(-512);
         const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
         if (lines.length > 0 && clientChild === proc) {
           clientInfo.lastLine = lines[lines.length - 1].slice(0, 200);
         }
-        if (!consentSent && /Press Enter to accept/i.test(text)) {
+        if (!consentSent && /Press Enter to accept/i.test(rollingTail)) {
           consentSent = true;
           try { proc.stdin.write('\n'); } catch {}
         }
@@ -766,7 +848,15 @@ function createFreefallController() {
       proc.on('error', err => {
         if (clientChild === proc) {
           clientChild = null;
-          clientInfo = { running: false, pid: null, app: cleanApp, mode: cleanMode, lastLine: err?.message || 'spawn_failed' };
+          clientInfo = {
+            running: false,
+            pid: null,
+            app: cleanApp || 'desktop',
+            mode: cleanMode,
+            lastLine: err?.message || 'spawn_failed',
+            exitCode: -1,
+            failed: true
+          };
         }
       });
       proc.on('exit', code => {
@@ -775,9 +865,11 @@ function createFreefallController() {
           clientInfo = {
             running: false,
             pid: null,
-            app: cleanApp,
+            app: cleanApp || 'desktop',
             mode: cleanMode,
-            lastLine: clientInfo.lastLine || `exited (${code ?? 'unknown'})`
+            lastLine: clientInfo.lastLine || `exited (${code ?? 'unknown'})`,
+            exitCode: code ?? null,
+            failed: code !== 0 && code !== null
           };
         }
       });

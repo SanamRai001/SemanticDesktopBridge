@@ -128,8 +128,9 @@ test('refuses non-loopback bind host', () => {
   assert.throws(() => createFreefallBridge({ host: '0.0.0.0', port: 0 }), /non_loopback_host_rejected/);
 });
 
-test('password manager stem matcher detects protected apps', () => {
+test('password manager stem matcher detects protected apps including full paths', () => {
   assert.equal(isBlockedPasswordApp('1Password.exe'), true);
+  assert.equal(isBlockedPasswordApp('C:\\Program Files\\1Password\\1Password.exe'), true);
   assert.equal(isBlockedPasswordApp('KeePassXC'), true);
   assert.equal(isBlockedPasswordApp('bitwarden.exe'), true);
   assert.equal(isBlockedPasswordApp('notepad.exe'), false);
@@ -289,6 +290,29 @@ test('dry-run commands allowed; background requires ownerApproved; password apps
     assert.equal(batchRes.length, 2);
     assert.equal(batchRes[0].ok, true);
     assert.equal(batchRes[1].ok, false);
+
+    // Phase 1 security tests: per-command mode cannot override sessionMeta.mode,
+    // and duplicate cmd_id is rejected
+    const overrideP = bridge.sendCommands([{ line: 'click "OK"', mode: 'background', cmd_id: 'dup_1' }]);
+    const overrideWire = await client.nextJson();
+    assert.equal(overrideWire.data.cmds[0].mode, 'dry-run');
+    await assert.rejects(() => bridge.sendCommands([{ line: 'click "OK"', cmd_id: 'dup_1' }]), /freefall_duplicate_cmd_id/);
+    client.sendJson('computer.command.results', {
+      results: [{ cmd_id: 'dup_1', ok: true, at: Date.now() / 1000 }]
+    });
+    await overrideP;
+
+    // Frame cleared when password manager becomes frontmost
+    const hdr = Buffer.alloc(13);
+    hdr.writeUInt8(MEDIA_KIND_SCREEN_FRAME, 0);
+    hdr.writeDoubleBE(999.0, 1);
+    hdr.writeUInt32BE(99, 9);
+    client.sendBinary(Buffer.concat([hdr, Buffer.from([0xff, 0xd8, 0xff, 0xd9])]));
+    await new Promise(r => setTimeout(r, 30));
+    assert.ok(bridge.getLatestFrame());
+    client.sendJson('client.state', { held: false, frontmost_app: '1Password.exe', pointer: [0, 0] });
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(bridge.getLatestFrame(), null);
   } finally {
     client.close();
     await bridge.close();
