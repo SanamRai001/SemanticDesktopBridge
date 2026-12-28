@@ -16,7 +16,7 @@ const { createLiveProviderAdapterRegistry } = require('./ai-provider-adapters.cj
 const { scrubSecrets } = require('./provider-credential-store.cjs');
 const { derivePrincipal, SOURCE } = require('./requester-principal.cjs');
 const { MAX_TTL_MS } = require('./rank-wide-broker.cjs');
-const { createFreefallBridge } = require('./adapters/freefall-bridge.cjs');
+const { createFreefallController } = require('./adapters/freefall-bridge.cjs');
 const {
   RISK_RANK,
   ALLOWED_BOUNDED_NPM_SCRIPTS,
@@ -260,6 +260,7 @@ function createControlApiServer({
   agentLoop = null,
   runtimeRegistry = null,
   workspaceGrantDispatcher = null,
+  freefallController = null,
   configStore = null,
   tunnelCredentialStore = null,
   outboundMcpManager = null,
@@ -577,7 +578,8 @@ function createControlApiServer({
   const sseClients = new Set(); // { sidHash, ownerClientId, res, unsubscribe, heartbeat, close }
   let boundPort = port;
   let closed = false;
-  let freefallBridge = null;
+  const ownsFreefallController = !freefallController;
+  const effectiveFreefall = freefallController || createFreefallController();
 
   function closeSseClientsForSession(sidHash) {
     for (const client of [...sseClients]) {
@@ -2555,10 +2557,7 @@ function createControlApiServer({
         sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET' });
         return;
       }
-      const status = freefallBridge
-        ? freefallBridge.getStatus()
-        : { listening: false, url: null, connected: false, sessionId: null, session: null, state: null, frameMeta: null, hasFrame: false, frameBytes: 0 };
-      sendJson(res, 200, { ok: true, ...status });
+      sendJson(res, 200, { ok: true, ...effectiveFreefall.getStatus() });
       return;
     }
 
@@ -2582,19 +2581,12 @@ function createControlApiServer({
         sendJson(res, 400, { error: 'invalid_freefall_port' });
         return;
       }
-      if (freefallBridge) {
-        const cur = freefallBridge.getStatus();
-        if (cur.listening) {
-          sendJson(res, 200, { ok: true, alreadyRunning: true, ...cur });
-          return;
-        }
-      }
       try {
-        const nextBridge = createFreefallBridge({ host: '127.0.0.1', port: targetPort });
-        await nextBridge.start();
-        freefallBridge = nextBridge;
-        recordControlAudit({ action: 'control_freefall_start', decision: 'ALLOW', reason: `port=${nextBridge.getStatus().url}` });
-        sendJson(res, 200, { ok: true, ...freefallBridge.getStatus() });
+        const started = await effectiveFreefall.start({ port: targetPort });
+        if (!started.alreadyRunning) {
+          recordControlAudit({ action: 'control_freefall_start', decision: 'ALLOW', reason: `port=${started.url}` });
+        }
+        sendJson(res, 200, { ok: true, ...started });
       } catch (err) {
         sendJson(res, 500, { ok: false, error: err?.message || 'freefall_start_failed' });
       }
@@ -2606,13 +2598,9 @@ function createControlApiServer({
         sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
         return;
       }
-      if (freefallBridge) {
-        const old = freefallBridge;
-        freefallBridge = null;
-        try { await old.close(); } catch {}
-        recordControlAudit({ action: 'control_freefall_stop', decision: 'ALLOW', reason: 'owner_stopped' });
-      }
-      sendJson(res, 200, { ok: true, listening: false, connected: false, url: null });
+      const stopped = await effectiveFreefall.stop();
+      recordControlAudit({ action: 'control_freefall_stop', decision: 'ALLOW', reason: 'owner_stopped' });
+      sendJson(res, 200, { ok: true, ...stopped });
       return;
     }
 
@@ -2621,7 +2609,7 @@ function createControlApiServer({
         sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
         return;
       }
-      if (!freefallBridge || !freefallBridge.getStatus().connected) {
+      if (!effectiveFreefall.getStatus().connected) {
         sendJson(res, 409, { ok: false, error: 'freefall_client_not_connected' });
         return;
       }
@@ -2636,7 +2624,7 @@ function createControlApiServer({
         return;
       }
       try {
-        const result = await freefallBridge.queryAx({
+        const result = await effectiveFreefall.queryAx({
           app: typeof body.app === 'string' && body.app.trim() ? body.app.trim() : null,
           windowsOnly: Boolean(body.windowsOnly)
         });
@@ -3368,10 +3356,8 @@ function createControlApiServer({
     if (closed) return Promise.resolve();
     closed = true;
     revokeAllSessions();
-    if (freefallBridge) {
-      const fb = freefallBridge;
-      freefallBridge = null;
-      void fb.close().catch(() => {});
+    if (ownsFreefallController) {
+      void effectiveFreefall.close().catch(() => {});
     }
     if (typeof server.closeAllConnections === 'function') {
       try { server.closeAllConnections(); } catch {}

@@ -37,7 +37,7 @@ export function FreefallBridgePanel({
   const parsedPort = Number(port);
   const validPort = Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535;
   const connectUrl = status?.url || `ws://127.0.0.1:${validPort ? parsedPort : 8765}/v1/session`;
-  const cliCommand = `freefall-windows.exe --brain ${connectUrl} --mode dry-run --private notepad`;
+  const cliCommand = `freefall-windows.exe --brain ${connectUrl} --mode dry-run --private notepad --text "inspect" --seconds 300`;
 
   const handleStart = async () => {
     if (!validPort) return;

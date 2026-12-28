@@ -131,6 +131,7 @@ function createUnifiedToolHub({
   capabilityPackageManager = null,
   outboundMcpManager = null,
   listDiscoveredRepos = null,
+  freefallController = null,
   receiptStore = null,
   auditLogger = null
 } = {}) {
@@ -538,6 +539,26 @@ function createUnifiedToolHub({
         properties: {
           action: { type: 'string', description: 'Inspection action (default "list_windows").' },
           args: { type: 'object', description: 'Optional inspection filters.' }
+        }
+      }
+    },
+    {
+      name: 'maple_freefall_status',
+      domain: 'desktop',
+      riskRank: 0,
+      description: 'Check Freefall Windows Desktop Bridge status (listening, connected session, mode, bound target app, frame count). Read-only.',
+      inputSchema: { type: 'object', properties: {} }
+    },
+    {
+      name: 'maple_freefall_inspect',
+      domain: 'desktop',
+      riskRank: 1,
+      description: 'Read-only window or UI element inspection through the connected Freefall Windows bridge. Password managers are blocked automatically.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          app: { type: 'string', description: 'Optional target executable stem (e.g. "notepad").' },
+          windowsOnly: { type: 'boolean', description: 'Set true to return visible windows only.' }
         }
       }
     },
@@ -1134,6 +1155,22 @@ function createUnifiedToolHub({
         });
         if (res.status === 'FAILED' || res.status === 'BLOCKED') { status = res.status; error = res.reason; }
         data = res;
+      } else if (name === 'maple_freefall_status') {
+        data = freefallController
+          ? freefallController.getStatus()
+          : { listening: false, connected: false, url: null, reason: 'freefall_controller_unavailable' };
+      } else if (name === 'maple_freefall_inspect') {
+        if (!freefallController || !freefallController.getStatus().connected) {
+          status = 'UNAVAILABLE';
+          error = 'freefall_client_not_connected';
+          data = { status: 'UNAVAILABLE', reason: 'freefall_client_not_connected' };
+        } else {
+          const res = await freefallController.queryAx({
+            app: typeof safeArgs.app === 'string' && safeArgs.app.trim() ? safeArgs.app.trim() : null,
+            windowsOnly: Boolean(safeArgs.windowsOnly)
+          });
+          data = res;
+        }
       } else if (name === 'maple_desktop_act') {
         if (!agentOrchestrator) throw new Error('desktop_agent_unavailable');
         const res = await agentOrchestrator.dispatch({

@@ -13,7 +13,7 @@
 const crypto = require('node:crypto');
 const http = require('node:http');
 
-const WS_MAGIC = '258EAFA5-E914-47DA-95CC-AD5ABDC85B11';
+const WS_MAGIC = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 const SESSION_PATH = '/v1/session';
 const PROBE_PATH = '/v1/freefall-probe';
@@ -425,6 +425,7 @@ function createFreefallBridge({
             return;
           }
           const probeAccept = crypto.createHash('sha1').update(probeKey.trim() + WS_MAGIC).digest('base64');
+          socket.on('error', () => {});
           socket.write(
             'HTTP/1.1 101 Switching Protocols\r\n' +
             'Upgrade: websocket\r\n' +
@@ -433,8 +434,15 @@ function createFreefallBridge({
           );
           const closePayload = Buffer.allocUnsafe(2);
           closePayload.writeUInt16BE(WS_CLOSE_POLICY, 0);
-          socket.write(encodeWsFrame(0x8, closePayload));
-          socket.end();
+          setTimeout(() => {
+            if (!socket.destroyed && socket.writable) {
+              try {
+                socket.write(encodeWsFrame(0x8, closePayload));
+                socket.end();
+                setTimeout(() => { try { socket.destroy(); } catch {} }, 50);
+              } catch {}
+            }
+          }, 15);
           return;
         }
         if (reqUrl.pathname !== sessionPath) {
@@ -488,6 +496,9 @@ function createFreefallBridge({
     if (!server) return Promise.resolve();
     const srv = server;
     server = null;
+    if (typeof srv.closeAllConnections === 'function') {
+      try { srv.closeAllConnections(); } catch {}
+    }
     return new Promise(resolve => srv.close(() => resolve()));
   }
 
@@ -621,8 +632,57 @@ function createFreefallBridge({
   });
 }
 
+function createFreefallController() {
+  let instance = null;
+  const emptyStatus = () => ({
+    listening: false,
+    url: null,
+    connected: false,
+    sessionId: null,
+    session: null,
+    state: null,
+    frameMeta: null,
+    hasFrame: false,
+    frameBytes: 0
+  });
+  return Object.freeze({
+    getStatus: () => (instance ? instance.getStatus() : emptyStatus()),
+    start: async ({ port = 8765 } = {}) => {
+      if (instance && instance.getStatus().listening) {
+        return { alreadyRunning: true, ...instance.getStatus() };
+      }
+      const next = createFreefallBridge({ host: '127.0.0.1', port });
+      await next.start();
+      instance = next;
+      return next.getStatus();
+    },
+    stop: async () => {
+      if (instance) {
+        const old = instance;
+        instance = null;
+        try { await old.close(); } catch {}
+      }
+      return emptyStatus();
+    },
+    queryAx: async ({ app = null, windowsOnly = false, timeoutMs = 8000 } = {}) => {
+      if (!instance || !instance.getStatus().connected) {
+        throw new Error('freefall_client_not_connected');
+      }
+      return instance.queryAx({ app, windowsOnly, timeoutMs });
+    },
+    close: async () => {
+      if (instance) {
+        const old = instance;
+        instance = null;
+        try { await old.close(); } catch {}
+      }
+    }
+  });
+}
+
 module.exports = {
   createFreefallBridge,
+  createFreefallController,
   encodeWsFrame,
   parseMediaFrame,
   isBlockedPasswordApp,

@@ -42,6 +42,7 @@ const { createDeviceRegistry } = require('./modules/connectivity/device-registry
 const { createCapabilityPackageManager } = require('./modules/f8/capability-packages.cjs');
 const { createEvolutionCapabilities } = require('./modules/f8/evolution-capabilities.cjs');
 const { createUnifiedToolHub } = require('./modules/ai-agent/unified-tool-hub.cjs');
+const { createFreefallController } = require('./adapters/freefall-bridge.cjs');
 const { createMapleCodingAgent } = require('./modules/ai-agent/maple-coding-agent.cjs');
 const {
   createHubTokenStore,
@@ -318,6 +319,7 @@ async function main() {
   let oauthGateway = null;
   let oauthAddr = null;
   let controlApi = null;
+  const freefallController = createFreefallController();
   let controlAddr = null;
   let controlBootstrapFile = null;
   let bootstrapFileWritten = false;
@@ -387,6 +389,7 @@ async function main() {
       if (controlApi) {
         try { await controlApi.close(); } catch {}
       }
+      try { await freefallController.close(); } catch {}
       if (oauthGateway) {
         try { await oauthGateway.close(); } catch {}
       }
@@ -591,6 +594,7 @@ async function main() {
         deviceRegistry,
         capabilityPackageManager,
         outboundMcpManager,
+        freefallController,
         listDiscoveredRepos: () => {
           try {
             const inv = runtime.listDiscoveredRepos();
@@ -669,6 +673,7 @@ async function main() {
         agentLoop,
         runtimeRegistry,
         workspaceGrantDispatcher: runtime.rankDispatcher,
+        freefallController,
         configStore,
         tunnelCredentialStore: createTunnelCredentialStore(),
         outboundMcpManager,
