@@ -146,8 +146,12 @@ export function HomeView({
     <div className="section-stack home-cockpit">
       <div className="page-header">
         <div>
-          <h2>Home</h2>
-          <p>Your daily controls in one calm place — tunnel, desktop access, and recent activity.</p>
+          <h2>Welcome back</h2>
+          <p>
+            {tunnelRunning
+              ? 'Maple is live and ready — manage your tunnel, desktop access, and activity here.'
+              : 'Your warm, local-first control space for ChatGPT, desktop access, and repos.'}
+          </p>
         </div>
         <button type="button" className="btn btn-sm" onClick={() => void load()} disabled={loading}>
           {loading ? 'Refreshing…' : 'Refresh'}
