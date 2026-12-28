@@ -1764,7 +1764,11 @@ function createGatewayRuntime({
         const HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS = new Set([
           'maple_freefall_act',
           'maple_freefall_open_app',
-          'maple_media_control'
+          'maple_media_control',
+          'maple_personal_set_today',
+          'maple_personal_upsert_task',
+          'maple_personal_checkin_habit',
+          'maple_personal_upsert_note'
         ]);
         const baseReply = await forwardToChild(msg, ctx);
         if (Array.isArray(baseReply?.result?.tools)) {

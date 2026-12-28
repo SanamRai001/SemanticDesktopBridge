@@ -735,7 +735,7 @@ function createUnifiedToolHub({
       name: 'maple_personal_set_today',
       domain: 'personal',
       riskRank: 2,
-      description: 'Update Today\'s daily intention and/or top objectives list in My Maple. Requires owner approval.',
+      description: 'Update Today\'s daily focus intention and/or top objectives list in My Maple (up to 6 items). Available directly over authenticated MCP.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -759,7 +759,7 @@ function createUnifiedToolHub({
       name: 'maple_personal_upsert_task',
       domain: 'personal',
       riskRank: 2,
-      description: 'Create or update a personal task in My Maple (toggle todo/in_progress/done, set priority p1/p2/p3). Requires owner approval.',
+      description: 'Create or update a personal task in My Maple (toggle todo/in_progress/done, set priority p1/p2/p3). Available directly over authenticated MCP.',
       inputSchema: {
         type: 'object',
         required: ['title'],
@@ -777,7 +777,7 @@ function createUnifiedToolHub({
       name: 'maple_personal_checkin_habit',
       domain: 'personal',
       riskRank: 2,
-      description: 'Check in (or toggle) a daily habit in My Maple by habit ID or title, or create a new habit. Requires owner approval.',
+      description: 'Check in (or toggle) a daily habit in My Maple by habit ID or title, or create a new habit. Available directly over authenticated MCP.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -791,7 +791,7 @@ function createUnifiedToolHub({
       name: 'maple_personal_upsert_note',
       domain: 'personal',
       riskRank: 2,
-      description: 'Create or update a Markdown note in My Maple. Requires owner approval.',
+      description: 'Create or update a Markdown note in My Maple. Available directly over authenticated MCP.',
       inputSchema: {
         type: 'object',
         required: ['title', 'body'],
@@ -1628,6 +1628,17 @@ function createUnifiedToolHub({
         return { allowed: false, reason: 'freefall_controller_unavailable' };
       }
       return freefallController.checkMediaControlGrant({ clientId });
+    }
+    if (
+      toolName === 'maple_personal_set_today' ||
+      toolName === 'maple_personal_upsert_task' ||
+      toolName === 'maple_personal_checkin_habit' ||
+      toolName === 'maple_personal_upsert_note'
+    ) {
+      if (!personalWorkspaceStore) {
+        return { allowed: false, reason: 'personal_workspace_unavailable' };
+      }
+      return { allowed: true, reason: 'personal_workspace_http_enabled' };
     }
     return { allowed: false, reason: 'http_unified_write_requires_canonical_grant_tool' };
   }

@@ -174,6 +174,36 @@ test('checkHttpUnifiedApproval gates maple_freefall_act and maple_media_control 
     assert.equal(typeof initReply?.result?.instructions, 'string');
     assert.ok(initReply.result.instructions.includes('maple_freefall_act'));
     assert.ok(initReply.result.instructions.includes('maple_media_control'));
+    assert.ok(initReply.result.instructions.includes('maple_personal_upsert_task'));
+
+    // Personal workspace write tools are allowed over HTTP strictly when personalWorkspaceStore is present
+    const { createPersonalWorkspaceStore } = require('../src/modules/workspace/personal-workspace.cjs');
+    const wsStore = createPersonalWorkspaceStore({ coordinationDir: dir });
+    const personalHub = createUnifiedToolHub({
+      workspaceRoot: dir,
+      personalWorkspaceStore: wsStore,
+      receiptStore
+    });
+    assert.equal(
+      personalHub.checkHttpUnifiedApproval({ toolName: 'maple_personal_set_today', clientId: 'chatgpt-tunnel', args: {} }).allowed,
+      true
+    );
+    assert.equal(
+      personalHub.checkHttpUnifiedApproval({ toolName: 'maple_personal_upsert_task', clientId: 'chatgpt-tunnel', args: {} }).allowed,
+      true
+    );
+    assert.deepEqual(
+      personalHub.checkHttpUnifiedApproval({ toolName: 'maple_workflows_run', clientId: 'chatgpt-tunnel', args: {} }),
+      { allowed: false, reason: 'http_unified_write_requires_canonical_grant_tool' }
+    );
+    const addedTask = await personalHub.executeTool({
+      name: 'maple_personal_upsert_task',
+      args: { title: 'Test from ChatGPT', priority: 'p1' },
+      requester: 'mcp-http:chatgpt-tunnel',
+      ownerApproved: true
+    });
+    assert.equal(addedTask.ok, true);
+    assert.ok(wsStore.getSnapshot().tasks.some(t => t.title === 'Test from ChatGPT'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

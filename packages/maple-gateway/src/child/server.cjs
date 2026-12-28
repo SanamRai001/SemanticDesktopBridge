@@ -206,6 +206,7 @@ async function handle(message) {
         '3. Open apps with maple_freefall_open_app ({ "app": "firefox" }).',
         '4. Click/type/press keys with maple_freefall_act — always pass the app name in top-level "app" (NEVER inside commands[].target, which is only optional { x, y, display? } coordinates). Windows background mode supports "click X Y" (using button center coordinates from maple_freefall_inspect), "scroll", "type <text>", and plain keys ("key enter", "key tab", "key backspace", "key escape") — do NOT use modifier shortcuts like ctrl+t or alt+f4. Example: { "app": "firefox", "commands": [{ "line": "click 1480 28" }, { "line": "click 870 80", "delay_ms": 250 }, { "line": "type https://example.com", "delay_ms": 200 }, { "line": "key enter", "delay_ms": 150 }] }.',
         'Media playback/volume: use maple_media_control ({ "action": "play_pause" | "next" | "previous" | "stop" | "mute" | "volume_up" | "volume_down" }).',
+        'My Maple personal workspace (focus, objectives, tasks, habits, notes): use maple_personal_get_today / maple_personal_daily_summary / maple_personal_search to read, and maple_personal_set_today / maple_personal_upsert_task / maple_personal_checkin_habit / maple_personal_upsert_note to add or update items directly for the owner.',
         'Repositories & code: use maple_dev_repos and maple_dev_* tools.',
         'If a Rank 2/3 tool returns BLOCKED, tell the owner which grant to enable in Maple Control Center (http://127.0.0.1:5173) instead of trying substitute tools.'
       ].join('\n')

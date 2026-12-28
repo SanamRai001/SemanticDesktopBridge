@@ -29,7 +29,13 @@ function getInitialTheme(): 'light' | 'dark' {
 
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(getInitialTheme);
-  const [surface, setSurface] = useState<'control-center' | 'my-maple'>('control-center');
+  const [surface, setSurface] = useState<'control-center' | 'my-maple'>(() => {
+    try {
+      const saved = window.sessionStorage.getItem('maple_surface');
+      if (saved === 'control-center' || saved === 'my-maple') return saved;
+    } catch {}
+    return 'my-maple';
+  });
   const [authenticated, setAuthenticated] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>(() => {
@@ -63,7 +69,10 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    document.title = surface === 'my-maple' ? 'Maple — My Maple' : 'Maple — Control Center';
+    document.title = surface === 'my-maple' ? 'Maple' : 'Maple — Settings';
+    try {
+      window.sessionStorage.setItem('maple_surface', surface);
+    } catch {}
   }, [surface]);
 
   useEffect(() => {
