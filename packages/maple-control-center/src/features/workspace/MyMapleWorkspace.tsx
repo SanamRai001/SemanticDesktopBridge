@@ -9,12 +9,13 @@ import {
 } from './localWorkspaceStore';
 
 type TaskFilter = 'open' | 'done';
+type AddMode = 'task' | 'objective' | 'focus' | 'habit';
 
 function formatReadableDate(): string {
   try {
     return new Intl.DateTimeFormat(undefined, {
       weekday: 'long',
-      month: 'short',
+      month: 'long',
       day: 'numeric'
     }).format(new Date());
   } catch {
@@ -40,19 +41,14 @@ export function MyMapleWorkspace({
 }) {
   const [workspace, setWorkspace] = useState<PersonalWorkspaceSnapshot>(() => loadLocalWorkspace());
   const [syncState, setSyncState] = useState<'local' | 'syncing' | 'synced'>(gatewayConnected ? 'syncing' : 'local');
-
-  // Focus & objectives
-  const [intentionDraft, setIntentionDraft] = useState(() => loadLocalWorkspace().today.intention || '');
-  const [objectiveDraft, setObjectiveDraft] = useState('');
-
-  // Tasks
-  const [taskTitle, setTaskTitle] = useState('');
-  const [taskPriority, setTaskPriority] = useState<'p1' | 'p2' | 'p3'>('p2');
   const [taskFilter, setTaskFilter] = useState<TaskFilter>('open');
 
-  // Habits (collapsed by default for zero clutter)
-  const [habitName, setHabitName] = useState('');
-  const [habitsOpen, setHabitsOpen] = useState(false);
+  // Single Quick-Add Modal (keeps the dashboard completely free of cluttered input boxes!)
+  const [addOpen, setAddOpen] = useState(false);
+  const [addMode, setAddMode] = useState<AddMode>('task');
+  const [draftText, setDraftText] = useState('');
+  const [draftPriority, setDraftPriority] = useState<'p1' | 'p2' | 'p3'>('p2');
+  const modalInputRef = useRef<HTMLInputElement | null>(null);
 
   // Bottom Ask Maple bar
   const [quickPrompt, setQuickPrompt] = useState('');
@@ -61,9 +57,7 @@ export function MyMapleWorkspace({
   const [quickError, setQuickError] = useState<string | null>(null);
   const [quickResolving, setQuickResolving] = useState(false);
 
-  const focusedInputRef = useRef(false);
   const mountedRef = useRef(true);
-
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
@@ -85,16 +79,12 @@ export function MyMapleWorkspace({
         const res = await api.getWorkspaceSnapshot();
         if (!mountedRef.current || !res.workspace) return;
         applyLocal(res.workspace);
-        if (!focusedInputRef.current) {
-          setIntentionDraft(res.workspace.today.intention || '');
-        }
         setSyncState('synced');
       } else {
         const local = loadLocalWorkspace();
         const synced = await api.syncWorkspaceSnapshot(local);
         if (!mountedRef.current) return;
         applyLocal(synced.snapshot);
-        setIntentionDraft(synced.snapshot.today.intention || '');
         setSyncState('synced');
       }
     } catch {
@@ -106,14 +96,41 @@ export function MyMapleWorkspace({
     if (gatewayConnected) {
       void syncWithGateway();
       const id = window.setInterval(() => {
-        if (!focusedInputRef.current) {
-          void syncWithGateway({ silent: true });
-        }
+        if (!addOpen) void syncWithGateway({ silent: true });
       }, 8000);
       return () => window.clearInterval(id);
     }
     setSyncState('local');
-  }, [gatewayConnected, syncWithGateway]);
+  }, [gatewayConnected, syncWithGateway, addOpen]);
+
+  // Keyboard shortcuts: 'n' opens quick add, Escape closes modal
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && addOpen) {
+        setAddOpen(false);
+        return;
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (e.key.toLowerCase() === 'n' && !addOpen && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        openQuickAdd('task');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [addOpen]);
+
+  useEffect(() => {
+    if (addOpen) {
+      window.setTimeout(() => modalInputRef.current?.focus(), 40);
+    }
+  }, [addOpen, addMode]);
+
+  function openQuickAdd(mode: AddMode) {
+    setAddMode(mode);
+    setDraftText(mode === 'focus' ? (workspace.today.intention || '') : '');
+    setAddOpen(true);
+  }
 
   // --- Ask Maple Handlers ---
   async function refreshIfPersonalToolsMutated(session: AgentSessionDetail) {
@@ -128,10 +145,7 @@ export function MyMapleWorkspace({
     if (mutated && gatewayConnected) {
       try {
         const res = await api.getWorkspaceSnapshot();
-        if (res.workspace) {
-          applyLocal(res.workspace);
-          setIntentionDraft(res.workspace.today.intention || '');
-        }
+        if (res.workspace) applyLocal(res.workspace);
       } catch {}
     }
   }
@@ -181,10 +195,9 @@ export function MyMapleWorkspace({
     }
   }
 
-  // --- Today's Focus & Objectives ---
+  // --- Data Mutations ---
   async function persistToday(updatedToday: PersonalWorkspaceSnapshot['today']) {
-    const nextWs: PersonalWorkspaceSnapshot = { ...workspace, today: updatedToday };
-    applyLocal(nextWs);
+    applyLocal({ ...workspace, today: updatedToday });
     if (gatewayConnected) {
       try {
         await api.updateWorkspaceToday(updatedToday);
@@ -194,86 +207,98 @@ export function MyMapleWorkspace({
     }
   }
 
-  function handleSaveIntention() {
-    const trimmed = intentionDraft.trim();
-    if (trimmed === (workspace.today.intention || '')) return;
-    void persistToday({
-      ...workspace.today,
-      dateKey: todayKey(),
-      intention: trimmed
-    });
-  }
-
-  function handleAddObjective(e: React.FormEvent) {
+  async function handleModalSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const text = objectiveDraft.trim();
-    if (!text) return;
-    setObjectiveDraft('');
-    const nextPriorities = [
-      ...workspace.today.priorities,
-      { id: makeLocalId('pri'), text, done: false }
-    ].slice(0, 6);
-    void persistToday({
-      ...workspace.today,
-      dateKey: todayKey(),
-      intention: intentionDraft.trim(),
-      priorities: nextPriorities
-    });
+    const text = draftText.trim();
+    if (!text && addMode !== 'focus') return;
+
+    if (addMode === 'focus') {
+      await persistToday({
+        ...workspace.today,
+        dateKey: todayKey(),
+        intention: text
+      });
+    } else if (addMode === 'objective') {
+      const nextPriorities = [
+        ...workspace.today.priorities,
+        { id: makeLocalId('pri'), text, done: false }
+      ].slice(0, 6);
+      await persistToday({
+        ...workspace.today,
+        dateKey: todayKey(),
+        priorities: nextPriorities
+      });
+    } else if (addMode === 'task') {
+      const iso = new Date().toISOString();
+      const draft = {
+        id: makeLocalId('ptask'),
+        title: text,
+        status: 'todo' as const,
+        priority: draftPriority,
+        dueDate: null,
+        projectId: null,
+        goalId: null,
+        tags: [],
+        notes: '',
+        createdAt: iso,
+        updatedAt: iso
+      };
+      setTaskFilter('open');
+      applyLocal({ ...workspace, tasks: [draft, ...workspace.tasks] });
+      if (gatewayConnected) {
+        try {
+          const res = await api.upsertWorkspaceTask(draft);
+          applyLocal({
+            ...workspace,
+            tasks: [res.task, ...workspace.tasks.filter(t => t.id !== draft.id && t.id !== res.task.id)]
+          });
+        } catch (err) {
+          onError(err);
+        }
+      }
+    } else if (addMode === 'habit') {
+      const iso = new Date().toISOString();
+      const draft = {
+        id: makeLocalId('hab'),
+        name: text,
+        cadence: 'daily' as const,
+        streak: 0,
+        completedDates: [],
+        createdAt: iso,
+        updatedAt: iso
+      };
+      applyLocal({ ...workspace, habits: [...workspace.habits, draft] });
+      if (gatewayConnected) {
+        try {
+          const res = await api.upsertWorkspaceHabit(draft);
+          applyLocal({
+            ...workspace,
+            habits: [...workspace.habits.filter(h => h.id !== draft.id && h.id !== res.habit.id), res.habit]
+          });
+        } catch (err) {
+          onError(err);
+        }
+      }
+    }
+
+    setDraftText('');
+    setAddOpen(false);
   }
 
   function handleToggleObjective(id: string) {
-    const nextPriorities = workspace.today.priorities.map(p =>
-      p.id === id ? { ...p, done: !p.done } : p
-    );
     void persistToday({
       ...workspace.today,
       dateKey: todayKey(),
-      priorities: nextPriorities
+      priorities: workspace.today.priorities.map(p => (p.id === id ? { ...p, done: !p.done } : p))
     });
   }
 
   function handleRemoveObjective(id: string) {
-    const nextPriorities = workspace.today.priorities.filter(p => p.id !== id);
     void persistToday({
       ...workspace.today,
       dateKey: todayKey(),
-      priorities: nextPriorities
+      priorities: workspace.today.priorities.filter(p => p.id !== id)
     });
-  }
-
-  // --- Tasks ---
-  async function handleAddTask(e: React.FormEvent) {
-    e.preventDefault();
-    const title = taskTitle.trim();
-    if (!title) return;
-    const iso = new Date().toISOString();
-    const draft = {
-      id: makeLocalId('ptask'),
-      title,
-      status: 'todo' as const,
-      priority: taskPriority,
-      dueDate: null,
-      projectId: null,
-      goalId: null,
-      tags: [],
-      notes: '',
-      createdAt: iso,
-      updatedAt: iso
-    };
-    setTaskTitle('');
-    if (taskFilter === 'done') setTaskFilter('open');
-    applyLocal({ ...workspace, tasks: [draft, ...workspace.tasks] });
-    if (gatewayConnected) {
-      try {
-        const res = await api.upsertWorkspaceTask(draft);
-        applyLocal({
-          ...workspace,
-          tasks: [res.task, ...workspace.tasks.filter(t => t.id !== draft.id && t.id !== res.task.id)]
-        });
-      } catch (err) {
-        onError(err);
-      }
-    }
   }
 
   async function handleToggleTaskDone(id: string) {
@@ -308,36 +333,6 @@ export function MyMapleWorkspace({
     }
   }
 
-  // --- Habits ---
-  async function handleAddHabit(e: React.FormEvent) {
-    e.preventDefault();
-    const title = habitName.trim();
-    if (!title) return;
-    const iso = new Date().toISOString();
-    const draft = {
-      id: makeLocalId('hab'),
-      name: title,
-      cadence: 'daily' as const,
-      streak: 0,
-      completedDates: [],
-      createdAt: iso,
-      updatedAt: iso
-    };
-    setHabitName('');
-    applyLocal({ ...workspace, habits: [...workspace.habits, draft] });
-    if (gatewayConnected) {
-      try {
-        const res = await api.upsertWorkspaceHabit(draft);
-        applyLocal({
-          ...workspace,
-          habits: [...workspace.habits.filter(h => h.id !== draft.id && h.id !== res.habit.id), res.habit]
-        });
-      } catch (err) {
-        onError(err);
-      }
-    }
-  }
-
   async function handleCheckinHabit(id: string) {
     const key = todayKey();
     const target = workspace.habits.find(h => h.id === id);
@@ -363,32 +358,22 @@ export function MyMapleWorkspace({
     }
   }
 
-  async function handleDeleteHabit(id: string) {
-    applyLocal({
-      ...workspace,
-      habits: workspace.habits.filter(h => h.id !== id)
-    });
-    if (gatewayConnected) {
-      try {
-        await api.deleteWorkspaceHabit(id);
-      } catch (err) {
-        onError(err);
-      }
-    }
-  }
-
   const today = todayKey();
+  const objectives = workspace.today.priorities || [];
+  const objDone = objectives.filter(p => p.done).length;
+  const objPct = objectives.length > 0 ? Math.round((objDone / objectives.length) * 100) : 0;
+
   const openTasks = workspace.tasks.filter(t => t.status !== 'done');
   const doneTasks = workspace.tasks.filter(t => t.status === 'done');
   const visibleTasks = taskFilter === 'open' ? openTasks : doneTasks;
-  const doneHabits = workspace.habits.filter(h => h.completedDates.includes(today)).length;
+
   const lastAssistantMsg = (quickSession?.messages || [])
     .filter(m => m.role === 'assistant')
     .slice(-1)[0];
 
   return (
-    <div className="sheet-shell">
-      <header className="sheet-topbar">
+    <div className="dash-shell">
+      <header className="dash-topbar">
         <div className="sheet-brand">
           <img
             src="/assets/aistudio/maple-app-light-512_358f78c3.png"
@@ -397,13 +382,22 @@ export function MyMapleWorkspace({
             referrerPolicy="no-referrer"
           />
           <span className="sheet-brand-name">Maple</span>
+          <span className="dash-date">{formatReadableDate()}</span>
           <span className={`live-pill ${syncState === 'synced' ? 'is-live' : ''}`}>
             <span className="live-dot" aria-hidden="true" />
             {syncState === 'synced' ? 'Synced' : syncState === 'syncing' ? 'Syncing' : 'Local'}
           </span>
         </div>
 
-        <div className="row" style={{ gap: 6 }}>
+        <div className="row" style={{ gap: 8 }}>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => openQuickAdd('task')}
+            title="Shortcut: N"
+          >
+            + Add
+          </button>
           <button type="button" className="btn btn-ghost btn-sm" onClick={onToggleTheme}>
             {theme === 'dark' ? 'Light' : 'Dark'}
           </button>
@@ -418,239 +412,196 @@ export function MyMapleWorkspace({
         </div>
       </header>
 
-      <main className="sheet-main">
-        {/* Date & Focus headline */}
-        <section className="sheet-hero">
-          <div className="sheet-date">{formatReadableDate()}</div>
-          <input
-            type="text"
-            className="focus-headline"
-            value={intentionDraft}
-            placeholder="What matters most today?"
-            aria-label="Today's focus"
-            onFocus={() => { focusedInputRef.current = true; }}
-            onChange={e => setIntentionDraft(e.target.value)}
-            onBlur={() => {
-              focusedInputRef.current = false;
-              handleSaveIntention();
-            }}
-            onKeyDown={e => {
-              if (e.key === 'Enter') {
-                e.currentTarget.blur();
-              }
-            }}
-          />
+      <main className="dash-main">
+        {/* Huge Focus Hero Card */}
+        <section
+          className="dash-hero-card"
+          onClick={() => openQuickAdd('focus')}
+          role="button"
+          tabIndex={0}
+          onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') openQuickAdd('focus'); }}
+          aria-label="Edit today's focus"
+        >
+          <div className="dash-card-label">Today's focus</div>
+          <h1 className={`dash-hero-title ${workspace.today.intention ? '' : 'is-placeholder'}`}>
+            {workspace.today.intention || 'Set the one thing that matters most today.'}
+          </h1>
+          <div className="dash-hero-meta">
+            <span>{openTasks.length} open {openTasks.length === 1 ? 'task' : 'tasks'}</span>
+            <span>{objDone}/{objectives.length} objectives done</span>
+          </div>
         </section>
 
-        {/* Objectives */}
-        <section className="sheet-section">
-          <div className="sheet-section-head">
-            <h3>Objectives</h3>
-            {workspace.today.priorities.length > 0 && (
-              <span className="muted" style={{ fontSize: 12.5 }}>
-                {workspace.today.priorities.filter(p => p.done).length}/{workspace.today.priorities.length}
-              </span>
-            )}
-          </div>
-
-          <div className="checklist">
-            {workspace.today.priorities.map(p => (
-              <div key={p.id} className={`checklist-row ${p.done ? 'is-done' : ''}`}>
-                <button
-                  type="button"
-                  className={`check-circle ${p.done ? 'is-checked' : ''}`}
-                  aria-label={p.done ? `Mark "${p.text}" incomplete` : `Complete "${p.text}"`}
-                  onClick={() => handleToggleObjective(p.id)}
-                >
-                  {p.done && (
-                    <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M2.5 6.2 5 8.6 9.5 3.5" />
-                    </svg>
-                  )}
-                </button>
-                <span className="checklist-text">{p.text}</span>
-                <button
-                  type="button"
-                  className="row-remove"
-                  aria-label={`Remove "${p.text}"`}
-                  onClick={() => handleRemoveObjective(p.id)}
-                >
-                  ×
-                </button>
+        {/* Two HUGE Side-by-Side Dashboard Cards */}
+        <div className="dash-grid">
+          {/* Objectives Card */}
+          <section className="dash-big-card">
+            <div className="dash-card-head">
+              <div>
+                <h2>Objectives</h2>
+                <span className="dash-card-sub">
+                  {objectives.length > 0 ? `${objDone} of ${objectives.length} completed` : 'Your priorities for today'}
+                </span>
               </div>
-            ))}
-          </div>
-
-          {workspace.today.priorities.length < 6 && (
-            <form className="sheet-add-row" onSubmit={handleAddObjective}>
-              <input
-                type="text"
-                className="sheet-inline-input"
-                value={objectiveDraft}
-                placeholder="+ Add an objective and press Enter…"
-                onFocus={() => { focusedInputRef.current = true; }}
-                onBlur={() => { focusedInputRef.current = false; }}
-                onChange={e => setObjectiveDraft(e.target.value)}
-              />
-              {objectiveDraft.trim() && (
-                <button type="submit" className="btn btn-primary btn-sm">Add</button>
-              )}
-            </form>
-          )}
-        </section>
-
-        {/* Tasks */}
-        <section className="sheet-section">
-          <div className="sheet-section-head">
-            <h3>Tasks</h3>
-            <div className="sheet-filter">
               <button
                 type="button"
-                className={`filter-pill ${taskFilter === 'open' ? 'active' : ''}`}
-                onClick={() => setTaskFilter('open')}
+                className="icon-plus-btn"
+                aria-label="Add objective"
+                title="Add objective"
+                onClick={() => openQuickAdd('objective')}
               >
-                Open ({openTasks.length})
-              </button>
-              <button
-                type="button"
-                className={`filter-pill ${taskFilter === 'done' ? 'active' : ''}`}
-                onClick={() => setTaskFilter('done')}
-              >
-                Done ({doneTasks.length})
+                +
               </button>
             </div>
-          </div>
 
-          <form className="sheet-add-row" onSubmit={handleAddTask}>
-            <input
-              type="text"
-              className="sheet-inline-input"
-              value={taskTitle}
-              placeholder="+ Add a task and press Enter…"
-              onFocus={() => { focusedInputRef.current = true; }}
-              onBlur={() => { focusedInputRef.current = false; }}
-              onChange={e => setTaskTitle(e.target.value)}
-            />
-            {taskTitle.trim() && (
-              <>
-                <select
-                  aria-label="Priority"
-                  className="priority-select"
-                  value={taskPriority}
-                  onChange={e => setTaskPriority(e.target.value as 'p1' | 'p2' | 'p3')}
-                >
-                  <option value="p1">High</option>
-                  <option value="p2">Normal</option>
-                  <option value="p3">Low</option>
-                </select>
-                <button type="submit" className="btn btn-primary btn-sm">Add</button>
-              </>
+            {objectives.length > 0 && (
+              <div className="dash-progress" aria-hidden="true">
+                <div className="dash-progress-bar" style={{ width: `${objPct}%` }} />
+              </div>
             )}
-          </form>
 
-          {visibleTasks.length === 0 ? (
-            <div className="sheet-empty">
-              {taskFilter === 'open'
-                ? 'All clear. Ask ChatGPT or type above to add a task.'
-                : 'No completed tasks yet.'}
-            </div>
-          ) : (
-            <div className="checklist">
-              {visibleTasks.map(task => (
-                <div key={task.id} className={`checklist-row ${task.status === 'done' ? 'is-done' : ''}`}>
+            {objectives.length === 0 ? (
+              <div className="dash-empty">
+                <p>No objectives yet.</p>
+                <span className="muted">Ask ChatGPT to plan your day, or click <strong>+</strong>.</span>
+              </div>
+            ) : (
+              <div className="dash-list">
+                {objectives.map(p => (
+                  <div key={p.id} className={`dash-row ${p.done ? 'is-done' : ''}`}>
+                    <button
+                      type="button"
+                      className={`check-circle ${p.done ? 'is-checked' : ''}`}
+                      aria-label={p.done ? `Mark "${p.text}" incomplete` : `Complete "${p.text}"`}
+                      onClick={() => handleToggleObjective(p.id)}
+                    >
+                      {p.done && (
+                        <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M2.5 6.2 5 8.6 9.5 3.5" />
+                        </svg>
+                      )}
+                    </button>
+                    <span className="dash-row-text">{p.text}</span>
+                    <button
+                      type="button"
+                      className="row-remove"
+                      aria-label={`Remove "${p.text}"`}
+                      onClick={() => handleRemoveObjective(p.id)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Tasks Card */}
+          <section className="dash-big-card">
+            <div className="dash-card-head">
+              <div>
+                <h2>Tasks</h2>
+                <span className="dash-card-sub">
+                  {openTasks.length} remaining
+                </span>
+              </div>
+              <div className="row" style={{ gap: 6 }}>
+                <div className="sheet-filter">
                   <button
                     type="button"
-                    className={`check-circle ${task.status === 'done' ? 'is-checked' : ''}`}
-                    aria-label={task.status === 'done' ? `Reopen "${task.title}"` : `Complete "${task.title}"`}
-                    onClick={() => void handleToggleTaskDone(task.id)}
+                    className={`filter-pill ${taskFilter === 'open' ? 'active' : ''}`}
+                    onClick={() => setTaskFilter('open')}
                   >
-                    {task.status === 'done' && (
-                      <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M2.5 6.2 5 8.6 9.5 3.5" />
-                      </svg>
-                    )}
+                    Open
                   </button>
-                  <span className="checklist-text">{task.title}</span>
-                  {task.priority === 'p1' && task.status !== 'done' && (
-                    <span className="priority-dot" title="High priority" aria-label="High priority" />
-                  )}
                   <button
                     type="button"
-                    className="row-remove"
-                    aria-label={`Delete "${task.title}"`}
-                    onClick={() => void handleDeleteTask(task.id)}
+                    className={`filter-pill ${taskFilter === 'done' ? 'active' : ''}`}
+                    onClick={() => setTaskFilter('done')}
                   >
-                    ×
+                    Done ({doneTasks.length})
                   </button>
                 </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* Quiet collapsible Habits strip */}
-        <section className="sheet-section sheet-habits">
-          <button
-            type="button"
-            className="habits-toggle"
-            aria-expanded={habitsOpen}
-            onClick={() => setHabitsOpen(v => !v)}
-          >
-            <span>Daily habits</span>
-            <span className="muted" style={{ fontSize: 12.5 }}>
-              {workspace.habits.length > 0 ? `${doneHabits}/${workspace.habits.length} today` : 'Optional'}
-              {' '}{habitsOpen ? '▾' : '▸'}
-            </span>
-          </button>
-
-          {habitsOpen && (
-            <div className="habits-body">
-              <div className="habit-pills">
-                {workspace.habits.map(h => {
-                  const checked = h.completedDates.includes(today);
-                  const streak = computeLocalStreak(h.completedDates);
-                  return (
-                    <div key={h.id} className={`habit-pill ${checked ? 'is-checked' : ''}`}>
-                      <button
-                        type="button"
-                        className="habit-pill-btn"
-                        onClick={() => void handleCheckinHabit(h.id)}
-                      >
-                        <span>{checked ? '✓' : '○'}</span>
-                        <span>{h.name}</span>
-                        {streak > 0 && <span className="habit-streak">{streak}d</span>}
-                      </button>
-                      <button
-                        type="button"
-                        className="row-remove"
-                        aria-label={`Remove habit "${h.name}"`}
-                        onClick={() => void handleDeleteHabit(h.id)}
-                      >
-                        ×
-                      </button>
-                    </div>
-                  );
-                })}
+                <button
+                  type="button"
+                  className="icon-plus-btn"
+                  aria-label="Add task"
+                  title="Add task"
+                  onClick={() => openQuickAdd('task')}
+                >
+                  +
+                </button>
               </div>
-              <form className="sheet-add-row" onSubmit={handleAddHabit}>
-                <input
-                  type="text"
-                  className="sheet-inline-input"
-                  value={habitName}
-                  placeholder="+ Add a daily habit…"
-                  onFocus={() => { focusedInputRef.current = true; }}
-                  onBlur={() => { focusedInputRef.current = false; }}
-                  onChange={e => setHabitName(e.target.value)}
-                />
-                {habitName.trim() && (
-                  <button type="submit" className="btn btn-primary btn-sm">Add</button>
-                )}
-              </form>
             </div>
-          )}
-        </section>
 
-        {/* Inline AI reply / approval if present */}
+            {visibleTasks.length === 0 ? (
+              <div className="dash-empty">
+                <p>{taskFilter === 'open' ? 'You are all caught up.' : 'Nothing completed yet.'}</p>
+                {taskFilter === 'open' && (
+                  <span className="muted">Ask ChatGPT to add tasks, or press <strong>N</strong>.</span>
+                )}
+              </div>
+            ) : (
+              <div className="dash-list">
+                {visibleTasks.map(task => (
+                  <div key={task.id} className={`dash-row ${task.status === 'done' ? 'is-done' : ''}`}>
+                    <button
+                      type="button"
+                      className={`check-circle ${task.status === 'done' ? 'is-checked' : ''}`}
+                      aria-label={task.status === 'done' ? `Reopen "${task.title}"` : `Complete "${task.title}"`}
+                      onClick={() => void handleToggleTaskDone(task.id)}
+                    >
+                      {task.status === 'done' && (
+                        <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M2.5 6.2 5 8.6 9.5 3.5" />
+                        </svg>
+                      )}
+                    </button>
+                    <span className="dash-row-text">{task.title}</span>
+                    {task.priority === 'p1' && task.status !== 'done' && (
+                      <span className="priority-dot" title="High priority" aria-label="High priority" />
+                    )}
+                    <button
+                      type="button"
+                      className="row-remove"
+                      aria-label={`Delete "${task.title}"`}
+                      onClick={() => void handleDeleteTask(task.id)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Quiet Habits Pill Row (only shown when habits exist) */}
+        {workspace.habits.length > 0 && (
+          <section className="dash-habits-row">
+            <span className="dash-card-label">Daily habits</span>
+            <div className="habit-pills">
+              {workspace.habits.map(h => {
+                const checked = h.completedDates.includes(today);
+                const streak = computeLocalStreak(h.completedDates);
+                return (
+                  <button
+                    key={h.id}
+                    type="button"
+                    className={`habit-pill habit-pill-btn ${checked ? 'is-checked' : ''}`}
+                    onClick={() => void handleCheckinHabit(h.id)}
+                  >
+                    <span>{checked ? '✓' : '○'}</span>
+                    <span>{h.name}</span>
+                    {streak > 0 && <span className="habit-streak">{streak}d</span>}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* Inline AI reply / approval */}
         {(quickError || quickSession?.pendingApproval || lastAssistantMsg) && (
           <section className="sheet-ai-reply">
             {quickError && <div className="status-deny" style={{ fontSize: 13 }}>{quickError}</div>}
@@ -660,20 +611,10 @@ export function MyMapleWorkspace({
                   Approval needed for <strong className="mono">{quickSession.pendingApproval.tool}</strong>
                 </span>
                 <div className="row" style={{ gap: 6 }}>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={quickResolving}
-                    onClick={() => void handleQuickApproval('approve')}
-                  >
+                  <button type="button" className="btn btn-primary btn-sm" disabled={quickResolving} onClick={() => void handleQuickApproval('approve')}>
                     Approve
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={quickResolving}
-                    onClick={() => void handleQuickApproval('deny')}
-                  >
+                  <button type="button" className="btn btn-sm" disabled={quickResolving} onClick={() => void handleQuickApproval('deny')}>
                     Deny
                   </button>
                 </div>
@@ -681,16 +622,8 @@ export function MyMapleWorkspace({
             )}
             {lastAssistantMsg && !quickSession?.pendingApproval && (
               <div className="row-between" style={{ gap: 12, alignItems: 'flex-start' }}>
-                <p style={{ margin: 0, fontSize: 13.5, color: 'var(--text)' }}>
-                  {lastAssistantMsg.text || ''}
-                </p>
-                <button
-                  type="button"
-                  className="row-remove"
-                  style={{ opacity: 0.7 }}
-                  aria-label="Clear reply"
-                  onClick={() => setQuickSession(null)}
-                >
+                <p style={{ margin: 0, fontSize: 14, color: 'var(--text)' }}>{lastAssistantMsg.text || ''}</p>
+                <button type="button" className="row-remove" style={{ opacity: 0.7 }} aria-label="Clear reply" onClick={() => setQuickSession(null)}>
                   ×
                 </button>
               </div>
@@ -706,9 +639,7 @@ export function MyMapleWorkspace({
             type="text"
             className="ask-bar-input"
             value={quickPrompt}
-            placeholder="Ask Maple to add a task, update focus, or plan today…"
-            onFocus={() => { focusedInputRef.current = true; }}
-            onBlur={() => { focusedInputRef.current = false; }}
+            placeholder="Ask Maple to add a task, update objectives, or plan your day…"
             onChange={e => setQuickPrompt(e.target.value)}
             disabled={quickBusy}
           />
@@ -721,6 +652,71 @@ export function MyMapleWorkspace({
           </button>
         </form>
       </div>
+
+      {/* Single Clean Quick-Add Modal */}
+      {addOpen && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Add to Maple" onClick={() => setAddOpen(false)}>
+          <form className="modal-card" onClick={e => e.stopPropagation()} onSubmit={handleModalSubmit}>
+            <div className="row-between">
+              <div className="sheet-filter">
+                {(['task', 'objective', 'focus', 'habit'] as AddMode[]).map(mode => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={`filter-pill ${addMode === mode ? 'active' : ''}`}
+                    onClick={() => {
+                      setAddMode(mode);
+                      setDraftText(mode === 'focus' ? (workspace.today.intention || '') : '');
+                    }}
+                  >
+                    {mode[0].toUpperCase() + mode.slice(1)}
+                  </button>
+                ))}
+              </div>
+              <button type="button" className="row-remove" style={{ opacity: 0.7 }} onClick={() => setAddOpen(false)} aria-label="Close">
+                ×
+              </button>
+            </div>
+
+            <input
+              ref={modalInputRef}
+              type="text"
+              value={draftText}
+              onChange={e => setDraftText(e.target.value)}
+              placeholder={
+                addMode === 'focus'
+                  ? 'What matters most today?'
+                  : addMode === 'objective'
+                    ? 'Add an objective for today…'
+                    : addMode === 'habit'
+                      ? 'Add a daily habit…'
+                      : 'What needs to get done?'
+              }
+            />
+
+            <div className="row-between">
+              {addMode === 'task' ? (
+                <select
+                  aria-label="Priority"
+                  className="priority-select"
+                  value={draftPriority}
+                  onChange={e => setDraftPriority(e.target.value as 'p1' | 'p2' | 'p3')}
+                >
+                  <option value="p1">High priority</option>
+                  <option value="p2">Normal priority</option>
+                  <option value="p3">Low priority</option>
+                </select>
+              ) : <span />}
+              <div className="row" style={{ gap: 8 }}>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAddOpen(false)}>Cancel</button>
+                <button type="submit" className="btn btn-primary btn-sm" disabled={addMode !== 'focus' && !draftText.trim()}>
+                  {addMode === 'focus' ? 'Save Focus' : 'Add'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
