@@ -725,6 +725,41 @@ function createFreefallBridge({
   });
 }
 
+function listOpenWindowsWindows() {
+  if (process.platform !== 'win32') return Promise.resolve([]);
+  return new Promise(resolve => {
+    const ps = 'Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName } | Select-Object ProcessName,Id,MainWindowTitle | ConvertTo-Json -Compress';
+    let out = '';
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+      shell: false,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
+    const timer = setTimeout(() => { try { child.kill(); } catch {} resolve([]); }, 5000);
+    timer.unref?.();
+    child.stdout.on('data', c => { if (out.length < 128 * 1024) out += c.toString('utf8'); });
+    child.on('error', () => { clearTimeout(timer); resolve([]); });
+    child.on('close', () => {
+      clearTimeout(timer);
+      try {
+        const parsed = JSON.parse(out.trim() || '[]');
+        const list = Array.isArray(parsed) ? parsed : [parsed];
+        const windows = list
+          .filter(p => p && typeof p.ProcessName === 'string' && !isBlockedPasswordApp(p.ProcessName))
+          .slice(0, 100)
+          .map(p => ({
+            app: p.ProcessName,
+            pid: Number(p.Id) || null,
+            title: typeof p.MainWindowTitle === 'string' ? p.MainWindowTitle.slice(0, 160) : ''
+          }));
+        resolve(windows);
+      } catch {
+        resolve([]);
+      }
+    });
+  });
+}
+
 function createFreefallController() {
   let instance = null;
   let startingPromise = null;
@@ -781,7 +816,7 @@ function createFreefallController() {
     return { alreadyRunning: false, status };
   }
 
-  return Object.freeze({
+  const apiObj = Object.freeze({
     getStatus: () => (instance ? { ...instance.getStatus(), clientProc: { ...clientInfo } } : emptyStatus()),
     start: async ({ port = 8765 } = {}) => {
       const { alreadyRunning, status } = await ensureListening(port);
@@ -890,10 +925,68 @@ function createFreefallController() {
       return emptyStatus();
     },
     queryAx: async ({ app = null, windowsOnly = false, timeoutMs = 8000 } = {}) => {
+      const cleanApp = typeof app === 'string' && app.trim() ? app.trim() : null;
+      if (cleanApp && isBlockedPasswordApp(cleanApp)) {
+        throw new Error('blocked_password_manager_app');
+      }
+
+      // If caller asks for the open window list, query Freefall first and fall back
+      // to real Windows process/window discovery when full-screen guide mode returns 0.
+      if (windowsOnly === true) {
+        if (instance && instance.getStatus().connected) {
+          try {
+            const res = await instance.queryAx({ app: null, windowsOnly: true, timeoutMs });
+            if (Array.isArray(res?.windows) && res.windows.length > 0) return res;
+          } catch {}
+        }
+        const discovered = await listOpenWindowsWindows();
+        return {
+          query_id: `win_${crypto.randomUUID().replaceAll('-', '').slice(0, 10)}`,
+          app: null,
+          windows: discovered,
+          elements: [],
+          covers: [],
+          frame: null,
+          source: 'windows_process_list'
+        };
+      }
+
+      // Auto-rebind Freefall to the requested app when not already bound to it,
+      // because freefall-windows.exe v0.3.2 only exposes UIA trees for --private <app>.
+      if (cleanApp) {
+        const curStatus = instance ? instance.getStatus() : null;
+        const curTarget = normalizeAppStem(curStatus?.session?.target_app || '');
+        const wantTarget = normalizeAppStem(cleanApp);
+        if (!curStatus?.connected || curTarget !== wantTarget) {
+          await apiObj.launchClient({ app: cleanApp, mode: 'dry-run', seconds: 86400 });
+          const deadline = Date.now() + 8000;
+          while (Date.now() < deadline) {
+            const st = instance ? instance.getStatus() : null;
+            if (st?.connected && normalizeAppStem(st.session?.target_app || '') === wantTarget) {
+              break;
+            }
+            if (!clientChild && clientInfo.failed) {
+              throw new Error(clientInfo.lastLine || 'freefall_rebind_failed');
+            }
+            await new Promise(r => setTimeout(r, 200));
+          }
+        }
+      }
+
       if (!instance || !instance.getStatus().connected) {
         throw new Error('freefall_client_not_connected');
       }
-      return instance.queryAx({ app, windowsOnly, timeoutMs });
+      const res = await instance.queryAx({ app: cleanApp, windowsOnly: false, timeoutMs });
+      if (!cleanApp && (!res?.windows || res.windows.length === 0) && (!res?.elements || res.elements.length === 0)) {
+        const discovered = await listOpenWindowsWindows();
+        return {
+          ...res,
+          windows: discovered,
+          source: 'windows_process_list',
+          note: 'Pass app="<name>" (e.g. "notepad", "chrome", "capcut") to inspect that app\'s UI elements.'
+        };
+      }
+      return res;
     },
     getLatestFrame: ({ includeBase64 = false } = {}) => (instance ? instance.getLatestFrame({ includeBase64 }) : null),
     sendCommands: async (cmds, { ownerApproved = false, stopOnError = true, timeoutMs = 15000 } = {}) => {
@@ -911,6 +1004,7 @@ function createFreefallController() {
       }
     }
   });
+  return apiObj;
 }
 
 module.exports = {

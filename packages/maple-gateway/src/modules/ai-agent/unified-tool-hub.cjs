@@ -1239,10 +1239,10 @@ function createUnifiedToolHub({
           ? freefallController.getStatus()
           : { listening: false, connected: false, url: null, reason: 'freefall_controller_unavailable' };
       } else if (name === 'maple_freefall_inspect') {
-        if (!freefallController || !freefallController.getStatus().connected) {
+        if (!freefallController) {
           status = 'UNAVAILABLE';
-          error = 'freefall_client_not_connected';
-          data = { status: 'UNAVAILABLE', reason: 'freefall_client_not_connected' };
+          error = 'freefall_controller_unavailable';
+          data = { status: 'UNAVAILABLE', reason: 'freefall_controller_unavailable' };
         } else {
           const res = await freefallController.queryAx({
             app: typeof safeArgs.app === 'string' && safeArgs.app.trim() ? safeArgs.app.trim() : null,

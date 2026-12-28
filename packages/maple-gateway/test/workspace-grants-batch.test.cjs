@@ -150,7 +150,11 @@ test('batch repoIds, folderPrefix, rank 1-3 TTL clamping, and revokeAll work end
       headers: hdrs,
       body: JSON.stringify({ windowsOnly: true })
     });
-    assert.equal(rAx.status, 409);
+    assert.equal(rAx.status, 200);
+    const bAx = await rAx.json();
+    assert.equal(bAx.ok, true);
+    assert.equal(bAx.result.source, 'windows_process_list');
+    assert.ok(Array.isArray(bAx.result.windows));
 
     const rStop = await fetch(`${addr.url}/api/v1/freefall/stop`, {
       method: 'POST',

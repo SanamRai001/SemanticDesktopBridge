@@ -2687,10 +2687,6 @@ function createControlApiServer({
         sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
         return;
       }
-      if (!effectiveFreefall.getStatus().connected) {
-        sendJson(res, 409, { ok: false, error: 'freefall_client_not_connected' });
-        return;
-      }
       let body = {};
       try { body = await readBoundedJson(req, maxBodyBytes); } catch (err) {
         sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
@@ -2709,7 +2705,12 @@ function createControlApiServer({
         sendJson(res, 200, { ok: true, result });
       } catch (err) {
         const msg = err?.message || 'freefall_ax_failed';
-        sendJson(res, msg === 'blocked_password_manager_app' ? 403 : 502, { ok: false, error: msg });
+        const code = msg === 'blocked_password_manager_app'
+          ? 403
+          : msg === 'freefall_client_not_connected'
+            ? 409
+            : 502;
+        sendJson(res, code, { ok: false, error: msg });
       }
       return;
     }
