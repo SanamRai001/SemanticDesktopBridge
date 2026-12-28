@@ -91,6 +91,7 @@ export function PermissionsView({
   const [simResult, setSimResult] = useState<EffectiveResult | null>(null);
 
   // Quick Space Grant (multi-repo / folder-space batch grant)
+  const [spaceClient, setSpaceClient] = useState('');
   const [spaceFolder, setSpaceFolder] = useState('__ALL__');
   const [spaceRank, setSpaceRank] = useState<1 | 2 | 3>(2);
   const [spaceSelectedIds, setSpaceSelectedIds] = useState<string[]>([]);
@@ -122,6 +123,7 @@ export function PermissionsView({
       setAutonomy(au.autonomy.globalDefault);
       setStrictDefaultDeny(au.strictFolderDefaultDeny);
       if (!selClient && activeClients.length > 0) setSelClient(activeClients[0].clientId);
+      if (!spaceClient && activeClients.length > 0) setSpaceClient(activeClients[0].clientId);
       if (!selRepo && (rp.repos || []).length > 0) setSelRepo(rp.repos[0].id);
     } catch (err) {
       onError(err);
@@ -608,21 +610,25 @@ export function PermissionsView({
             const selectedSet = new Set(spaceSelectedIds);
             const effectiveSelected = matchingRepos.filter(r => selectedSet.has(r.id)).map(r => r.id);
             const activeClientList = clients.filter(c => !c.revokedAt);
+            const effectiveSpaceClient = spaceClient || selClient;
             const runBatchGrant = async () => {
-              if (!selClient || effectiveSelected.length === 0) return;
+              if (!effectiveSpaceClient || effectiveSelected.length === 0) return;
               setSpaceBusy(true);
               try {
                 const res = await api.mintWorkspaceGrant({
-                  clientId: selClient,
+                  clientId: effectiveSpaceClient,
                   repoIds: effectiveSelected,
                   rank: spaceRank
                 });
                 const okCount = res.granted?.length ?? (res.ok ? 1 : 0);
-                const failCount = res.failed?.length ?? 0;
-                onInfo(
-                  `Granted Rank ${spaceRank} to ${okCount} repo(s) for ${selClient}` +
-                  (failCount > 0 ? ` (${failCount} failed)` : '') + '.'
-                );
+                const failedList = res.failed || [];
+                if (okCount > 0) {
+                  onInfo(`Granted Rank ${spaceRank} (process-scoped) to ${okCount} repo(s) for ${effectiveSpaceClient}.`);
+                }
+                if (failedList.length > 0) {
+                  const summary = failedList.map(f => `${f.repoId}: ${f.reason}`).join('; ');
+                  onError(new Error(`Failed to grant ${failedList.length} repo(s): ${summary}`));
+                }
                 await loadAll();
               } catch (err) {
                 onError(err);
@@ -634,10 +640,10 @@ export function PermissionsView({
               <div className="panel section-stack">
                 <div className="panel-header">
                   <div>
-                    <h3>Quick Space Grant (Multi-Repo)</h3>
+                    <h3>Quick Space Grant (Process-Scoped)</h3>
                     <p className="muted" style={{ marginTop: 4, fontSize: 13 }}>
-                      Grant Rank 1–3 to multiple repositories in one click instead of repeating the wizard.
-                      Secrets, <code className="mono">.env</code>, and blocklist rules stay protected.
+                      Issues temporary in-memory <strong>Session Workspace Grants</strong> (separate from persistent Wizard capability grants).
+                      Grants expire on gateway restart and allow tests/scripts to run with your Windows account privileges.
                     </p>
                   </div>
                   <span className="muted mono">{effectiveSelected.length} selected</span>
@@ -646,7 +652,7 @@ export function PermissionsView({
                 <div className="row" style={{ gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
                   <label className="field" style={{ flex: '1 1 180px' }}>
                     <span>Client</span>
-                    <select value={selClient} onChange={e => setSelClient(e.target.value)}>
+                    <select value={effectiveSpaceClient} onChange={e => setSpaceClient(e.target.value)}>
                       {activeClientList.length === 0 && <option value="">No active clients</option>}
                       {activeClientList.map(c => (
                         <option key={c.clientId} value={c.clientId}>{c.clientId}</option>
@@ -659,16 +665,8 @@ export function PermissionsView({
                     <select
                       value={spaceFolder}
                       onChange={e => {
-                        const next = e.target.value;
-                        setSpaceFolder(next);
-                        const nextRepos = next === '__ALL__'
-                          ? repos
-                          : repos.filter(r => {
-                              const rp = (r.path || '').replace(/\//g, '\\').toLowerCase();
-                              const pref = next.toLowerCase();
-                              return rp === pref || rp.startsWith(pref + '\\');
-                            });
-                        setSpaceSelectedIds(nextRepos.map(r => r.id));
+                        setSpaceFolder(e.target.value);
+                        setSpaceSelectedIds([]);
                       }}
                     >
                       <option value="__ALL__">All discovered ({repos.length})</option>
@@ -754,24 +752,21 @@ export function PermissionsView({
                   <button
                     type="button"
                     className="btn btn-primary"
-                    disabled={!selClient || effectiveSelected.length === 0 || spaceBusy}
+                    disabled={!effectiveSpaceClient || effectiveSelected.length === 0 || spaceBusy}
                     onClick={() => {
-                      if (spaceRank === 3 || effectiveSelected.length > 1) {
-                        requestConfirm({
-                          title: `Grant Rank ${spaceRank} to ${effectiveSelected.length} repositories?`,
-                          description:
-                            `Client: ${selClient}. ` +
-                            `Scope: ${spaceFolder === '__ALL__' ? 'All discovered' : spaceFolder}. ` +
-                            (spaceRank === 3
-                              ? 'Rank 3 allows review-branch pushes and managed dev-process lifecycle actions.'
-                              : 'Grants stay process-scoped and revocable anytime.'),
-                          confirmLabel: `Grant Rank ${spaceRank}`,
-                          danger: spaceRank === 3,
-                          onConfirm: runBatchGrant
-                        });
-                      } else {
-                        void runBatchGrant();
-                      }
+                      requestConfirm({
+                        title: `Grant Rank ${spaceRank} to ${effectiveSelected.length} repo(s)?`,
+                        description:
+                          `Client: ${effectiveSpaceClient}. ` +
+                          `Scope: ${spaceFolder === '__ALL__' ? 'All discovered' : spaceFolder}. ` +
+                          'Tests and package scripts can execute code with your Windows account privileges (not an OS sandbox). ' +
+                          (spaceRank === 3
+                            ? 'Rank 3 also allows review-branch pushes and managed dev-process lifecycle actions.'
+                            : 'Process-scoped and revocable anytime.'),
+                        confirmLabel: `Grant Rank ${spaceRank}`,
+                        danger: spaceRank === 3,
+                        onConfirm: runBatchGrant
+                      });
                     }}
                   >
                     {spaceBusy ? 'Granting…' : `Grant Selected (${effectiveSelected.length})`}

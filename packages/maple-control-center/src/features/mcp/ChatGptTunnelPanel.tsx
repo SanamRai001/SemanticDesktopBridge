@@ -25,6 +25,12 @@ export function ChatGptTunnelPanel({
   const [apiKeyDraft, setApiKeyDraft] = useState('');
   const pollInFlight = useRef(false);
   const mutationSeq = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const load = useCallback(async () => {
     const seqAtStart = mutationSeq.current;
@@ -65,15 +71,17 @@ export function ChatGptTunnelPanel({
       pollInFlight.current = true;
       void supervisorApi.getStatus()
         .then(life => {
-          if (seqAtStart !== mutationSeq.current) return;
+          if (!mountedRef.current || seqAtStart !== mutationSeq.current) return;
           if (life?.state?.tunnel) {
             setTunnelState(life.state.tunnel.state || 'UNKNOWN');
             setTunnelPid(life.state.tunnel.pid ?? null);
             setPollStale(false);
+          } else {
+            setPollStale(true);
           }
         })
         .catch(() => {
-          if (seqAtStart !== mutationSeq.current) return;
+          if (!mountedRef.current || seqAtStart !== mutationSeq.current) return;
           // Preserve last known state on transient refresh failure so Start/Stop doesn't flicker.
           setPollStale(true);
         })
@@ -108,9 +116,14 @@ export function ChatGptTunnelPanel({
     setToggling(true);
     try {
       const res = await supervisorApi.startTunnel();
-      setTunnelState(res?.state?.tunnel?.state || 'RUNNING');
-      setTunnelPid(res?.state?.tunnel?.pid ?? null);
-      setPollStale(false);
+      if (!mountedRef.current) return;
+      if (res?.state?.tunnel?.state) {
+        setTunnelState(res.state.tunnel.state);
+        setTunnelPid(res.state.tunnel.pid ?? null);
+        setPollStale(false);
+      } else {
+        setPollStale(true);
+      }
       onInfo('ChatGPT tunnel started inside this Maple session.');
     } catch (err) {
       onError(err);
@@ -124,9 +137,14 @@ export function ChatGptTunnelPanel({
     setToggling(true);
     try {
       const res = await supervisorApi.stopTunnel();
-      setTunnelState(res?.state?.tunnel?.state || 'STOPPED');
-      setTunnelPid(null);
-      setPollStale(false);
+      if (!mountedRef.current) return;
+      if (res?.state?.tunnel?.state) {
+        setTunnelState(res.state.tunnel.state);
+        setTunnelPid(res.state.tunnel.pid ?? null);
+        setPollStale(false);
+      } else {
+        setPollStale(true);
+      }
       onInfo('ChatGPT tunnel stopped.');
     } catch (err) {
       onError(err);
@@ -138,7 +156,9 @@ export function ChatGptTunnelPanel({
   function handleClear() {
     requestConfirm({
       title: 'Clear Saved ChatGPT Tunnel Key?',
-      description: 'This deletes the DPAPI-protected tunnel key from this Windows account. You will need to paste it again to start the ChatGPT tunnel.',
+      description:
+        'This deletes the DPAPI-protected tunnel key from this Windows account. You will need to paste it again to start the ChatGPT tunnel.' +
+        (isRunning ? ' Note: the currently running tunnel stays up until you click Stop Tunnel.' : ''),
       confirmLabel: 'Clear Key',
       onConfirm: async () => {
         try {
@@ -155,7 +175,7 @@ export function ChatGptTunnelPanel({
   }
 
   const isRunning = tunnelState === 'RUNNING';
-  const startCommand = 'node .\\packages\\maple-gateway\\scripts\\unified-local-supervisor.cjs --enable-http-dev-writes';
+  const startCommand = 'node packages/maple-gateway/scripts/unified-local-supervisor.cjs';
 
   return (
     <div className="section-stack">
@@ -202,7 +222,7 @@ export function ChatGptTunnelPanel({
               {toggling ? 'Stopping…' : 'Stop Tunnel'}
             </button>
           )}
-          <button type="button" className="btn" onClick={() => void load()} disabled={toggling}>
+          <button type="button" className="btn" onClick={() => void load()} disabled={toggling || loading}>
             Refresh Status
           </button>
         </div>
@@ -223,7 +243,7 @@ export function ChatGptTunnelPanel({
               {saving ? 'Saving…' : configured ? 'Update Key' : 'Save Key'}
             </button>
             {configured && (
-              <button type="button" className="btn btn-danger" onClick={handleClear}>
+              <button type="button" className="btn btn-danger" onClick={handleClear} disabled={saving || toggling}>
                 Clear Key
               </button>
             )}

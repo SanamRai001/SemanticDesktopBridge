@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
+import type { ConfirmRequest } from '../../components/ConfirmDialog';
 
 type FreefallStatus = Awaited<ReturnType<typeof api.freefallStatus>>;
 
 export function FreefallBridgePanel({
   onError,
-  onInfo
+  onInfo,
+  requestConfirm
 }: {
   onError: (err: unknown) => void;
   onInfo: (msg: string) => void;
+  requestConfirm?: (req: ConfirmRequest) => void;
 }) {
   const [status, setStatus] = useState<FreefallStatus | null>(null);
   const [appName, setAppName] = useState('');
@@ -17,14 +20,23 @@ export function FreefallBridgePanel({
   const [axBusy, setAxBusy] = useState(false);
   const [axOutput, setAxOutput] = useState<string | null>(null);
   const pollInFlight = useRef(false);
+  const mountedRef = useRef(true);
 
-  const refresh = useCallback(async () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  const refresh = useCallback(async ({ silent = false } = {}) => {
     try {
       const next = await api.freefallStatus();
+      if (!mountedRef.current) return;
       setStatus(next);
       setPollStale(false);
     } catch (err) {
-      onError(err);
+      if (!mountedRef.current) return;
+      setPollStale(true);
+      if (!silent) onError(err);
     }
   }, [onError]);
 
@@ -35,10 +47,12 @@ export function FreefallBridgePanel({
       pollInFlight.current = true;
       void api.freefallStatus()
         .then(next => {
+          if (!mountedRef.current) return;
           setStatus(next);
           setPollStale(false);
         })
         .catch(() => {
+          if (!mountedRef.current) return;
           setPollStale(true);
         })
         .finally(() => {
@@ -48,30 +62,46 @@ export function FreefallBridgePanel({
     return () => window.clearInterval(id);
   }, [refresh]);
 
-  const handleConnect = async () => {
+  const doConnect = async () => {
     setBusy(true);
     try {
       await api.freefallLaunchClient({});
-      onInfo('Connected full desktop via Freefall. Press Esc twice or click Disconnect anytime to stop.');
-      await refresh();
+      if (!mountedRef.current) return;
+      onInfo('Launching Freefall desktop client… waiting for connection.');
+      await refresh({ silent: true });
     } catch (err) {
-      onError(err);
+      if (mountedRef.current) onError(err);
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
+  };
+
+  const handleConnect = () => {
+    const req: ConfirmRequest = {
+      title: 'Share full screen with Maple (Freefall)?',
+      description:
+        'This starts Freefall in full-screen guide mode with no automatic time limit so Maple can observe your desktop UI. ' +
+        'Guide mode supports read-only inspection (not unattended clicking). ' +
+        'Press Esc twice or click Disconnect anytime to stop.',
+      confirmLabel: 'Connect Desktop',
+      onConfirm: doConnect
+    };
+    if (requestConfirm) requestConfirm(req);
+    else void doConnect();
   };
 
   const handleDisconnect = async () => {
     setBusy(true);
     try {
       await api.freefallStop();
+      if (!mountedRef.current) return;
       setAxOutput(null);
       onInfo('Desktop disconnected.');
-      await refresh();
+      await refresh({ silent: true });
     } catch (err) {
-      onError(err);
+      if (mountedRef.current) onError(err);
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
@@ -81,15 +111,15 @@ export function FreefallBridgePanel({
       const res = await api.freefallQueryAx(
         windowsOnly ? { windowsOnly: true } : { app: appName.trim() || undefined }
       );
-      setAxOutput(JSON.stringify(res.result, null, 2));
+      if (mountedRef.current) setAxOutput(JSON.stringify(res.result, null, 2));
     } catch (err) {
-      onError(err);
+      if (mountedRef.current) onError(err);
     } finally {
-      setAxBusy(false);
+      if (mountedRef.current) setAxBusy(false);
     }
   };
 
-  const clientFailed = Boolean(!status?.connected && !status?.clientProc?.running && status?.clientProc?.lastLine && status.clientProc.lastLine !== 'Launching…');
+  const clientFailed = Boolean(!status?.connected && !status?.clientProc?.running && status?.clientProc?.failed === true);
   const isActive = Boolean(status?.connected || status?.clientProc?.running);
   const badgeClass = status?.connected
     ? 'badge badge-allow'
@@ -111,9 +141,10 @@ export function FreefallBridgePanel({
       <div className="panel section-stack">
         <div className="panel-header">
           <div>
-            <h3>Desktop Control (Freefall)</h3>
+            <h3>Desktop Bridge (Freefall)</h3>
             <p className="muted" style={{ marginTop: 4, fontSize: 13 }}>
-              Full Windows desktop control through Maple with no time limit. Press <strong>Esc twice</strong> or click <strong>Disconnect</strong> anytime to stop.
+              Shares your Windows screen with Maple in <strong>guide</strong> mode (UI inspection; no time limit).
+              Press <strong>Esc twice</strong> or click <strong>Disconnect</strong> anytime to stop.
             </p>
           </div>
           <div className="row" style={{ gap: 6 }}>
@@ -134,7 +165,7 @@ export function FreefallBridgePanel({
               disabled={busy}
               onClick={handleConnect}
             >
-              {busy ? 'Connecting…' : 'Connect Desktop'}
+              {busy ? 'Launching…' : 'Connect Desktop'}
             </button>
           ) : (
             <button
@@ -146,7 +177,7 @@ export function FreefallBridgePanel({
               {busy ? 'Disconnecting…' : 'Disconnect'}
             </button>
           )}
-          <button type="button" className="btn" onClick={refresh} disabled={busy}>
+          <button type="button" className="btn" onClick={() => void refresh()} disabled={busy}>
             Refresh
           </button>
         </div>
@@ -184,14 +215,14 @@ export function FreefallBridgePanel({
           <div>
             <h3>Inspect Windows &amp; Apps</h3>
             <p className="muted" style={{ marginTop: 4, fontSize: 13 }}>
-              Password managers are blocked automatically. Actions (<code className="mono">maple_freefall_act</code>) support up to 20 batched steps.
+              Password managers are blocked from inspection and cleared from stored frames when foregrounded.
             </p>
           </div>
         </div>
 
         <div className="row" style={{ gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
           <label className="field" style={{ flex: '1 1 200px' }}>
-            <span>Filter App (optional)</span>
+            <span>App Name (for Inspect UI only)</span>
             <input
               type="text"
               value={appName}
@@ -203,15 +234,15 @@ export function FreefallBridgePanel({
             type="button"
             className="btn"
             disabled={!status?.connected || axBusy}
-            onClick={() => handleQuery(true)}
+            onClick={() => void handleQuery(true)}
           >
-            {axBusy ? 'Querying…' : 'Inspect Windows'}
+            {axBusy ? 'Querying…' : 'Inspect All Windows'}
           </button>
           <button
             type="button"
             className="btn btn-primary"
             disabled={!status?.connected || axBusy}
-            onClick={() => handleQuery(false)}
+            onClick={() => void handleQuery(false)}
           >
             {axBusy ? 'Querying…' : 'Inspect UI'}
           </button>

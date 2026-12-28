@@ -70,20 +70,20 @@ export function ConnectView({
         <button
           type="button"
           role="tab"
-          aria-selected={subTab === 'mcp'}
-          className={`subtab ${subTab === 'mcp' ? 'active' : ''}`}
-          onClick={() => setSubTab('mcp')}
-        >
-          MCP Servers
-        </button>
-        <button
-          type="button"
-          role="tab"
           aria-selected={subTab === 'tunnel'}
           className={`subtab ${subTab === 'tunnel' ? 'active' : ''}`}
           onClick={() => setSubTab('tunnel')}
         >
           ChatGPT Tunnel
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'mcp'}
+          className={`subtab ${subTab === 'mcp' ? 'active' : ''}`}
+          onClick={() => setSubTab('mcp')}
+        >
+          MCP Servers
         </button>
         <button
           type="button"
@@ -148,7 +148,7 @@ export function ConnectView({
         <PluginsHubPanel onError={onError} onInfo={onInfo} requestConfirm={requestConfirm} />
       )}
       {subTab === 'freefall' && (
-        <FreefallBridgePanel onError={onError} onInfo={onInfo} />
+        <FreefallBridgePanel onError={onError} onInfo={onInfo} requestConfirm={requestConfirm} />
       )}
       {subTab === 'mobile' && (
         <DevicesConnectivityPanel onError={onError} onInfo={onInfo} requestConfirm={requestConfirm} />

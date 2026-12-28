@@ -781,7 +781,7 @@ export class ControlApiClient {
     );
   }
 
-  // Freefall loopback Windows desktop bridge (read-only inspection in this phase).
+  // Freefall loopback Windows desktop bridge (supports status, inspection, and Rank 3 owner-gated actions).
   freefallStatus() {
     return this.request<{
       ok: boolean;
@@ -814,6 +814,8 @@ export class ControlApiClient {
         app: string | null;
         mode: string | null;
         lastLine: string | null;
+        exitCode?: number | null;
+        failed?: boolean;
       };
     }>('GET', '/api/v1/freefall/status');
   }
