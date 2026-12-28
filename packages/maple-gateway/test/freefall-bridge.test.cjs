@@ -372,6 +372,31 @@ test('dry-run commands allowed; background requires ownerApproved; password apps
     });
     await overrideP;
 
+    // WireCommand.target omits string app names and serializes coordinate struct + element ref
+    const strTargetP = bridge.sendCommands([{ line: 'key ctrl+t', target: 'firefox', cmd_id: 'wt_str' }]);
+    const strTargetWire = await client.nextJson();
+    assert.equal(Object.hasOwn(strTargetWire.data.cmds[0], 'target'), false);
+    client.sendJson('computer.command.results', {
+      results: [{ cmd_id: 'wt_str', ok: true, at: Date.now() / 1000 }]
+    });
+    await strTargetP;
+
+    const coordTargetP = bridge.sendCommands([{ line: 'click 100 200', target: { x: 100, y: 200, display: 1 }, cmd_id: 'wt_coord' }]);
+    const coordTargetWire = await client.nextJson();
+    assert.deepEqual(coordTargetWire.data.cmds[0].target, { x: 100, y: 200, display: 1 });
+    client.sendJson('computer.command.results', {
+      results: [{ cmd_id: 'wt_coord', ok: true, at: Date.now() / 1000 }]
+    });
+    await coordTargetP;
+
+    const elemTargetP = bridge.sendCommands([{ line: 'press #2', element: { table: 't1', n: 2 }, cmd_id: 'wt_elem' }]);
+    const elemTargetWire = await client.nextJson();
+    assert.deepEqual(elemTargetWire.data.cmds[0].element, { table: 't1', n: 2 });
+    client.sendJson('computer.command.results', {
+      results: [{ cmd_id: 'wt_elem', ok: true, at: Date.now() / 1000 }]
+    });
+    await elemTargetP;
+
     // Frame cleared when password manager becomes frontmost
     const hdr = Buffer.alloc(13);
     hdr.writeUInt8(MEDIA_KIND_SCREEN_FRAME, 0);

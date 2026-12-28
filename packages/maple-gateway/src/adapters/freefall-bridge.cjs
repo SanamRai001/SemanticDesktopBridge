@@ -737,11 +737,38 @@ function createFreefallBridge({
       if (!c || typeof c.line !== 'string' || !c.line.trim()) {
         throw new Error('freefall_invalid_command_line');
       }
-      if (c.target && isBlockedPasswordApp(c.target)) {
+      if (typeof c.target === 'string' && isBlockedPasswordApp(c.target)) {
         throw new Error('blocked_password_manager_app');
       }
-      if (sessionMeta.mode === 'background' && c.target && isBlockedInteractiveApp(c.target)) {
+      if (sessionMeta.mode === 'background' && typeof c.target === 'string' && isBlockedInteractiveApp(c.target)) {
         throw new Error('blocked_interactive_app');
+      }
+      let wireTarget = null;
+      if (c.target && typeof c.target === 'object' && !Array.isArray(c.target)) {
+        const tx = Number(c.target.x);
+        const ty = Number(c.target.y);
+        if (Number.isFinite(tx) && Number.isFinite(ty)) {
+          wireTarget = {
+            x: tx,
+            y: ty,
+            ...(Number.isInteger(c.target.display) ? { display: c.target.display } : {})
+          };
+        }
+      }
+      let wireElement = null;
+      if (
+        c.element &&
+        typeof c.element === 'object' &&
+        !Array.isArray(c.element) &&
+        typeof c.element.table === 'string' &&
+        c.element.table.trim() &&
+        Number.isInteger(c.element.n) &&
+        c.element.n >= 1
+      ) {
+        wireElement = {
+          table: c.element.table.trim(),
+          n: c.element.n
+        };
       }
       const cmdId = typeof c.cmd_id === 'string' && c.cmd_id.trim()
         ? c.cmd_id.trim()
@@ -759,7 +786,8 @@ function createFreefallBridge({
           line: c.line,
           // Never allow per-command mode to override the session's authorized mode.
           mode: sessionMeta.mode,
-          ...(c.target ? { target: String(c.target) } : {}),
+          ...(wireTarget ? { target: wireTarget } : {}),
+          ...(wireElement ? { element: wireElement } : {}),
           ...(typeof c.ax_only === 'boolean' ? { ax_only: c.ax_only } : {}),
           ...(ownerApproved === true ? { confirmed: true } : {})
         }

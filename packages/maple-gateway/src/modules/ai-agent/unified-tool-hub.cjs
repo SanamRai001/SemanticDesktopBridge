@@ -588,7 +588,25 @@ function createUnifiedToolHub({
               required: ['line'],
               properties: {
                 line: { type: 'string', description: 'Freefall command line (click, type, scroll, key).' },
-                target: { type: 'string', description: 'Optional target app name.' },
+                target: {
+                  type: 'object',
+                  description: 'Optional coordinate target { x, y, display? }. Do NOT pass app name here; use top-level "app".',
+                  required: ['x', 'y'],
+                  properties: {
+                    x: { type: 'number' },
+                    y: { type: 'number' },
+                    display: { type: 'integer' }
+                  }
+                },
+                element: {
+                  type: 'object',
+                  description: 'Optional UI element reference { table, n } from maple_freefall_inspect.',
+                  required: ['table', 'n'],
+                  properties: {
+                    table: { type: 'string' },
+                    n: { type: 'integer', minimum: 1 }
+                  }
+                },
                 ax_only: { type: 'boolean', description: 'Restrict matching to UIA accessibility elements only.' },
                 delay_ms: { type: 'number', description: 'Optional delay before this step (0..2000 ms).' }
               }
