@@ -2583,9 +2583,68 @@ textarea::placeholder {
 
 .dash-progress-bar {
   height: 100%;
+  width: 100%;
   background: var(--accent);
   border-radius: 999px;
-  transition: transform 240ms ease, width 240ms ease;
+}
+
+/* --- React Bits-inspired Warm Spotlight Card (zero React re-renders) --- */
+.spotlight-card {
+  position: relative;
+  overflow: hidden;
+  --spot-x: 50%;
+  --spot-y: 50%;
+}
+
+.spotlight-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    360px circle at var(--spot-x) var(--spot-y),
+    rgba(212, 81, 30, 0.08),
+    transparent 65%
+  );
+  transition: opacity 220ms ease;
+}
+
+[data-theme='dark'] .spotlight-card::before {
+  background: radial-gradient(
+    380px circle at var(--spot-x) var(--spot-y),
+    rgba(240, 110, 62, 0.13),
+    transparent 65%
+  );
+}
+
+.spotlight-card:hover::before {
+  opacity: 1;
+}
+
+.spotlight-card > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* --- Sliding layoutId Filter Pill --- */
+.filter-pill-motion {
+  position: relative;
+  background: transparent !important;
+}
+
+.filter-pill-bg {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  z-index: 0;
+}
+
+.filter-pill-label {
+  position: relative;
+  z-index: 1;
 }
 
 .dash-list {
