@@ -666,7 +666,7 @@ function createFreefallController() {
   let instance = null;
   let clientChild = null;
   let clientInfo = { running: false, pid: null, app: null, mode: null, lastLine: null };
-  const ALLOWED_MODES = new Set(['dry-run', 'background', 'drive', 'guide']);
+  const ALLOWED_MODES = new Set(['dry-run', 'background', 'guide']);
   const APP_NAME_RE = /^[a-zA-Z0-9_.\- ]{1,64}$/;
 
   const emptyStatus = () => ({
@@ -703,12 +703,15 @@ function createFreefallController() {
       instance = next;
       return { ...next.getStatus(), clientProc: { ...clientInfo } };
     },
-    launchClient: async ({ app = null, mode = 'drive', seconds = null, port = 8765 } = {}) => {
+    launchClient: async ({ app = null, mode = 'guide', seconds = null, port = 8765 } = {}) => {
       const cleanApp = typeof app === 'string' && app.trim() ? app.trim() : null;
       if (cleanApp && !APP_NAME_RE.test(cleanApp)) throw new Error('invalid_app_name');
       if (cleanApp && isBlockedPasswordApp(cleanApp)) throw new Error('blocked_password_manager_app');
-      const cleanMode = String(mode || 'drive').trim();
+      const cleanMode = String(mode || 'guide').trim();
       if (!ALLOWED_MODES.has(cleanMode)) throw new Error('invalid_freefall_mode');
+      if (cleanMode === 'background' && !cleanApp) {
+        throw new Error('background_mode_requires_target_app');
+      }
       if (cleanMode === 'background' && cleanApp && normalizeAppStem(cleanApp) === 'windowsterminal') {
         throw new Error('blocked_windowsterminal_background');
       }

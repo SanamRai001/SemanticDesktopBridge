@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 
 const {
   createFreefallBridge,
+  createFreefallController,
   isBlockedPasswordApp,
   MEDIA_KIND_SCREEN_FRAME
 } = require('../src/adapters/freefall-bridge.cjs');
@@ -112,6 +113,16 @@ function connectWsClient(port, path = '/v1/session') {
     socket.on('error', reject);
   });
 }
+
+test('launchClient rejects unsupported drive mode and background without target app', async () => {
+  const ctrl = createFreefallController();
+  try {
+    await assert.rejects(() => ctrl.launchClient({ mode: 'drive' }), /invalid_freefall_mode/);
+    await assert.rejects(() => ctrl.launchClient({ mode: 'background' }), /background_mode_requires_target_app/);
+  } finally {
+    await ctrl.close();
+  }
+});
 
 test('refuses non-loopback bind host', () => {
   assert.throws(() => createFreefallBridge({ host: '0.0.0.0', port: 0 }), /non_loopback_host_rejected/);

@@ -89,17 +89,22 @@ export function FreefallBridgePanel({
     }
   };
 
-  const isActive = Boolean(status?.connected || status?.clientProc?.running || status?.listening);
+  const clientFailed = Boolean(!status?.connected && !status?.clientProc?.running && status?.clientProc?.lastLine && status.clientProc.lastLine !== 'Launching…');
+  const isActive = Boolean(status?.connected || status?.clientProc?.running);
   const badgeClass = status?.connected
     ? 'badge badge-allow'
-    : status?.listening
-      ? 'badge badge-ask'
-      : 'badge badge-neutral';
+    : clientFailed
+      ? 'badge badge-deny'
+      : status?.clientProc?.running
+        ? 'badge badge-ask'
+        : 'badge badge-neutral';
   const badgeLabel = status?.connected
     ? 'Connected'
-    : status?.listening
-      ? 'Connecting…'
-      : 'Disconnected';
+    : clientFailed
+      ? 'Failed'
+      : status?.clientProc?.running
+        ? 'Connecting…'
+        : 'Disconnected';
 
   return (
     <div className="section-stack">
@@ -146,6 +151,12 @@ export function FreefallBridgePanel({
           </button>
         </div>
 
+        {!status?.connected && status?.clientProc?.lastLine && (
+          <div className={clientFailed ? 'banner banner-error' : 'muted mono'} style={{ fontSize: 12 }}>
+            {status.clientProc.lastLine}
+          </div>
+        )}
+
         {status?.connected && (
           <div className="grid-3" style={{ gap: 10 }}>
             <div className="panel" style={{ padding: 10 }}>
@@ -154,7 +165,7 @@ export function FreefallBridgePanel({
             </div>
             <div className="panel" style={{ padding: 10 }}>
               <div className="muted" style={{ fontSize: 11 }}>Mode</div>
-              <div className="mono" style={{ marginTop: 2 }}>{status.session?.mode || 'drive'}</div>
+              <div className="mono" style={{ marginTop: 2 }}>{status.session?.mode || 'guide'}</div>
             </div>
             <div className="panel" style={{ padding: 10 }}>
               <div className="muted" style={{ fontSize: 11 }}>Latest Frame</div>
