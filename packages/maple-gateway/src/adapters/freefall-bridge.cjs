@@ -1,0 +1,610 @@
+'use strict';
+// Loopback-only WebSocket "brain" bridge for walidboulanouar/freefall (MIT).
+// Speaks protocol/freefall-protocol.v1.json so `freefall-windows` can connect
+// directly to Maple without running Freefall's Python brain.
+//
+// Security invariants:
+// - Loopback-only binding (127.0.0.1 / ::1 / localhost).
+// - Fail-closed command execution: non-dry-run commands require explicit ownerApproved === true.
+// - Blocks known password-manager executables and WindowsTerminal in background mode.
+// - Never logs typed text, clipboard contents, or raw frame bytes.
+// - Zero external dependencies (Node built-in http + crypto RFC 6455 framing).
+
+const crypto = require('node:crypto');
+const http = require('node:http');
+
+const WS_MAGIC = '258EAFA5-E914-47DA-95CC-AD5ABDC85B11';
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
+const SESSION_PATH = '/v1/session';
+const MAX_FRAME_BYTES = 4 * 1024 * 1024; // 4 MiB hard cap per frame
+const MEDIA_HEADER_BYTES = 13; // >BdI: uint8 kind, float64 ts, uint32 seq
+const MEDIA_KIND_SCREEN_FRAME = 1;
+
+// Password-manager executable stems (inspired by Freefall's PasswordManagers.swift).
+const BLOCKED_PASSWORD_APPS = new Set([
+  '1password',
+  '1password7',
+  '1password8',
+  'bitwarden',
+  'keepass',
+  'keepassxc',
+  'dashlane',
+  'lastpass',
+  'enpass',
+  'nordpass',
+  'protonpass',
+  'proton pass',
+  'authy',
+  'roboform',
+  'keeper',
+  'keychain',
+  'credentialuibroker'
+]);
+
+function normalizeAppStem(name) {
+  if (typeof name !== 'string') return '';
+  return name.trim().toLowerCase().replace(/\.exe$/i, '');
+}
+
+function isBlockedPasswordApp(name) {
+  const stem = normalizeAppStem(name);
+  if (!stem) return false;
+  return BLOCKED_PASSWORD_APPS.has(stem);
+}
+
+function validateLoopbackHost(host) {
+  const h = String(host || '').trim().toLowerCase();
+  if (!LOOPBACK_HOSTS.has(h)) {
+    throw new Error('non_loopback_host_rejected');
+  }
+  return h;
+}
+
+function encodeWsFrame(opcode, payloadBuf) {
+  const payload = Buffer.isBuffer(payloadBuf) ? payloadBuf : Buffer.from(payloadBuf || '');
+  const len = payload.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.allocUnsafe(2);
+    header[0] = 0x80 | (opcode & 0x0f);
+    header[1] = len;
+  } else if (len < 65536) {
+    header = Buffer.allocUnsafe(4);
+    header[0] = 0x80 | (opcode & 0x0f);
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.allocUnsafe(10);
+    header[0] = 0x80 | (opcode & 0x0f);
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([header, payload]);
+}
+
+function parseMediaFrame(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < MEDIA_HEADER_BYTES) return null;
+  const kind = buf.readUInt8(0);
+  const ts = buf.readDoubleBE(1);
+  const seq = buf.readUInt32BE(9);
+  const payload = buf.subarray(MEDIA_HEADER_BYTES);
+  return { kind, ts, seq, payload };
+}
+
+function sanitizeClientState(data) {
+  if (!data || typeof data !== 'object') return null;
+  return {
+    held: Boolean(data.held),
+    frontmost_app: typeof data.frontmost_app === 'string' ? data.frontmost_app.slice(0, 128) : null,
+    frontmost_bundle: typeof data.frontmost_bundle === 'string' ? data.frontmost_bundle.slice(0, 128) : null,
+    pointer: Array.isArray(data.pointer) && data.pointer.length === 2
+      ? [Number(data.pointer[0]) || 0, Number(data.pointer[1]) || 0]
+      : null,
+    drive_consent: Boolean(data.drive_consent),
+    ax_focus: Boolean(data.ax_focus),
+    frames_held: Boolean(data.frames_held)
+  };
+}
+
+function createFreefallBridge({
+  host = '127.0.0.1',
+  port = 8765,
+  sessionPath = SESSION_PATH,
+  onEvent = () => {},
+  onLog = () => {}
+} = {}) {
+  const boundHost = validateLoopbackHost(host);
+  let server = null;
+  let boundPort = null;
+  let activeSocket = null;
+  let sessionId = null;
+  let sessionMeta = null;
+  let latestState = null;
+  let latestFrameMeta = null;
+  let latestScreenFrame = null; // { seq, ts, bytes, updatedAtMs }
+  let pendingAx = new Map();
+  let pendingCmds = new Map();
+  let closed = false;
+
+  function clearPending(reason) {
+    for (const [, p] of pendingAx) {
+      clearTimeout(p.timer);
+      p.reject(new Error(reason));
+    }
+    pendingAx.clear();
+    for (const [, p] of pendingCmds) {
+      clearTimeout(p.timer);
+      p.reject(new Error(reason));
+    }
+    pendingCmds.clear();
+  }
+
+  function resetSession() {
+    clearPending('freefall_client_disconnected');
+    activeSocket = null;
+    sessionId = null;
+    sessionMeta = null;
+    latestState = null;
+    latestFrameMeta = null;
+    latestScreenFrame = null;
+  }
+
+  function sendJson(type, data) {
+    if (!activeSocket || activeSocket.destroyed || !activeSocket.writable) {
+      throw new Error('freefall_client_not_connected');
+    }
+    const envelope = {
+      type,
+      id: crypto.randomUUID(),
+      session: sessionId || 'pending',
+      ts: Date.now() / 1000,
+      data: data || {}
+    };
+    const frame = encodeWsFrame(0x1, Buffer.from(JSON.stringify(envelope), 'utf8'));
+    activeSocket.write(frame);
+    return envelope;
+  }
+
+  function handleEnvelope(msg) {
+    if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
+    const type = msg.type;
+    const data = msg.data && typeof msg.data === 'object' ? msg.data : {};
+
+    if (type === 'session.create') {
+      sessionId = `ff_${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`;
+      sessionMeta = {
+        mode: typeof data.mode === 'string' ? data.mode : 'dry-run',
+        modes: Array.isArray(data.modes) ? data.modes.filter(x => typeof x === 'string') : ['dry-run'],
+        target_app: typeof data.target_app === 'string' ? data.target_app.slice(0, 128) : null,
+        platform: typeof data.platform === 'string' ? data.platform.slice(0, 64) : null,
+        capabilities: Array.isArray(data.capabilities) ? data.capabilities.filter(x => typeof x === 'string') : [],
+        displays: Array.isArray(data.displays) ? data.displays : [],
+        connectedAtMs: Date.now()
+      };
+      sendJson('session.created', {
+        session: sessionId,
+        brain: 'maple',
+        provider: 'maple-hub',
+        decider: 'owner-gated-mcp',
+        voice_local: false,
+        screen_local: true
+      });
+      onLog(`[Freefall Bridge] Session created: ${sessionId} (mode=${sessionMeta.mode}, target=${sessionMeta.target_app || 'fullscreen'})`);
+      onEvent({ type: 'session.created', sessionId, meta: sessionMeta });
+      return;
+    }
+
+    if (type === 'client.state') {
+      latestState = sanitizeClientState(data);
+      onEvent({ type: 'client.state', state: latestState });
+      return;
+    }
+
+    if (type === 'media.frame.meta') {
+      latestFrameMeta = {
+        seq: Number(data.seq) || 0,
+        width: Number(data.width) || 0,
+        height: Number(data.height) || 0,
+        display: data.display ?? null,
+        scale: Number(data.scale) || 1,
+        captured: data.captured !== false
+      };
+      onEvent({ type: 'media.frame.meta', meta: latestFrameMeta });
+      return;
+    }
+
+    if (type === 'ax.result') {
+      const qid = data.query_id;
+      const waiter = qid && pendingAx.get(qid);
+      if (waiter) {
+        clearTimeout(waiter.timer);
+        pendingAx.delete(qid);
+        waiter.resolve({
+          query_id: qid,
+          app: typeof data.app === 'string' ? data.app.slice(0, 128) : null,
+          elements: Array.isArray(data.elements) ? data.elements.slice(0, 500) : [],
+          windows: Array.isArray(data.windows) ? data.windows.slice(0, 100) : [],
+          covers: Array.isArray(data.covers) ? data.covers : [],
+          frame: data.frame ?? null
+        });
+      }
+      onEvent({ type: 'ax.result', query_id: qid });
+      return;
+    }
+
+    if (type === 'computer.command.results') {
+      const results = Array.isArray(data.results) ? data.results : [];
+      for (const r of results) {
+        if (!r || typeof r.cmd_id !== 'string') continue;
+        const waiter = pendingCmds.get(r.cmd_id);
+        if (waiter) {
+          clearTimeout(waiter.timer);
+          pendingCmds.delete(r.cmd_id);
+          waiter.resolve({
+            cmd_id: r.cmd_id,
+            ok: Boolean(r.ok),
+            at: r.at ?? null,
+            error: typeof r.error === 'string' ? r.error : null,
+            observed: r.observed ?? null
+          });
+        }
+      }
+      onEvent({ type: 'computer.command.results', count: results.length });
+    }
+  }
+
+  function handleBinary(buf) {
+    const media = parseMediaFrame(buf);
+    if (!media) return;
+    if (media.kind === MEDIA_KIND_SCREEN_FRAME && media.payload.length > 0 && media.payload.length <= MAX_FRAME_BYTES) {
+      latestScreenFrame = {
+        seq: media.seq,
+        ts: media.ts,
+        bytes: Buffer.from(media.payload),
+        updatedAtMs: Date.now()
+      };
+      onEvent({ type: 'screen_frame', seq: media.seq, sizeBytes: media.payload.length });
+    }
+  }
+
+  function attachSocket(socket) {
+    if (activeSocket && !activeSocket.destroyed) {
+      try {
+        socket.write(encodeWsFrame(0x8, Buffer.alloc(0)));
+        socket.end();
+      } catch {}
+      return;
+    }
+    activeSocket = socket;
+    let buffer = Buffer.alloc(0);
+    let fragOpcode = null;
+    let fragChunks = [];
+
+    const closeWithProtocolError = () => {
+      try {
+        if (!socket.destroyed) socket.write(encodeWsFrame(0x8, Buffer.alloc(0)));
+        socket.destroy();
+      } catch {}
+    };
+
+    socket.on('data', chunk => {
+      buffer = Buffer.concat([buffer, chunk]);
+      while (buffer.length >= 2) {
+        const b0 = buffer[0];
+        const b1 = buffer[1];
+        const fin = (b0 & 0x80) !== 0;
+        const opcode = b0 & 0x0f;
+        const masked = (b1 & 0x80) !== 0;
+        let payloadLen = b1 & 0x7f;
+        let offset = 2;
+
+        if (!masked) {
+          // RFC 6455 requires all client-to-server frames to be masked.
+          closeWithProtocolError();
+          return;
+        }
+        if (payloadLen === 126) {
+          if (buffer.length < 4) return;
+          payloadLen = buffer.readUInt16BE(2);
+          offset = 4;
+        } else if (payloadLen === 127) {
+          if (buffer.length < 10) return;
+          const bigLen = buffer.readBigUInt64BE(2);
+          if (bigLen > BigInt(MAX_FRAME_BYTES)) {
+            closeWithProtocolError();
+            return;
+          }
+          payloadLen = Number(bigLen);
+          offset = 10;
+        }
+        if (payloadLen > MAX_FRAME_BYTES) {
+          closeWithProtocolError();
+          return;
+        }
+        const totalLen = offset + 4 + payloadLen;
+        if (buffer.length < totalLen) return;
+
+        const maskKey = buffer.subarray(offset, offset + 4);
+        const rawPayload = buffer.subarray(offset + 4, totalLen);
+        buffer = buffer.subarray(totalLen);
+
+        const payload = Buffer.allocUnsafe(payloadLen);
+        for (let i = 0; i < payloadLen; i += 1) {
+          payload[i] = rawPayload[i] ^ maskKey[i & 3];
+        }
+
+        if (opcode === 0x8) { // close
+          try { socket.write(encodeWsFrame(0x8, Buffer.alloc(0))); } catch {}
+          socket.end();
+          return;
+        }
+        if (opcode === 0x9) { // ping -> pong
+          try { socket.write(encodeWsFrame(0xa, payload)); } catch {}
+          continue;
+        }
+        if (opcode === 0xa) { // pong
+          continue;
+        }
+
+        if (opcode === 0x0) {
+          if (fragOpcode === null) continue;
+          fragChunks.push(payload);
+          if (!fin) continue;
+          const full = Buffer.concat(fragChunks);
+          const effective = fragOpcode;
+          fragOpcode = null;
+          fragChunks = [];
+          if (effective === 0x1) {
+            try { handleEnvelope(JSON.parse(full.toString('utf8'))); } catch {}
+          } else if (effective === 0x2) {
+            handleBinary(full);
+          }
+          continue;
+        }
+
+        if (!fin) {
+          fragOpcode = opcode;
+          fragChunks = [payload];
+          continue;
+        }
+
+        if (opcode === 0x1) {
+          try { handleEnvelope(JSON.parse(payload.toString('utf8'))); } catch {}
+        } else if (opcode === 0x2) {
+          handleBinary(payload);
+        }
+      }
+    });
+
+    socket.on('end', () => {
+      if (activeSocket === socket) {
+        onLog(`[Freefall Bridge] Client ended stream (${sessionId || 'no-session'})`);
+        try { socket.destroy(); } catch {}
+        resetSession();
+      }
+    });
+    socket.on('close', () => {
+      if (activeSocket === socket) {
+        onLog(`[Freefall Bridge] Client disconnected (${sessionId || 'no-session'})`);
+        resetSession();
+      }
+    });
+    socket.on('error', () => {
+      if (activeSocket === socket) {
+        try { socket.destroy(); } catch {}
+        resetSession();
+      }
+    });
+  }
+
+  function start() {
+    if (closed) return Promise.reject(new Error('freefall_bridge_closed'));
+    if (server) return Promise.resolve({ host: boundHost, port: boundPort, url: `ws://${boundHost}:${boundPort}${sessionPath}` });
+
+    return new Promise((resolve, reject) => {
+      const srv = http.createServer((_req, res) => {
+        res.writeHead(426, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'websocket_upgrade_required' }));
+      });
+
+      srv.on('upgrade', (req, socket) => {
+        let reqUrl;
+        try {
+          reqUrl = new URL(req.url || '/', `http://${boundHost}`);
+        } catch {
+          socket.destroy();
+          return;
+        }
+        if (reqUrl.pathname !== sessionPath) {
+          socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        const key = req.headers['sec-websocket-key'];
+        if (typeof key !== 'string' || !key.trim()) {
+          socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        if (activeSocket && !activeSocket.destroyed) {
+          socket.write('HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        const accept = crypto.createHash('sha1').update(key.trim() + WS_MAGIC).digest('base64');
+        socket.write(
+          'HTTP/1.1 101 Switching Protocols\r\n' +
+          'Upgrade: websocket\r\n' +
+          'Connection: Upgrade\r\n' +
+          `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
+        );
+        attachSocket(socket);
+      });
+
+      srv.once('error', reject);
+      srv.listen(port, boundHost, () => {
+        srv.removeListener('error', reject);
+        server = srv;
+        const addr = srv.address();
+        boundPort = addr && typeof addr === 'object' ? addr.port : port;
+        resolve({
+          host: boundHost,
+          port: boundPort,
+          url: `ws://${boundHost}:${boundPort}${sessionPath}`
+        });
+      });
+    });
+  }
+
+  function close() {
+    closed = true;
+    if (activeSocket && !activeSocket.destroyed) {
+      try { activeSocket.write(encodeWsFrame(0x8, Buffer.alloc(0))); } catch {}
+      try { activeSocket.destroy(); } catch {}
+    }
+    resetSession();
+    if (!server) return Promise.resolve();
+    const srv = server;
+    server = null;
+    return new Promise(resolve => srv.close(() => resolve()));
+  }
+
+  function getStatus() {
+    return {
+      listening: Boolean(server),
+      url: boundPort !== null ? `ws://${boundHost}:${boundPort}${sessionPath}` : null,
+      connected: Boolean(activeSocket && !activeSocket.destroyed && sessionId),
+      sessionId,
+      session: sessionMeta,
+      state: latestState,
+      frameMeta: latestFrameMeta,
+      hasFrame: Boolean(latestScreenFrame),
+      frameBytes: latestScreenFrame ? latestScreenFrame.bytes.length : 0
+    };
+  }
+
+  function getLatestFrame({ includeBase64 = false } = {}) {
+    if (!latestScreenFrame) return null;
+    const out = {
+      seq: latestScreenFrame.seq,
+      ts: latestScreenFrame.ts,
+      sizeBytes: latestScreenFrame.bytes.length,
+      updatedAtMs: latestScreenFrame.updatedAtMs
+    };
+    if (includeBase64) out.jpegBase64 = latestScreenFrame.bytes.toString('base64');
+    return out;
+  }
+
+  function queryAx({ app = null, windowsOnly = false, timeoutMs = 8000 } = {}) {
+    if (!activeSocket || activeSocket.destroyed || !sessionId) {
+      return Promise.reject(new Error('freefall_client_not_connected'));
+    }
+    if (app && isBlockedPasswordApp(app)) {
+      return Promise.reject(new Error('blocked_password_manager_app'));
+    }
+    const queryId = `ax_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingAx.delete(queryId);
+        reject(new Error('freefall_ax_timeout'));
+      }, timeoutMs);
+      pendingAx.set(queryId, { resolve, reject, timer });
+      try {
+        sendJson('ax.query', {
+          query_id: queryId,
+          ...(app ? { app: String(app) } : {}),
+          ...(windowsOnly ? { windows_only: true } : {})
+        });
+      } catch (err) {
+        clearTimeout(timer);
+        pendingAx.delete(queryId);
+        reject(err);
+      }
+    });
+  }
+
+  function sendCommands(cmds, { ownerApproved = false, timeoutMs = 15000 } = {}) {
+    if (!activeSocket || activeSocket.destroyed || !sessionId || !sessionMeta) {
+      return Promise.reject(new Error('freefall_client_not_connected'));
+    }
+    if (!Array.isArray(cmds) || cmds.length === 0) {
+      return Promise.reject(new Error('freefall_empty_commands'));
+    }
+    if (sessionMeta.mode !== 'dry-run' && ownerApproved !== true) {
+      return Promise.reject(new Error('freefall_owner_approval_required'));
+    }
+    if (sessionMeta.target_app && isBlockedPasswordApp(sessionMeta.target_app)) {
+      return Promise.reject(new Error('blocked_password_manager_app'));
+    }
+    if (latestState?.frontmost_app && isBlockedPasswordApp(latestState.frontmost_app) && sessionMeta.mode !== 'background') {
+      return Promise.reject(new Error('blocked_password_manager_foreground'));
+    }
+    if (sessionMeta.mode === 'background' && normalizeAppStem(sessionMeta.target_app) === 'windowsterminal') {
+      return Promise.reject(new Error('blocked_windowsterminal_background'));
+    }
+
+    const wireCmds = cmds.map(c => {
+      if (!c || typeof c.line !== 'string' || !c.line.trim()) {
+        throw new Error('freefall_invalid_command_line');
+      }
+      if (c.target && isBlockedPasswordApp(c.target)) {
+        throw new Error('blocked_password_manager_app');
+      }
+      return {
+        cmd_id: typeof c.cmd_id === 'string' && c.cmd_id.trim()
+          ? c.cmd_id.trim()
+          : `cmd_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`,
+        line: c.line,
+        mode: typeof c.mode === 'string' ? c.mode : sessionMeta.mode,
+        ...(c.target ? { target: String(c.target) } : {}),
+        ...(typeof c.ax_only === 'boolean' ? { ax_only: c.ax_only } : {}),
+        ...(ownerApproved === true ? { confirmed: true } : {})
+      };
+    });
+
+    const waiters = wireCmds.map(cmd => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingCmds.delete(cmd.cmd_id);
+        reject(new Error(`freefall_command_timeout:${cmd.cmd_id}`));
+      }, timeoutMs);
+      pendingCmds.set(cmd.cmd_id, { resolve, reject, timer });
+    }));
+
+    try {
+      sendJson('computer.commands', {
+        cmds: wireCmds,
+        ...(latestFrameMeta ? { frame_seq: latestFrameMeta.seq } : {})
+      });
+    } catch (err) {
+      for (const cmd of wireCmds) {
+        const w = pendingCmds.get(cmd.cmd_id);
+        if (w) {
+          clearTimeout(w.timer);
+          pendingCmds.delete(cmd.cmd_id);
+        }
+      }
+      return Promise.reject(err);
+    }
+
+    return Promise.all(waiters);
+  }
+
+  return Object.freeze({
+    start,
+    close,
+    getStatus,
+    getLatestFrame,
+    queryAx,
+    sendCommands
+  });
+}
+
+module.exports = {
+  createFreefallBridge,
+  encodeWsFrame,
+  parseMediaFrame,
+  isBlockedPasswordApp,
+  BLOCKED_PASSWORD_APPS,
+  SESSION_PATH,
+  MEDIA_KIND_SCREEN_FRAME
+};

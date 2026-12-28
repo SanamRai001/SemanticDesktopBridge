@@ -16,6 +16,7 @@ const { createLiveProviderAdapterRegistry } = require('./ai-provider-adapters.cj
 const { scrubSecrets } = require('./provider-credential-store.cjs');
 const { derivePrincipal, SOURCE } = require('./requester-principal.cjs');
 const { MAX_TTL_MS } = require('./rank-wide-broker.cjs');
+const { createFreefallBridge } = require('./adapters/freefall-bridge.cjs');
 const {
   RISK_RANK,
   ALLOWED_BOUNDED_NPM_SCRIPTS,
@@ -576,6 +577,7 @@ function createControlApiServer({
   const sseClients = new Set(); // { sidHash, ownerClientId, res, unsubscribe, heartbeat, close }
   let boundPort = port;
   let closed = false;
+  let freefallBridge = null;
 
   function closeSseClientsForSession(sidHash) {
     for (const client of [...sseClients]) {
@@ -2379,7 +2381,10 @@ function createControlApiServer({
           sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
           return;
         }
-        const extra = assertAllowedKeys(body, ['clientId', 'repoId']);
+        const allowedKeys = method === 'POST'
+          ? ['clientId', 'repoId', 'repoIds', 'folderPrefix', 'rank']
+          : ['clientId', 'repoId', 'repoIds', 'revokeAll'];
+        const extra = assertAllowedKeys(body, allowedKeys);
         if (extra) {
           sendJson(res, 400, { error: `unknown_field:${extra}` });
           return;
@@ -2392,6 +2397,43 @@ function createControlApiServer({
           return;
         }
         if (method === 'DELETE') {
+          if (body.revokeAll === true) {
+            const active = workspaceGrantDispatcher.listGrants()
+              .filter(g => g && g.principal === principal && typeof g.repository === 'string');
+            let removedCount = 0;
+            for (const g of active) {
+              const rev = workspaceGrantDispatcher.revokeRepository(principal, g.repository);
+              if (rev.hadGrant) removedCount += 1;
+            }
+            auditLogger.recordRevocationEvent({
+              clientId,
+              transport: 'control-api',
+              decision: 'REVOKED',
+              reason: 'owner_control_api_revoke_all_workspace_grants'
+            });
+            sendJson(res, 200, { ok: true, status: 'REVOKED', removedCount, hadGrant: removedCount > 0 });
+            return;
+          }
+          if (Array.isArray(body.repoIds)) {
+            const ids = [...new Set(body.repoIds.map(x => (typeof x === 'string' ? x.trim() : '')).filter(Boolean))].slice(0, 50);
+            if (ids.length === 0) {
+              sendJson(res, 400, { error: 'valid_repository_id_required' });
+              return;
+            }
+            let removedCount = 0;
+            for (const id of ids) {
+              const rev = workspaceGrantDispatcher.revokeRepository(principal, id);
+              if (rev.hadGrant) removedCount += 1;
+            }
+            auditLogger.recordRevocationEvent({
+              clientId,
+              transport: 'control-api',
+              decision: 'REVOKED',
+              reason: 'owner_control_api_revoke_batch_workspace_grants'
+            });
+            sendJson(res, 200, { ok: true, status: 'REVOKED', removedCount, hadGrant: removedCount > 0 });
+            return;
+          }
           const rev = workspaceGrantDispatcher.revokeRepository(principal, repoId);
           auditLogger.recordRevocationEvent({
             clientId,
@@ -2402,37 +2444,207 @@ function createControlApiServer({
           sendJson(res, 200, { ok: rev.status === 'REVOKED', ...rev });
           return;
         }
-        // POST: mint a reusable workspace grant. The Control Center owner dialog IS
-        // the approval; no second prompt is shown by the broker.
-        if (!repoId) {
-          sendJson(res, 400, { error: 'valid_repository_id_required' });
+        // POST: mint reusable workspace grant(s). Single repoId stays backward-compatible;
+        // repoIds[] or folderPrefix resolve strictly against discovered repos.
+        const rawRank = body.rank === undefined ? 2 : Number(body.rank);
+        if (!Number.isInteger(rawRank) || rawRank < 1 || rawRank > 3) {
+          sendJson(res, 400, { error: 'invalid_rank' });
           return;
         }
         const inventory = typeof listDiscoveredRepos === 'function' ? listDiscoveredRepos() : { repos: [] };
-        const known = Array.isArray(inventory?.repos)
-          ? inventory.repos.some(r => r && r.id === repoId)
-          : false;
-        if (!known) {
-          sendJson(res, 404, { error: 'unknown_repository' });
+        const discovered = Array.isArray(inventory?.repos) ? inventory.repos.filter(r => r && typeof r.id === 'string') : [];
+        const knownById = new Map(discovered.map(r => [r.id, r]));
+        const disclosure = 'Tests, package scripts and dependency lifecycle scripts can execute code with the user\'s Windows account privileges. This is not an OS sandbox. Commit, push, deployment, public exposure, credential rotation and permission escalation are never covered by this grant unless explicitly authorized at Rank 3.';
+        const sessionRemaining = Math.max(1000, auth.session.expiresAt - now());
+        const ttlMs = Math.min(MAX_TTL_MS[rawRank], sessionRemaining);
+
+        const isBatch = Array.isArray(body.repoIds) || typeof body.folderPrefix === 'string';
+        if (!isBatch) {
+          if (!repoId) {
+            sendJson(res, 400, { error: 'valid_repository_id_required' });
+            return;
+          }
+          if (!knownById.has(repoId)) {
+            sendJson(res, 404, { error: 'unknown_repository' });
+            return;
+          }
+          const mint = workspaceGrantDispatcher.mintWorkspaceGrant({ principal, repoId, clientId, rank: rawRank, ttlMs });
+          recordControlAudit({
+            action: 'control_workspace_grant_mint',
+            decision: mint.status,
+            reason: mint.status === 'ALLOW' ? 'owner_consented' : (mint.reason || 'mint_failed')
+          });
+          sendJson(res, mint.status === 'ALLOW' ? 201 : 400, {
+            ok: mint.status === 'ALLOW',
+            ...mint,
+            disclosure
+          });
           return;
         }
-        // Bound by both the Rank 2 TTL and the authenticated owner-session expiry.
-        const sessionRemaining = Math.max(1000, auth.session.expiresAt - now());
-        const ttlMs = Math.min(MAX_TTL_MS[2], sessionRemaining);
-        const mint = workspaceGrantDispatcher.mintWorkspaceGrant({ principal, repoId, clientId, rank: 2, ttlMs });
+
+        let targetIds = [];
+        if (Array.isArray(body.repoIds)) {
+          targetIds = [...new Set(body.repoIds.map(x => (typeof x === 'string' ? x.trim() : '')).filter(Boolean))];
+          if (targetIds.length === 0) {
+            sendJson(res, 400, { error: 'valid_repository_id_required' });
+            return;
+          }
+          if (targetIds.length > 50) {
+            sendJson(res, 400, { error: 'too_many_repositories' });
+            return;
+          }
+        } else {
+          const rawPrefix = body.folderPrefix.trim();
+          if (!rawPrefix) {
+            sendJson(res, 400, { error: 'invalid_folder_prefix' });
+            return;
+          }
+          const normPrefix = rawPrefix.replace(/[\\/]+$/, '').toLowerCase() + '\\';
+          const normPrefixExact = rawPrefix.replace(/[\\/]+$/, '').toLowerCase();
+          targetIds = discovered
+            .filter(r => {
+              const rp = String(r.path || '').replace(/\//g, '\\').toLowerCase();
+              return rp === normPrefixExact || rp.startsWith(normPrefix);
+            })
+            .map(r => r.id)
+            .slice(0, 50);
+          if (targetIds.length === 0) {
+            sendJson(res, 404, { error: 'no_repositories_under_folder' });
+            return;
+          }
+        }
+
+        const granted = [];
+        const failed = [];
+        for (const id of targetIds) {
+          if (!knownById.has(id)) {
+            failed.push({ repoId: id, reason: 'unknown_repository' });
+            continue;
+          }
+          const mint = workspaceGrantDispatcher.mintWorkspaceGrant({ principal, repoId: id, clientId, rank: rawRank, ttlMs });
+          if (mint.status === 'ALLOW') {
+            granted.push({ repoId: id, rank: rawRank, expiresInMs: mint.expiresInMs });
+          } else {
+            failed.push({ repoId: id, reason: mint.reason || 'mint_failed' });
+          }
+        }
         recordControlAudit({
-          action: 'control_workspace_grant_mint',
-          decision: mint.status,
-          reason: mint.status === 'ALLOW' ? 'owner_consented' : (mint.reason || 'mint_failed')
+          action: 'control_workspace_grant_batch_mint',
+          decision: granted.length > 0 ? 'ALLOW' : 'DENY',
+          reason: `granted=${granted.length},failed=${failed.length},rank=${rawRank}`
         });
-        sendJson(res, mint.status === 'ALLOW' ? 201 : 400, {
-          ok: mint.status === 'ALLOW',
-          ...mint,
-          disclosure: 'Tests, package scripts and dependency lifecycle scripts can execute code with the user\'s Windows account privileges. This is not an OS sandbox. Commit, push, deployment, public exposure, credential rotation and permission escalation are never covered by this grant.'
+        sendJson(res, granted.length > 0 ? 201 : 400, {
+          ok: granted.length > 0,
+          status: granted.length > 0 ? 'ALLOW' : 'DENY',
+          rank: rawRank,
+          expiresInMs: ttlMs,
+          granted,
+          failed,
+          disclosure
         });
         return;
       }
       sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET, POST, DELETE' });
+      return;
+    }
+
+    // 7c. Freefall Windows Desktop Bridge (loopback-only, stopped by default,
+    // read-only inspection only in this phase — no computer.commands HTTP route).
+    if (p === '/api/v1/freefall/status') {
+      if (method !== 'GET') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET' });
+        return;
+      }
+      const status = freefallBridge
+        ? freefallBridge.getStatus()
+        : { listening: false, url: null, connected: false, sessionId: null, session: null, state: null, frameMeta: null, hasFrame: false, frameBytes: 0 };
+      sendJson(res, 200, { ok: true, ...status });
+      return;
+    }
+
+    if (p === '/api/v1/freefall/start') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+      let body = {};
+      try { body = await readBoundedJson(req, maxBodyBytes); } catch (err) {
+        sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
+        return;
+      }
+      const extra = assertAllowedKeys(body, ['port']);
+      if (extra) {
+        sendJson(res, 400, { error: `unknown_field:${extra}` });
+        return;
+      }
+      const targetPort = body.port === undefined ? 8765 : Number(body.port);
+      if (!Number.isInteger(targetPort) || (targetPort !== 0 && (targetPort < 1024 || targetPort > 65535))) {
+        sendJson(res, 400, { error: 'invalid_freefall_port' });
+        return;
+      }
+      if (freefallBridge) {
+        const cur = freefallBridge.getStatus();
+        if (cur.listening) {
+          sendJson(res, 200, { ok: true, alreadyRunning: true, ...cur });
+          return;
+        }
+      }
+      try {
+        const nextBridge = createFreefallBridge({ host: '127.0.0.1', port: targetPort });
+        await nextBridge.start();
+        freefallBridge = nextBridge;
+        recordControlAudit({ action: 'control_freefall_start', decision: 'ALLOW', reason: `port=${nextBridge.getStatus().url}` });
+        sendJson(res, 200, { ok: true, ...freefallBridge.getStatus() });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err?.message || 'freefall_start_failed' });
+      }
+      return;
+    }
+
+    if (p === '/api/v1/freefall/stop') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+      if (freefallBridge) {
+        const old = freefallBridge;
+        freefallBridge = null;
+        try { await old.close(); } catch {}
+        recordControlAudit({ action: 'control_freefall_stop', decision: 'ALLOW', reason: 'owner_stopped' });
+      }
+      sendJson(res, 200, { ok: true, listening: false, connected: false, url: null });
+      return;
+    }
+
+    if (p === '/api/v1/freefall/ax-query') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+      if (!freefallBridge || !freefallBridge.getStatus().connected) {
+        sendJson(res, 409, { ok: false, error: 'freefall_client_not_connected' });
+        return;
+      }
+      let body = {};
+      try { body = await readBoundedJson(req, maxBodyBytes); } catch (err) {
+        sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
+        return;
+      }
+      const extra = assertAllowedKeys(body, ['app', 'windowsOnly']);
+      if (extra) {
+        sendJson(res, 400, { error: `unknown_field:${extra}` });
+        return;
+      }
+      try {
+        const result = await freefallBridge.queryAx({
+          app: typeof body.app === 'string' && body.app.trim() ? body.app.trim() : null,
+          windowsOnly: Boolean(body.windowsOnly)
+        });
+        sendJson(res, 200, { ok: true, result });
+      } catch (err) {
+        const msg = err?.message || 'freefall_ax_failed';
+        sendJson(res, msg === 'blocked_password_manager_app' ? 403 : 502, { ok: false, error: msg });
+      }
       return;
     }
 
@@ -3156,6 +3368,11 @@ function createControlApiServer({
     if (closed) return Promise.resolve();
     closed = true;
     revokeAllSessions();
+    if (freefallBridge) {
+      const fb = freefallBridge;
+      freefallBridge = null;
+      void fb.close().catch(() => {});
+    }
     if (typeof server.closeAllConnections === 'function') {
       try { server.closeAllConnections(); } catch {}
     }

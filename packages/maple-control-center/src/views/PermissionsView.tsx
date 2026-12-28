@@ -90,6 +90,12 @@ export function PermissionsView({
   const [simDomain, setSimDomain] = useState('');
   const [simResult, setSimResult] = useState<EffectiveResult | null>(null);
 
+  // Quick Space Grant (multi-repo / folder-space batch grant)
+  const [spaceFolder, setSpaceFolder] = useState('__ALL__');
+  const [spaceRank, setSpaceRank] = useState<1 | 2 | 3>(2);
+  const [spaceSelectedIds, setSpaceSelectedIds] = useState<string[]>([]);
+  const [spaceBusy, setSpaceBusy] = useState(false);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
@@ -581,11 +587,233 @@ export function PermissionsView({
             )}
           </div>
 
+          {/* Quick Space Grant (Multi-Repo / Folder-Space) */}
+          {(() => {
+            const parentFolderOf = (p?: string) => {
+              if (!p) return '';
+              const norm = p.replace(/\//g, '\\').replace(/\\+$/, '');
+              const idx = norm.lastIndexOf('\\');
+              return idx > 0 ? norm.slice(0, idx) : norm;
+            };
+            const folderOptions = Array.from(
+              new Set(repos.map(r => parentFolderOf(r.path)).filter(Boolean))
+            ).sort((a, b) => a.localeCompare(b));
+            const matchingRepos = spaceFolder === '__ALL__'
+              ? repos
+              : repos.filter(r => {
+                  const rp = (r.path || '').replace(/\//g, '\\').toLowerCase();
+                  const pref = spaceFolder.toLowerCase();
+                  return rp === pref || rp.startsWith(pref + '\\');
+                });
+            const selectedSet = new Set(spaceSelectedIds);
+            const effectiveSelected = matchingRepos.filter(r => selectedSet.has(r.id)).map(r => r.id);
+            const activeClientList = clients.filter(c => !c.revokedAt);
+            const runBatchGrant = async () => {
+              if (!selClient || effectiveSelected.length === 0) return;
+              setSpaceBusy(true);
+              try {
+                const res = await api.mintWorkspaceGrant({
+                  clientId: selClient,
+                  repoIds: effectiveSelected,
+                  rank: spaceRank
+                });
+                const okCount = res.granted?.length ?? (res.ok ? 1 : 0);
+                const failCount = res.failed?.length ?? 0;
+                onInfo(
+                  `Granted Rank ${spaceRank} to ${okCount} repo(s) for ${selClient}` +
+                  (failCount > 0 ? ` (${failCount} failed)` : '') + '.'
+                );
+                await loadAll();
+              } catch (err) {
+                onError(err);
+              } finally {
+                setSpaceBusy(false);
+              }
+            };
+            return (
+              <div className="panel section-stack">
+                <div className="panel-header">
+                  <div>
+                    <h3>Quick Space Grant (Multi-Repo)</h3>
+                    <p className="muted" style={{ marginTop: 4, fontSize: 13 }}>
+                      Grant Rank 1–3 to multiple repositories in one click instead of repeating the wizard.
+                      Secrets, <code className="mono">.env</code>, and blocklist rules stay protected.
+                    </p>
+                  </div>
+                  <span className="muted mono">{effectiveSelected.length} selected</span>
+                </div>
+
+                <div className="row" style={{ gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                  <label className="field" style={{ flex: '1 1 180px' }}>
+                    <span>Client</span>
+                    <select value={selClient} onChange={e => setSelClient(e.target.value)}>
+                      {activeClientList.length === 0 && <option value="">No active clients</option>}
+                      {activeClientList.map(c => (
+                        <option key={c.clientId} value={c.clientId}>{c.clientId}</option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="field" style={{ flex: '1 1 200px' }}>
+                    <span>Folder Space</span>
+                    <select
+                      value={spaceFolder}
+                      onChange={e => {
+                        const next = e.target.value;
+                        setSpaceFolder(next);
+                        const nextRepos = next === '__ALL__'
+                          ? repos
+                          : repos.filter(r => {
+                              const rp = (r.path || '').replace(/\//g, '\\').toLowerCase();
+                              const pref = next.toLowerCase();
+                              return rp === pref || rp.startsWith(pref + '\\');
+                            });
+                        setSpaceSelectedIds(nextRepos.map(r => r.id));
+                      }}
+                    >
+                      <option value="__ALL__">All discovered ({repos.length})</option>
+                      {folderOptions.map(f => (
+                        <option key={f} value={f}>{f}</option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="field" style={{ flex: '1 1 180px' }}>
+                    <span>Permission Rank</span>
+                    <select
+                      value={spaceRank}
+                      onChange={e => setSpaceRank(Number(e.target.value) as 1 | 2 | 3)}
+                    >
+                      <option value={1}>Rank 1 — Observe (read-only)</option>
+                      <option value={2}>Rank 2 — Develop (edit &amp; test)</option>
+                      <option value={3}>Rank 3 — Operate &amp; Publish</option>
+                    </select>
+                  </label>
+                </div>
+
+                {matchingRepos.length === 0 ? (
+                  <div className="empty">No discovered repositories match this folder.</div>
+                ) : (
+                  <div
+                    style={{
+                      maxHeight: 190,
+                      overflowY: 'auto',
+                      border: '1px solid var(--border)',
+                      borderRadius: 'var(--radius-md)',
+                      padding: 8,
+                      display: 'grid',
+                      gap: 4
+                    }}
+                  >
+                    {matchingRepos.map(r => {
+                      const checked = selectedSet.has(r.id);
+                      return (
+                        <label
+                          key={r.id}
+                          style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer', padding: '2px 4px' }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={e => {
+                              setSpaceSelectedIds(prev =>
+                                e.target.checked
+                                  ? [...new Set([...prev, r.id])]
+                                  : prev.filter(id => id !== r.id)
+                              );
+                            }}
+                          />
+                          <span className="mono">{r.id}</span>
+                          <span className="muted mono" style={{ fontSize: 11 }}>{r.path}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="row" style={{ gap: 8, flexWrap: 'wrap', justifyContent: 'space-between' }}>
+                  <div className="row" style={{ gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setSpaceSelectedIds(matchingRepos.map(r => r.id))}
+                      disabled={matchingRepos.length === 0}
+                    >
+                      Select All ({matchingRepos.length})
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setSpaceSelectedIds([])}
+                      disabled={effectiveSelected.length === 0}
+                    >
+                      Clear
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={!selClient || effectiveSelected.length === 0 || spaceBusy}
+                    onClick={() => {
+                      if (spaceRank === 3 || effectiveSelected.length > 1) {
+                        requestConfirm({
+                          title: `Grant Rank ${spaceRank} to ${effectiveSelected.length} repositories?`,
+                          description:
+                            `Client: ${selClient}. ` +
+                            `Scope: ${spaceFolder === '__ALL__' ? 'All discovered' : spaceFolder}. ` +
+                            (spaceRank === 3
+                              ? 'Rank 3 allows review-branch pushes and managed dev-process lifecycle actions.'
+                              : 'Grants stay process-scoped and revocable anytime.'),
+                          confirmLabel: `Grant Rank ${spaceRank}`,
+                          danger: spaceRank === 3,
+                          onConfirm: runBatchGrant
+                        });
+                      } else {
+                        void runBatchGrant();
+                      }
+                    }}
+                  >
+                    {spaceBusy ? 'Granting…' : `Grant Selected (${effectiveSelected.length})`}
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Broker Workspace Grants */}
           <div className="panel">
             <div className="panel-header">
               <h3>Session Workspace Grants (Process-Scoped)</h3>
-              <span className="muted mono">{workspaceGrants.length} active</span>
+              <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+                <span className="muted mono">{workspaceGrants.length} active</span>
+                {workspaceGrants.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={() => {
+                      const uniqueClients = Array.from(new Set(workspaceGrants.map(g => g.clientId).filter(Boolean))) as string[];
+                      requestConfirm({
+                        title: `Revoke all ${workspaceGrants.length} session workspace grants?`,
+                        description: `This immediately removes active session grants for: ${uniqueClients.join(', ') || 'all clients'}.`,
+                        confirmLabel: 'Revoke All',
+                        danger: true,
+                        onConfirm: async () => {
+                          try {
+                            for (const cid of uniqueClients) {
+                              await api.revokeWorkspaceGrant({ clientId: cid, revokeAll: true });
+                            }
+                            onInfo(`Revoked ${workspaceGrants.length} session workspace grant(s).`);
+                            await loadAll();
+                          } catch (err) { onError(err); }
+                        }
+                      });
+                    }}
+                  >
+                    Revoke All
+                  </button>
+                )}
+              </div>
             </div>
             {workspaceGrants.length === 0 ? (
               <div className="empty">No in-memory session workspace grants currently active.</div>

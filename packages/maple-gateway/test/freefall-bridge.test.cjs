@@ -1,0 +1,242 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const net = require('node:net');
+const crypto = require('node:crypto');
+
+const {
+  createFreefallBridge,
+  isBlockedPasswordApp,
+  MEDIA_KIND_SCREEN_FRAME
+} = require('../src/adapters/freefall-bridge.cjs');
+
+function encodeMaskedClientFrame(opcode, payloadBuf) {
+  const payload = Buffer.isBuffer(payloadBuf) ? payloadBuf : Buffer.from(payloadBuf || '');
+  const mask = crypto.randomBytes(4);
+  const len = payload.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.allocUnsafe(2);
+    header[0] = 0x80 | opcode;
+    header[1] = 0x80 | len;
+  } else {
+    header = Buffer.allocUnsafe(4);
+    header[0] = 0x80 | opcode;
+    header[1] = 0x80 | 126;
+    header.writeUInt16BE(len, 2);
+  }
+  const masked = Buffer.allocUnsafe(len);
+  for (let i = 0; i < len; i += 1) masked[i] = payload[i] ^ mask[i & 3];
+  return Buffer.concat([header, mask, masked]);
+}
+
+function connectWsClient(port, path = '/v1/session') {
+  return new Promise((resolve, reject) => {
+    const key = crypto.randomBytes(16).toString('base64');
+    const socket = net.connect({ host: '127.0.0.1', port });
+    let headerDone = false;
+    let buf = Buffer.alloc(0);
+    const messages = [];
+    const waiters = [];
+
+    const parseFrames = () => {
+      while (buf.length >= 2) {
+        const opcode = buf[0] & 0x0f;
+        let len = buf[1] & 0x7f;
+        let offset = 2;
+        if (len === 126) {
+          if (buf.length < 4) return;
+          len = buf.readUInt16BE(2);
+          offset = 4;
+        }
+        if (buf.length < offset + len) return;
+        const payload = buf.subarray(offset, offset + len);
+        buf = buf.subarray(offset + len);
+        if (opcode === 0x1) {
+          const parsed = JSON.parse(payload.toString('utf8'));
+          if (waiters.length > 0) waiters.shift()(parsed);
+          else messages.push(parsed);
+        }
+      }
+    };
+
+    socket.on('connect', () => {
+      socket.write(
+        `GET ${path} HTTP/1.1\r\n` +
+        `Host: 127.0.0.1:${port}\r\n` +
+        'Upgrade: websocket\r\n' +
+        'Connection: Upgrade\r\n' +
+        `Sec-WebSocket-Key: ${key}\r\n` +
+        'Sec-WebSocket-Version: 13\r\n\r\n'
+      );
+    });
+
+    socket.on('data', chunk => {
+      buf = Buffer.concat([buf, chunk]);
+      if (!headerDone) {
+        const idx = buf.indexOf('\r\n\r\n');
+        if (idx === -1) return;
+        const hdr = buf.subarray(0, idx).toString('utf8');
+        buf = buf.subarray(idx + 4);
+        headerDone = true;
+        if (!hdr.startsWith('HTTP/1.1 101')) {
+          reject(new Error(`unexpected_upgrade:${hdr.split('\r\n')[0]}`));
+          socket.destroy();
+          return;
+        }
+        resolve({
+          socket,
+          sendJson(type, data) {
+            const msg = JSON.stringify({ type, id: crypto.randomUUID(), ts: Date.now() / 1000, data });
+            socket.write(encodeMaskedClientFrame(0x1, Buffer.from(msg, 'utf8')));
+          },
+          sendBinary(b) {
+            socket.write(encodeMaskedClientFrame(0x2, b));
+          },
+          nextJson(timeoutMs = 3000) {
+            if (messages.length > 0) return Promise.resolve(messages.shift());
+            return new Promise((res, rej) => {
+              const t = setTimeout(() => rej(new Error('ws_wait_timeout')), timeoutMs);
+              waiters.push(m => { clearTimeout(t); res(m); });
+            });
+          },
+          close() {
+            socket.destroy();
+          }
+        });
+      }
+      parseFrames();
+    });
+
+    socket.on('error', reject);
+  });
+}
+
+test('refuses non-loopback bind host', () => {
+  assert.throws(() => createFreefallBridge({ host: '0.0.0.0', port: 0 }), /non_loopback_host_rejected/);
+});
+
+test('password manager stem matcher detects protected apps', () => {
+  assert.equal(isBlockedPasswordApp('1Password.exe'), true);
+  assert.equal(isBlockedPasswordApp('KeePassXC'), true);
+  assert.equal(isBlockedPasswordApp('bitwarden.exe'), true);
+  assert.equal(isBlockedPasswordApp('notepad.exe'), false);
+});
+
+test('rejects wrong upgrade path with 404', async () => {
+  const bridge = createFreefallBridge({ port: 0 });
+  const info = await bridge.start();
+  try {
+    await assert.rejects(() => connectWsClient(info.port, '/wrong'), /404 Not Found/);
+  } finally {
+    await bridge.close();
+  }
+});
+
+test('full handshake, state, binary screen frame, and ax.query round-trip', async () => {
+  const bridge = createFreefallBridge({ port: 0 });
+  const info = await bridge.start();
+  const client = await connectWsClient(info.port);
+  try {
+    client.sendJson('session.create', {
+      mode: 'dry-run',
+      modes: ['dry-run', 'background'],
+      target_app: 'notepad',
+      platform: 'windows',
+      capabilities: ['ax.query']
+    });
+    const created = await client.nextJson();
+    assert.equal(created.type, 'session.created');
+    assert.equal(created.data.brain, 'maple');
+
+    client.sendJson('client.state', { held: false, frontmost_app: 'notepad', pointer: [10, 20] });
+    client.sendJson('media.frame.meta', { seq: 7, width: 800, height: 600, scale: 1 });
+
+    const hdr = Buffer.alloc(13);
+    hdr.writeUInt8(MEDIA_KIND_SCREEN_FRAME, 0);
+    hdr.writeDoubleBE(1234.5, 1);
+    hdr.writeUInt32BE(7, 9);
+    client.sendBinary(Buffer.concat([hdr, Buffer.from([0xff, 0xd8, 0xff, 0xd9])]));
+
+    const axPromise = bridge.queryAx({ app: 'notepad' });
+    const axReq = await client.nextJson();
+    assert.equal(axReq.type, 'ax.query');
+    client.sendJson('ax.result', {
+      query_id: axReq.data.query_id,
+      app: 'notepad',
+      elements: [{ role: 'TextField', x: 0, y: 0, w: 100, h: 30 }],
+      windows: [{ title: 'Untitled - Notepad' }]
+    });
+    const axRes = await axPromise;
+    assert.equal(axRes.app, 'notepad');
+    assert.equal(axRes.elements.length, 1);
+
+    const frame = bridge.getLatestFrame({ includeBase64: true });
+    assert.equal(frame.seq, 7);
+    assert.equal(frame.sizeBytes, 4);
+    assert.equal(typeof frame.jpegBase64, 'string');
+  } finally {
+    client.close();
+    await bridge.close();
+  }
+});
+
+async function waitForDisconnect(bridge) {
+  for (let i = 0; i < 40; i += 1) {
+    if (!bridge.getStatus().connected) return;
+    await new Promise(r => setTimeout(r, 15));
+  }
+}
+
+test('dry-run commands allowed; background requires ownerApproved; password apps & WindowsTerminal blocked', async () => {
+  const bridge = createFreefallBridge({ port: 0 });
+  const info = await bridge.start();
+  let client = await connectWsClient(info.port);
+  try {
+    client.sendJson('session.create', { mode: 'dry-run', modes: ['dry-run'], target_app: 'notepad' });
+    await client.nextJson();
+
+    const p = bridge.sendCommands([{ line: 'click "OK"' }]);
+    const wire = await client.nextJson();
+    assert.equal(wire.type, 'computer.commands');
+    client.sendJson('computer.command.results', {
+      results: [{ cmd_id: wire.data.cmds[0].cmd_id, ok: true, at: Date.now() / 1000 }]
+    });
+    const [res] = await p;
+    assert.equal(res.ok, true);
+    client.close();
+    await waitForDisconnect(bridge);
+
+    // Background mode fails closed without ownerApproved
+    client = await connectWsClient(info.port);
+    client.sendJson('session.create', { mode: 'background', modes: ['background'], target_app: 'notepad' });
+    await client.nextJson();
+    await assert.rejects(() => bridge.sendCommands([{ line: 'click "Save"' }]), /freefall_owner_approval_required/);
+    client.close();
+    await waitForDisconnect(bridge);
+
+    // WindowsTerminal blocked in background mode even with ownerApproved
+    client = await connectWsClient(info.port);
+    client.sendJson('session.create', { mode: 'background', modes: ['background'], target_app: 'WindowsTerminal' });
+    await client.nextJson();
+    await assert.rejects(
+      () => bridge.sendCommands([{ line: 'type "echo hi"' }], { ownerApproved: true }),
+      /blocked_windowsterminal_background/
+    );
+    client.close();
+    await waitForDisconnect(bridge);
+
+    // Password manager blocked even with ownerApproved
+    client = await connectWsClient(info.port);
+    client.sendJson('session.create', { mode: 'background', modes: ['background'], target_app: '1Password.exe' });
+    await client.nextJson();
+    await assert.rejects(
+      () => bridge.sendCommands([{ line: 'click "Copy"' }], { ownerApproved: true }),
+      /blocked_password_manager_app/
+    );
+  } finally {
+    client.close();
+    await bridge.close();
+  }
+});

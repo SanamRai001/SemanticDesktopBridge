@@ -43,6 +43,7 @@ These require the owner's live AI clients, browser, or external accounts:
 2. **Control Center Polish & Recovery UX:** Keep error, empty, loading, and recovery states clear across `Connect`, `Permissions`, `Agent`, and `System`; avoid adding redundant views or raw internal vocabulary.
 3. **Outbound MCP & Integrations:** Strengthen lifecycle health, tool-scoping, and per-integration permission clarity without introducing a complex plugin framework.
 4. **Bounded Execution Reliability:** Improve task/job status clarity, cancellation, and `UNKNOWN` state reconciliation after disconnects or timeouts.
+5. **Optional `freefall-windows` Desktop Adapter Spike (MIT):** Evaluate [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall)'s Rust `freefall-windows` binary as an optional loopback adapter behind Maple Hub (`freefall-protocol.v1.json` — no Python brain). First test standalone in `--mode dry-run --private notepad`; if reliable, gate behind Rank 3 / explicit owner approval, password-manager blackout rules, and the double-`Esc` kill switch.
 
 ---
 

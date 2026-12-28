@@ -745,18 +745,92 @@ export class ControlApiClient {
     return this.request<{ ok: boolean; grants: WorkspaceGrantRecord[]; state: WorkspaceGrantState }>('GET', '/api/v1/security/workspace-grants');
   }
 
-  mintWorkspaceGrant(payload: { clientId: string; repoId: string }) {
-    return this.request<{ ok: boolean; status: string; reason?: string | null; disclosure: string }>(
+  mintWorkspaceGrant(payload: {
+    clientId: string;
+    repoId?: string;
+    repoIds?: string[];
+    folderPrefix?: string;
+    rank?: 1 | 2 | 3;
+  }) {
+    return this.request<{
+      ok: boolean;
+      status: string;
+      reason?: string | null;
+      rank?: number;
+      expiresInMs?: number;
+      granted?: Array<{ repoId: string; rank: number; expiresInMs: number }>;
+      failed?: Array<{ repoId: string; reason: string }>;
+      disclosure: string;
+    }>(
       'POST',
       '/api/v1/security/workspace-grants',
       payload
     );
   }
 
-  revokeWorkspaceGrant(payload: { clientId: string; repoId: string }) {
-    return this.request<{ ok: boolean; status: string; hadGrant?: boolean }>(
+  revokeWorkspaceGrant(payload: {
+    clientId: string;
+    repoId?: string;
+    repoIds?: string[];
+    revokeAll?: boolean;
+  }) {
+    return this.request<{ ok: boolean; status: string; hadGrant?: boolean; removedCount?: number }>(
       'DELETE',
       '/api/v1/security/workspace-grants',
+      payload
+    );
+  }
+
+  // Freefall loopback Windows desktop bridge (read-only inspection in this phase).
+  freefallStatus() {
+    return this.request<{
+      ok: boolean;
+      listening: boolean;
+      url: string | null;
+      connected: boolean;
+      sessionId: string | null;
+      session: {
+        mode: string;
+        modes: string[];
+        target_app: string | null;
+        platform: string | null;
+        capabilities: string[];
+        connectedAtMs: number;
+      } | null;
+      state: {
+        held: boolean;
+        frontmost_app: string | null;
+        pointer: [number, number] | null;
+        drive_consent: boolean;
+        ax_focus: boolean;
+        frames_held: boolean;
+      } | null;
+      frameMeta: { seq: number; width: number; height: number; scale: number; captured: boolean } | null;
+      hasFrame: boolean;
+      frameBytes: number;
+    }>('GET', '/api/v1/freefall/status');
+  }
+
+  freefallStart(payload: { port?: number } = {}) {
+    return this.request<{ ok: boolean; listening: boolean; url: string | null; connected: boolean; alreadyRunning?: boolean }>(
+      'POST',
+      '/api/v1/freefall/start',
+      payload
+    );
+  }
+
+  freefallStop() {
+    return this.request<{ ok: boolean; listening: boolean; connected: boolean; url: string | null }>(
+      'POST',
+      '/api/v1/freefall/stop',
+      {}
+    );
+  }
+
+  freefallQueryAx(payload: { app?: string; windowsOnly?: boolean }) {
+    return this.request<{ ok: boolean; result: Record<string, unknown> }>(
+      'POST',
+      '/api/v1/freefall/ax-query',
       payload
     );
   }

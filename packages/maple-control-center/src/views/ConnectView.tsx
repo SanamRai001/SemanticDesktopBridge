@@ -5,9 +5,10 @@ import { ChatGptTunnelPanel } from '../features/mcp/ChatGptTunnelPanel';
 import { DevicesConnectivityPanel } from '../features/mcp/DevicesConnectivityPanel';
 import { McpView } from '../features/mcp/McpView';
 import { PluginsHubPanel } from '../features/mcp/PluginsHubPanel';
+import { FreefallBridgePanel } from '../features/desktop/FreefallBridgePanel';
 import { ProvidersView } from './ProvidersView';
 
-type ConnectSubTab = 'tunnel' | 'extension' | 'providers' | 'mcp' | 'plugins' | 'mobile';
+type ConnectSubTab = 'tunnel' | 'extension' | 'providers' | 'mcp' | 'plugins' | 'mobile' | 'freefall';
 
 export function ConnectView({
   onError,
@@ -114,6 +115,15 @@ export function ConnectView({
         <button
           type="button"
           role="tab"
+          aria-selected={subTab === 'freefall'}
+          className={`subtab ${subTab === 'freefall' ? 'active' : ''}`}
+          onClick={() => setSubTab('freefall')}
+        >
+          Desktop (Freefall)
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={subTab === 'mobile'}
           className={`subtab ${subTab === 'mobile' ? 'active' : ''}`}
           onClick={() => setSubTab('mobile')}
@@ -136,6 +146,9 @@ export function ConnectView({
       )}
       {subTab === 'plugins' && (
         <PluginsHubPanel onError={onError} onInfo={onInfo} requestConfirm={requestConfirm} />
+      )}
+      {subTab === 'freefall' && (
+        <FreefallBridgePanel onError={onError} onInfo={onInfo} />
       )}
       {subTab === 'mobile' && (
         <DevicesConnectivityPanel onError={onError} onInfo={onInfo} requestConfirm={requestConfirm} />
