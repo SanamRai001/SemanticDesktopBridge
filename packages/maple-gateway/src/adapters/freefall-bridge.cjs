@@ -817,10 +817,10 @@ function createFreefallController() {
         ...(cleanApp ? ['--private', cleanApp] : []),
         '--text', 'inspect'
       ];
-      if (seconds !== null && seconds !== undefined && Number.isFinite(Number(seconds))) {
-        const cleanSeconds = Math.max(30, Math.min(86400, Math.floor(Number(seconds))));
-        args.push('--seconds', String(cleanSeconds));
-      }
+      const cleanSeconds = (seconds !== null && seconds !== undefined && Number.isFinite(Number(seconds)))
+        ? Math.max(30, Math.min(86400, Math.floor(Number(seconds))))
+        : 86400; // freefall-windows.exe enforces a short internal default when --seconds is omitted
+      args.push('--seconds', String(cleanSeconds));
       let consentSent = false;
       let rollingTail = '';
       const proc = spawn(exe, args, {
