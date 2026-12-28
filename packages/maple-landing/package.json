@@ -9,9 +9,11 @@
     "preview": "vite preview --host 127.0.0.1 --port 4173"
   },
   "dependencies": {
+    "@remotion/player": "^4.0.552",
     "motion": "^12.0.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "remotion": "^4.0.552"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",
