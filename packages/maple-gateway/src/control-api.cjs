@@ -2716,6 +2716,59 @@ function createControlApiServer({
       return;
     }
 
+    if (p === '/api/v1/freefall/control-grant') {
+      if (method === 'GET') {
+        sendJson(res, 200, { ok: true, controlGrant: effectiveFreefall.getControlGrant() });
+        return;
+      }
+      if (method === 'DELETE') {
+        effectiveFreefall.revokeControl();
+        recordControlAudit({ action: 'control_freefall_revoke', decision: 'ALLOW', reason: 'owner_revoked' });
+        sendJson(res, 200, { ok: true, controlGrant: null });
+        return;
+      }
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET, POST, DELETE' });
+        return;
+      }
+      let body = {};
+      try { body = await readBoundedJson(req, maxBodyBytes); } catch (err) {
+        sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
+        return;
+      }
+      const extra = assertAllowedKeys(body, ['clientId', 'apps', 'ttlMinutes', 'allowMediaControl']);
+      if (extra) {
+        sendJson(res, 400, { error: `unknown_field:${extra}` });
+        return;
+      }
+      const rawMinutes = body.ttlMinutes === undefined ? 15 : Number(body.ttlMinutes);
+      if (!Number.isFinite(rawMinutes) || rawMinutes < 1 || rawMinutes > 30) {
+        sendJson(res, 400, { error: 'invalid_grant_ttl_minutes' });
+        return;
+      }
+      const ttlMs = Math.floor(rawMinutes * 60 * 1000);
+      try {
+        const grant = effectiveFreefall.grantControl({
+          clientId: typeof body.clientId === 'string' && body.clientId.trim() ? body.clientId.trim() : 'chatgpt-tunnel',
+          apps: body.apps,
+          ttlMs,
+          allowMediaControl: body.allowMediaControl !== false
+        });
+        recordControlAudit({
+          action: 'control_freefall_grant',
+          decision: 'ALLOW',
+          reason: `client=${grant.clientId} apps=${grant.apps.join(',')} ttlMs=${ttlMs}`
+        });
+        sendJson(res, 200, { ok: true, controlGrant: grant });
+      } catch (err) {
+        const msg = err?.message || 'freefall_grant_failed';
+        const code = msg.startsWith('blocked_') ? 403 : 400;
+        recordControlAudit({ action: 'control_freefall_grant', decision: code === 403 ? 'DENY' : 'ERROR', reason: msg });
+        sendJson(res, code, { ok: false, error: msg });
+      }
+      return;
+    }
+
     const grantIdMatch = p.match(/^\/api\/v1\/security\/grants\/([a-zA-Z0-9_-]{4,80})$/);
     if (grantIdMatch) {
       if (method !== 'DELETE') {

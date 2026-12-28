@@ -817,6 +817,16 @@ export class ControlApiClient {
         exitCode?: number | null;
         failed?: boolean;
       };
+      controlGrant?: {
+        active: boolean;
+        grantId: string;
+        clientId: string;
+        apps: string[];
+        allowMediaControl: boolean;
+        grantedAt: string;
+        expiresAt: number;
+        remainingMs: number;
+      } | null;
     }>('GET', '/api/v1/freefall/status');
   }
 
@@ -857,6 +867,34 @@ export class ControlApiClient {
       'POST',
       '/api/v1/freefall/ax-query',
       payload
+    );
+  }
+
+  freefallGrantControl(payload: {
+    clientId?: string;
+    apps: string[];
+    ttlMinutes?: number;
+    allowMediaControl?: boolean;
+  }) {
+    return this.request<{
+      ok: boolean;
+      controlGrant: {
+        active: boolean;
+        grantId: string;
+        clientId: string;
+        apps: string[];
+        allowMediaControl: boolean;
+        grantedAt: string;
+        expiresAt: number;
+        remainingMs: number;
+      };
+    }>('POST', '/api/v1/freefall/control-grant', payload);
+  }
+
+  freefallRevokeControl() {
+    return this.request<{ ok: boolean; controlGrant: null }>(
+      'DELETE',
+      '/api/v1/freefall/control-grant'
     );
   }
 

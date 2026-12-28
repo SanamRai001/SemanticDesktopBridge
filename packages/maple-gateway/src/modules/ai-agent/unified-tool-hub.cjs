@@ -20,6 +20,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { probeMedia, runFfmpegOperation } = require('../../adapters/ffmpeg-adapter.cjs');
 const { listCapCutDrafts } = require('../../adapters/capcut-draft-reader.cjs');
+const { sendWindowsMediaKey, MEDIA_ACTIONS } = require('../../adapters/windows-media-keys.cjs');
 const { spawn } = require('node:child_process');
 const { scrubSecrets } = require('../../provider-credential-store.cjs');
 
@@ -571,11 +572,12 @@ function createUnifiedToolHub({
       name: 'maple_freefall_act',
       domain: 'desktop',
       riskRank: 3,
-      description: 'Execute up to 20 guarded Freefall desktop commands (click, type, scroll, key) on the bound app in one batch. Stops on first failure by default. Requires Rank 3 owner approval for non-dry-run sessions.',
+      description: 'Execute up to 20 guarded Freefall desktop commands (click, type, scroll, key) on the approved target app in one batch. Stops on first failure by default. Requires an active owner Rank 3 app grant.',
       inputSchema: {
         type: 'object',
         required: ['commands'],
         properties: {
+          app: { type: 'string', description: 'Target Windows app name (e.g. notepad, capcut, spotify). Must match an active owner Rank 3 grant.' },
           commands: {
             type: 'array',
             minItems: 1,
@@ -594,6 +596,20 @@ function createUnifiedToolHub({
           },
           stopOnError: { type: 'boolean', description: 'Stop immediately on first failed step (default true).' },
           includeFrame: { type: 'boolean', description: 'Return the latest frame summary after the batch completes (default false).' }
+        }
+      }
+    },
+    {
+      name: 'maple_media_control',
+      domain: 'media',
+      riskRank: 2,
+      description: 'Send a safe Windows media playback key (play_pause, next, previous, stop, mute, volume_up, volume_down). Requires active owner Desktop Control grant.',
+      inputSchema: {
+        type: 'object',
+        required: ['action'],
+        properties: {
+          action: { type: 'string', enum: Object.keys(MEDIA_ACTIONS), description: 'Media key action.' },
+          steps: { type: 'integer', minimum: 1, maximum: 5, description: 'Repeat count for volume_up/volume_down (default 1).' }
         }
       }
     },
@@ -970,6 +986,7 @@ function createUnifiedToolHub({
     }
 
     const safeArgs = isPlainObject(args) ? args : {};
+    let receiptSummary = null;
     if (typeof authorize === 'function') {
       const decision = await authorize({
         tool: descriptor.name,
@@ -1261,40 +1278,68 @@ function createUnifiedToolHub({
           }
         }
       } else if (name === 'maple_freefall_act') {
-        if (!freefallController || !freefallController.getStatus().connected) {
+        if (!freefallController) {
           status = 'UNAVAILABLE';
-          error = 'freefall_client_not_connected';
-          data = { status: 'UNAVAILABLE', reason: 'freefall_client_not_connected' };
+          error = 'freefall_controller_unavailable';
+          data = { status: 'UNAVAILABLE', reason: 'freefall_controller_unavailable' };
         } else {
-          const rawCmds = Array.isArray(safeArgs.commands) ? safeArgs.commands : [];
-          if (rawCmds.length === 0) {
-            status = 'FAILED';
-            error = 'freefall_empty_commands';
-            data = { status: 'FAILED', reason: 'freefall_empty_commands' };
-          } else if (rawCmds.length > 20) {
-            status = 'FAILED';
-            error = 'freefall_too_many_commands';
-            data = { status: 'FAILED', reason: 'freefall_too_many_commands', maxCommands: 20 };
+          const targetApp = resolveFreefallActApp(safeArgs);
+          const isConnected = Boolean(freefallController.getStatus?.().connected);
+          if (!isConnected && !(ownerApproved === true && targetApp)) {
+            status = 'UNAVAILABLE';
+            error = 'freefall_client_not_connected';
+            data = { status: 'UNAVAILABLE', reason: 'freefall_client_not_connected' };
           } else {
-            const stopOnError = safeArgs.stopOnError !== false;
-            // Never accept model-supplied approved flags; only the host's owner-approval bit counts.
-            const results = await freefallController.sendCommands(rawCmds, {
-              ownerApproved: ownerApproved === true,
-              stopOnError
-            });
-            const allOk = Array.isArray(results) && results.length === rawCmds.length && results.every(r => r && r.ok);
-            if (!allOk) status = 'FAILED';
-            data = {
-              status: allOk ? 'COMPLETED' : 'FAILED',
-              mode: freefallController.getStatus().session?.mode || 'unknown',
-              requestedCount: rawCmds.length,
-              completedCount: results.length,
-              results,
-              ...(safeArgs.includeFrame === true
-                ? { latestFrame: freefallController.getLatestFrame({ includeBase64: false }) }
-                : {})
-            };
+            const rawCmds = Array.isArray(safeArgs.commands) ? safeArgs.commands : [];
+            if (rawCmds.length === 0) {
+              status = 'FAILED';
+              error = 'freefall_empty_commands';
+              data = { status: 'FAILED', reason: 'freefall_empty_commands' };
+            } else if (rawCmds.length > 20) {
+              status = 'FAILED';
+              error = 'freefall_too_many_commands';
+              data = { status: 'FAILED', reason: 'freefall_too_many_commands', maxCommands: 20 };
+            } else {
+              const stopOnError = safeArgs.stopOnError !== false;
+              // Never accept model-supplied approved flags; only the host's owner-approval bit counts.
+              const results = await freefallController.sendCommands(rawCmds, {
+                app: targetApp,
+                ownerApproved: ownerApproved === true,
+                stopOnError
+              });
+              const allOk = Array.isArray(results) && results.length === rawCmds.length && results.every(r => r && r.ok);
+              if (!allOk) status = 'FAILED';
+              receiptSummary = `maple_freefall_act app=${targetApp || 'bound'} (${results.length}/${rawCmds.length})`;
+              data = {
+                status: allOk ? 'COMPLETED' : 'FAILED',
+                app: targetApp || freefallController.getStatus?.().session?.target_app || null,
+                mode: freefallController.getStatus?.().session?.mode || 'unknown',
+                requestedCount: rawCmds.length,
+                completedCount: results.length,
+                results,
+                ...(safeArgs.includeFrame === true
+                  ? { latestFrame: freefallController.getLatestFrame({ includeBase64: false }) }
+                  : {})
+              };
+            }
           }
+        }
+      } else if (name === 'maple_media_control') {
+        if (ownerApproved !== true) {
+          status = 'BLOCKED';
+          error = 'media_control_owner_approval_required';
+          data = { status: 'BLOCKED', reason: error };
+        } else {
+          const mediaRes = await sendWindowsMediaKey({
+            action: safeArgs.action,
+            steps: safeArgs.steps
+          });
+          if (!mediaRes.ok) {
+            status = mediaRes.status === 'UNAVAILABLE' ? 'UNAVAILABLE' : 'FAILED';
+            error = mediaRes.reason || 'media_control_failed';
+          }
+          receiptSummary = `maple_media_control action=${safeArgs.action || 'unknown'} -> ${status}`;
+          data = mediaRes;
         }
       } else if (name === 'maple_media_probe' || name === 'maple_media_ffmpeg') {
         const discovered = typeof listDiscoveredRepos === 'function' ? listDiscoveredRepos() : [];
@@ -1488,7 +1533,7 @@ function createUnifiedToolHub({
       requester,
       status,
       durationMs,
-      summary: error ? `${descriptor.name}: ${error}` : `${descriptor.name} (${descriptor.domain}) -> ${status}`,
+      summary: receiptSummary || (error ? `${descriptor.name}: ${error}` : `${descriptor.name} (${descriptor.domain}) -> ${status}`),
       error
     });
 
@@ -1505,10 +1550,38 @@ function createUnifiedToolHub({
     };
   }
 
+  function resolveFreefallActApp(args = {}) {
+    const explicit = typeof args?.app === 'string' && args.app.trim() ? args.app.trim() : null;
+    if (explicit) return explicit;
+    const sessionTarget = freefallController?.getStatus?.()?.session?.target_app;
+    if (typeof sessionTarget === 'string' && sessionTarget.trim()) return sessionTarget.trim();
+    const grant = typeof freefallController?.getControlGrant === 'function' ? freefallController.getControlGrant() : null;
+    if (grant && Array.isArray(grant.apps) && grant.apps.length === 1) return grant.apps[0];
+    return null;
+  }
+
+  function checkHttpUnifiedApproval({ toolName, clientId, args = {} } = {}) {
+    if (toolName === 'maple_freefall_act') {
+      if (!freefallController || typeof freefallController.checkControlGrant !== 'function') {
+        return { allowed: false, reason: 'freefall_controller_unavailable' };
+      }
+      const targetApp = resolveFreefallActApp(isPlainObject(args) ? args : {});
+      return freefallController.checkControlGrant({ clientId, app: targetApp });
+    }
+    if (toolName === 'maple_media_control') {
+      if (!freefallController || typeof freefallController.checkMediaControlGrant !== 'function') {
+        return { allowed: false, reason: 'freefall_controller_unavailable' };
+      }
+      return freefallController.checkMediaControlGrant({ clientId });
+    }
+    return { allowed: false, reason: 'http_unified_write_requires_canonical_grant_tool' };
+  }
+
   return Object.freeze({
     listTools,
     getToolDescriptor,
-    executeTool
+    executeTool,
+    checkHttpUnifiedApproval
   });
 }
 

@@ -9,6 +9,7 @@ const {
   createFreefallBridge,
   createFreefallController,
   isBlockedPasswordApp,
+  isBlockedInteractiveApp,
   redactSensitiveText,
   filterAxElementsByDetail,
   MEDIA_KIND_SCREEN_FRAME
@@ -165,6 +166,36 @@ test('password manager stem matcher detects protected apps including full paths'
   assert.equal(isBlockedPasswordApp('notepad.exe'), false);
 });
 
+test('isBlockedInteractiveApp blocks shells, admin tools, and password managers', () => {
+  for (const app of ['cmd', 'cmd.exe', 'powershell.exe', 'pwsh', 'WindowsTerminal.exe', 'wt', 'regedit', '1Password.exe', 'Bitwarden']) {
+    assert.equal(isBlockedInteractiveApp(app), true, `expected ${app} to be blocked`);
+  }
+  for (const app of ['notepad', 'capcut', 'spotify']) {
+    assert.equal(isBlockedInteractiveApp(app), false, `expected ${app} to be allowed`);
+  }
+});
+
+test('controlGrant enforces TTL clamping, denylist, expiry, and revocation on stop', async () => {
+  const ctrl = createFreefallController();
+  assert.equal(ctrl.getControlGrant(), null);
+  assert.throws(() => ctrl.grantControl({ apps: ['powershell'] }), /blocked_interactive_app/);
+  assert.throws(() => ctrl.grantControl({ apps: ['cmd.exe'] }), /blocked_interactive_app/);
+  assert.throws(() => ctrl.grantControl({ apps: ['1Password'] }), /blocked_interactive_app/);
+  assert.throws(() => ctrl.grantControl({ apps: ['windowsterminal'] }), /blocked_interactive_app/);
+
+  const clampedHigh = ctrl.grantControl({ clientId: 'chatgpt-tunnel', apps: ['Notepad.exe'], ttlMs: 999 * 60 * 1000, allowMediaControl: true });
+  assert.equal(clampedHigh.active, true);
+  assert.deepEqual(clampedHigh.apps, ['notepad']);
+  assert.ok(clampedHigh.remainingMs <= 30 * 60 * 1000 && clampedHigh.remainingMs > 29 * 60 * 1000);
+
+  const clampedLow = ctrl.grantControl({ clientId: 'chatgpt-tunnel', apps: ['notepad'], ttlMs: 500, allowMediaControl: false });
+  assert.ok(clampedLow.remainingMs >= 55 * 1000 && clampedLow.remainingMs <= 60 * 1000);
+  assert.equal(ctrl.checkMediaControlGrant({ clientId: 'chatgpt-tunnel' }).allowed, false);
+
+  await ctrl.stop();
+  assert.equal(ctrl.getControlGrant(), null);
+});
+
 test('responds to /v1/freefall-probe with WS close code 1008 (Policy) via standard WebSocket client', async () => {
   const bridge = createFreefallBridge({ port: 0 });
   const info = await bridge.start();
@@ -279,7 +310,7 @@ test('dry-run commands allowed; background requires ownerApproved; password apps
     await client.nextJson();
     await assert.rejects(
       () => bridge.sendCommands([{ line: 'type "echo hi"' }], { ownerApproved: true }),
-      /blocked_windowsterminal_background/
+      /blocked_interactive_app/
     );
     client.close();
     await waitForDisconnect(bridge);

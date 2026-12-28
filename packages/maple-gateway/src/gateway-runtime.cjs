@@ -1091,24 +1091,32 @@ function createGatewayRuntime({
             tool: rawName
           }, true);
         }
+        let httpOwnerApproved = false;
         if (unifiedDesc.requiresApproval) {
-          return respondJson({
-            status: 'BLOCKED',
-            decisionOutcome: 'BLOCKED',
-            reason: 'http_unified_write_requires_canonical_grant_tool',
-            transport: 'http',
-            clientId: ctx.clientId,
-            tool: rawName,
-            domain: unifiedDesc.domain,
-            riskRank: unifiedDesc.riskRank,
-            httpPolicy: 'UNIFIED_HTTP_READ_ONLY_ENFORCED'
-          }, true);
+          const httpGrant = typeof unifiedToolHub.checkHttpUnifiedApproval === 'function'
+            ? unifiedToolHub.checkHttpUnifiedApproval({ toolName: rawName, clientId: ctx.clientId, args: rawArgs })
+            : { allowed: false, reason: 'http_unified_write_requires_canonical_grant_tool' };
+          if (!httpGrant || httpGrant.allowed !== true) {
+            return respondJson({
+              status: 'BLOCKED',
+              decisionOutcome: 'BLOCKED',
+              reason: httpGrant?.reason || 'http_unified_write_requires_canonical_grant_tool',
+              transport: 'http',
+              clientId: ctx.clientId,
+              tool: rawName,
+              domain: unifiedDesc.domain,
+              riskRank: unifiedDesc.riskRank,
+              httpPolicy: 'UNIFIED_HTTP_READ_ONLY_ENFORCED'
+            }, true);
+          }
+          httpOwnerApproved = true;
         }
         try {
           const execRes = await unifiedToolHub.executeTool({
             name: unifiedDesc.name,
             args: rawArgs,
-            requester: `mcp-http:${ctx.clientId || 'unknown'}`
+            requester: `mcp-http:${ctx.clientId || 'unknown'}`,
+            ownerApproved: httpOwnerApproved
           });
           return respondJson(execRes, !execRes.ok);
         } catch (err) {

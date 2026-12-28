@@ -114,10 +114,34 @@ function sanitizeAxWindows(windows) {
   });
 }
 
+const BLOCKED_INTERACTIVE_APPS = new Set([
+  'windowsterminal',
+  'wt',
+  'cmd',
+  'powershell',
+  'pwsh',
+  'conhost',
+  'regedit',
+  'mmc',
+  'taskmgr',
+  'secpol',
+  'gpedit'
+]);
+
+const MAX_CONTROL_TTL_MS = 30 * 60 * 1000;
+const MIN_CONTROL_TTL_MS = 60 * 1000;
+const GRANT_CLIENT_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+
 function isBlockedPasswordApp(name) {
   const stem = normalizeAppStem(name);
   if (!stem) return false;
   return BLOCKED_PASSWORD_APPS.has(stem);
+}
+
+function isBlockedInteractiveApp(name) {
+  const stem = normalizeAppStem(name);
+  if (!stem) return false;
+  return BLOCKED_PASSWORD_APPS.has(stem) || BLOCKED_INTERACTIVE_APPS.has(stem);
 }
 
 function validateLoopbackHost(host) {
@@ -703,8 +727,8 @@ function createFreefallBridge({
     if (latestState?.frontmost_app && isBlockedPasswordApp(latestState.frontmost_app) && sessionMeta.mode !== 'background') {
       throw new Error('blocked_password_manager_foreground');
     }
-    if (sessionMeta.mode === 'background' && normalizeAppStem(sessionMeta.target_app) === 'windowsterminal') {
-      throw new Error('blocked_windowsterminal_background');
+    if (sessionMeta.mode === 'background' && isBlockedInteractiveApp(sessionMeta.target_app)) {
+      throw new Error('blocked_interactive_app');
     }
 
     const expectedSessionId = sessionId;
@@ -716,8 +740,8 @@ function createFreefallBridge({
       if (c.target && isBlockedPasswordApp(c.target)) {
         throw new Error('blocked_password_manager_app');
       }
-      if (sessionMeta.mode === 'background' && c.target && normalizeAppStem(c.target) === 'windowsterminal') {
-        throw new Error('blocked_windowsterminal_background');
+      if (sessionMeta.mode === 'background' && c.target && isBlockedInteractiveApp(c.target)) {
+        throw new Error('blocked_interactive_app');
       }
       const cmdId = typeof c.cmd_id === 'string' && c.cmd_id.trim()
         ? c.cmd_id.trim()
@@ -843,6 +867,31 @@ function createFreefallController() {
   let clientInfo = { running: false, pid: null, app: null, mode: null, lastLine: null, exitCode: null, failed: false };
   const ALLOWED_MODES = new Set(['dry-run', 'background', 'guide']);
   const APP_NAME_RE = /^[a-zA-Z0-9_.\- ]{1,64}$/;
+  let controlGrant = null;
+
+  function activeGrant() {
+    if (!controlGrant) return null;
+    if (Date.now() >= controlGrant.expiresAt) {
+      controlGrant = null;
+      return null;
+    }
+    return controlGrant;
+  }
+
+  function getControlGrant() {
+    const g = activeGrant();
+    if (!g) return null;
+    return {
+      active: true,
+      grantId: g.grantId,
+      clientId: g.clientId,
+      apps: [...g.apps],
+      allowMediaControl: g.allowMediaControl,
+      grantedAt: g.grantedAt,
+      expiresAt: g.expiresAt,
+      remainingMs: Math.max(0, g.expiresAt - Date.now())
+    };
+  }
 
   const emptyStatus = () => ({
     listening: false,
@@ -854,7 +903,8 @@ function createFreefallController() {
     frameMeta: null,
     hasFrame: false,
     frameBytes: 0,
-    clientProc: { ...clientInfo }
+    clientProc: { ...clientInfo },
+    controlGrant: getControlGrant()
   });
 
   function stopClientProc() {
@@ -893,10 +943,66 @@ function createFreefallController() {
   }
 
   const apiObj = Object.freeze({
-    getStatus: () => (instance ? { ...instance.getStatus(), clientProc: { ...clientInfo } } : emptyStatus()),
+    getStatus: () => (instance ? { ...instance.getStatus(), clientProc: { ...clientInfo }, controlGrant: getControlGrant() } : emptyStatus()),
+    getControlGrant,
+    grantControl: ({ clientId = 'chatgpt-tunnel', apps = [], ttlMs = 15 * 60 * 1000, allowMediaControl = true } = {}) => {
+      const cleanClient = typeof clientId === 'string' ? clientId.trim() : '';
+      if (!GRANT_CLIENT_RE.test(cleanClient)) throw new Error('invalid_grant_client_id');
+      if (!Array.isArray(apps) || apps.length === 0 || apps.length > 10) {
+        throw new Error('invalid_grant_apps');
+      }
+      const seen = new Set();
+      const normalizedApps = [];
+      for (const rawApp of apps) {
+        const clean = typeof rawApp === 'string' ? rawApp.trim() : '';
+        if (!clean || !APP_NAME_RE.test(clean)) throw new Error('invalid_app_name');
+        const stem = normalizeAppStem(clean);
+        if (!stem) throw new Error('invalid_app_name');
+        if (isBlockedInteractiveApp(stem)) throw new Error(`blocked_interactive_app:${stem}`);
+        if (!seen.has(stem)) {
+          seen.add(stem);
+          normalizedApps.push(stem);
+        }
+      }
+      if (normalizedApps.length === 0) throw new Error('invalid_grant_apps');
+      const numTtl = Number(ttlMs);
+      if (!Number.isFinite(numTtl)) throw new Error('invalid_grant_ttl');
+      const clampedTtl = Math.max(MIN_CONTROL_TTL_MS, Math.min(MAX_CONTROL_TTL_MS, Math.floor(numTtl)));
+      const now = Date.now();
+      controlGrant = {
+        grantId: `ffg_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`,
+        clientId: cleanClient,
+        apps: normalizedApps,
+        allowMediaControl: allowMediaControl !== false,
+        grantedAt: new Date(now).toISOString(),
+        expiresAt: now + clampedTtl
+      };
+      return getControlGrant();
+    },
+    revokeControl: () => {
+      controlGrant = null;
+      return null;
+    },
+    checkControlGrant: ({ clientId, app } = {}) => {
+      const g = activeGrant();
+      if (!g) return { allowed: false, reason: 'freefall_rank3_grant_required' };
+      if (!clientId || g.clientId !== clientId) return { allowed: false, reason: 'freefall_grant_client_mismatch' };
+      const stem = normalizeAppStem(app || '');
+      if (!stem) return { allowed: false, reason: 'freefall_target_app_required' };
+      if (isBlockedInteractiveApp(stem)) return { allowed: false, reason: 'blocked_interactive_app' };
+      if (!g.apps.includes(stem)) return { allowed: false, reason: 'freefall_grant_app_not_allowed' };
+      return { allowed: true, reason: 'freefall_rank3_grant_active', grant: getControlGrant(), app: stem };
+    },
+    checkMediaControlGrant: ({ clientId } = {}) => {
+      const g = activeGrant();
+      if (!g) return { allowed: false, reason: 'freefall_rank3_grant_required' };
+      if (!clientId || g.clientId !== clientId) return { allowed: false, reason: 'freefall_grant_client_mismatch' };
+      if (!g.allowMediaControl) return { allowed: false, reason: 'media_control_not_enabled_in_grant' };
+      return { allowed: true, reason: 'media_control_grant_active', grant: getControlGrant() };
+    },
     start: async ({ port = 8765 } = {}) => {
       const { alreadyRunning, status } = await ensureListening(port);
-      return { ...(alreadyRunning ? { alreadyRunning: true } : {}), ...status, clientProc: { ...clientInfo } };
+      return { ...(alreadyRunning ? { alreadyRunning: true } : {}), ...status, clientProc: { ...clientInfo }, controlGrant: getControlGrant() };
     },
     launchClient: async ({ app = null, mode = 'guide', seconds = null, port = 8765 } = {}) => {
       const cleanApp = typeof app === 'string' && app.trim() ? app.trim() : null;
@@ -907,8 +1013,8 @@ function createFreefallController() {
       if (cleanMode === 'background' && !cleanApp) {
         throw new Error('background_mode_requires_target_app');
       }
-      if (cleanMode === 'background' && cleanApp && normalizeAppStem(cleanApp) === 'windowsterminal') {
-        throw new Error('blocked_windowsterminal_background');
+      if (cleanMode === 'background' && cleanApp && isBlockedInteractiveApp(cleanApp)) {
+        throw new Error('blocked_interactive_app');
       }
 
       await ensureListening(port);
@@ -988,10 +1094,12 @@ function createFreefallController() {
       return { ...instance.getStatus(), clientProc: { ...clientInfo } };
     },
     stopClient: async () => {
+      controlGrant = null;
       stopClientProc();
-      return instance ? { ...instance.getStatus(), clientProc: { ...clientInfo } } : emptyStatus();
+      return instance ? { ...instance.getStatus(), clientProc: { ...clientInfo }, controlGrant: getControlGrant() } : emptyStatus();
     },
     stop: async () => {
+      controlGrant = null;
       stopClientProc();
       if (instance) {
         const old = instance;
@@ -1068,13 +1176,37 @@ function createFreefallController() {
       return res;
     },
     getLatestFrame: ({ includeBase64 = false } = {}) => (instance ? instance.getLatestFrame({ includeBase64 }) : null),
-    sendCommands: async (cmds, { ownerApproved = false, stopOnError = true, timeoutMs = 15000 } = {}) => {
+    sendCommands: async (cmds, { app = null, ownerApproved = false, stopOnError = true, timeoutMs = 15000 } = {}) => {
+      const cleanApp = typeof app === 'string' && app.trim() ? app.trim() : null;
+      if (cleanApp && isBlockedInteractiveApp(cleanApp)) {
+        throw new Error('blocked_interactive_app');
+      }
+      if (ownerApproved === true && cleanApp) {
+        const curStatus = instance ? instance.getStatus() : null;
+        const wantTarget = normalizeAppStem(cleanApp);
+        const curTarget = normalizeAppStem(curStatus?.session?.target_app || '');
+        if (!curStatus?.connected || curStatus?.session?.mode !== 'background' || curTarget !== wantTarget) {
+          await apiObj.launchClient({ app: cleanApp, mode: 'background', seconds: 86400 });
+          const deadline = Date.now() + 8000;
+          while (Date.now() < deadline) {
+            const st = instance ? instance.getStatus() : null;
+            if (st?.connected && st.session?.mode === 'background' && normalizeAppStem(st.session?.target_app || '') === wantTarget) {
+              break;
+            }
+            if (!clientChild && clientInfo.failed) {
+              throw new Error(clientInfo.lastLine || 'freefall_rebind_failed');
+            }
+            await new Promise(r => setTimeout(r, 200));
+          }
+        }
+      }
       if (!instance || !instance.getStatus().connected) {
         throw new Error('freefall_client_not_connected');
       }
       return instance.sendCommands(cmds, { ownerApproved, stopOnError, timeoutMs });
     },
     close: async () => {
+      controlGrant = null;
       stopClientProc();
       if (instance) {
         const old = instance;
@@ -1092,9 +1224,11 @@ module.exports = {
   encodeWsFrame,
   parseMediaFrame,
   isBlockedPasswordApp,
+  isBlockedInteractiveApp,
   redactSensitiveText,
   filterAxElementsByDetail,
   BLOCKED_PASSWORD_APPS,
+  BLOCKED_INTERACTIVE_APPS,
   SESSION_PATH,
   MEDIA_KIND_SCREEN_FRAME
 };
