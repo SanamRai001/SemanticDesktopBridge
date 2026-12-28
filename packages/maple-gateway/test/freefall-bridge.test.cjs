@@ -10,6 +10,7 @@ const {
   createFreefallController,
   isBlockedPasswordApp,
   redactSensitiveText,
+  filterAxElementsByDetail,
   MEDIA_KIND_SCREEN_FRAME
 } = require('../src/adapters/freefall-bridge.cjs');
 
@@ -127,6 +128,26 @@ test('launchClient rejects unsupported drive mode and background without target 
 
 test('refuses non-loopback bind host', () => {
   assert.throws(() => createFreefallBridge({ host: '0.0.0.0', port: 0 }), /non_loopback_host_rejected/);
+});
+
+test('filterAxElementsByDetail defaults to controls_only and strips values and content rows', () => {
+  const sample = [
+    { role: 'button', title: 'Back', id: 'btn_back' },
+    { role: 'menuitem', title: 'File' },
+    { role: 'tab', title: 'Downloads' },
+    { role: 'field', title: 'Address Bar', value: 'C:\\Users\\Alice\\Downloads' },
+    { role: 'row', title: 'private-tax-return.pdf' },
+    { role: 'cell', title: '2.4 MB' },
+    { role: 'text', title: 'OneDrive - Personal' },
+    { role: 'document', title: 'Report.docx' }
+  ];
+  const minimal = filterAxElementsByDetail(sample, 'controls_only');
+  assert.deepEqual(minimal.map(e => e.role), ['button', 'menuitem', 'tab', 'field']);
+  assert.equal(Object.hasOwn(minimal[3], 'value'), false);
+
+  const full = filterAxElementsByDetail(sample, 'full');
+  assert.equal(full.length, 8);
+  assert.equal(full[3].value, 'C:\\Users\\Alice\\Downloads');
 });
 
 test('redactSensitiveText redacts credential filenames/titles and preserves normal titles', () => {

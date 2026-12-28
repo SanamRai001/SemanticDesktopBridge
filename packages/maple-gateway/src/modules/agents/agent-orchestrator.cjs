@@ -99,13 +99,23 @@ function createAgentOrchestrator({
     let receipt = null;
     if (receiptStore && typeof receiptStore.recordReceipt === 'function') {
       try {
+        const rawStatus = String(result?.status || 'UNKNOWN');
+        const outcome = (rawStatus === 'COMPLETED' || rawStatus === 'VERIFIED')
+          ? 'OBSERVED_EXPECTED'
+          : (rawStatus === 'DENIED' || rawStatus === 'BLOCKED' || rawStatus === 'FAILED')
+            ? rawStatus
+            : 'UNKNOWN';
+        const isReadOnly = /^(list|get|status|inspect|read|probe|discover|check|search|info)(?:_|$)/i.test(String(action || ''));
         receipt = receiptStore.recordReceipt({
           tool: `maple_agent_${agentId}`,
           action,
           clientId: String(requester || 'owner'),
-          status: result?.status === 'COMPLETED' ? 'VERIFIED' : (result?.status || 'UNKNOWN'),
+          riskRank: isReadOnly ? 0 : 2,
+          outcome,
+          sideEffectCommitted: isReadOnly ? 'NO' : null,
+          status: rawStatus === 'COMPLETED' ? 'VERIFIED' : rawStatus,
           durationMs,
-          summary: `Specialist ${agentId}.${action} -> ${result?.status || 'UNKNOWN'}`,
+          summary: `Specialist ${agentId}.${action} -> ${rawStatus}`,
           target: agentId
         });
       } catch {}

@@ -2692,7 +2692,7 @@ function createControlApiServer({
         sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
         return;
       }
-      const extra = assertAllowedKeys(body, ['app', 'windowsOnly']);
+      const extra = assertAllowedKeys(body, ['app', 'windowsOnly', 'detail']);
       if (extra) {
         sendJson(res, 400, { error: `unknown_field:${extra}` });
         return;
@@ -2700,7 +2700,8 @@ function createControlApiServer({
       try {
         const result = await effectiveFreefall.queryAx({
           app: typeof body.app === 'string' && body.app.trim() ? body.app.trim() : null,
-          windowsOnly: Boolean(body.windowsOnly)
+          windowsOnly: Boolean(body.windowsOnly),
+          detail: body.detail === 'full' ? 'full' : 'controls_only'
         });
         sendJson(res, 200, { ok: true, result });
       } catch (err) {

@@ -75,6 +75,35 @@ function sanitizeAxElements(elements) {
   });
 }
 
+const CONTROL_ROLES = new Set([
+  'button',
+  'menuitem',
+  'tab',
+  'field',
+  'textfield',
+  'checkbox',
+  'radio',
+  'combobox',
+  'slider',
+  'link',
+  'window'
+]);
+
+function filterAxElementsByDetail(elements, detail = 'controls_only') {
+  const list = Array.isArray(elements) ? elements : [];
+  if (detail === 'full') return list;
+  const filtered = [];
+  for (const el of list) {
+    if (!el || typeof el !== 'object') continue;
+    const role = String(el.role || '').toLowerCase();
+    if (!CONTROL_ROLES.has(role)) continue;
+    const copy = { ...el };
+    delete copy.value;
+    filtered.push(copy);
+  }
+  return filtered;
+}
+
 function sanitizeAxWindows(windows) {
   if (!Array.isArray(windows)) return [];
   return windows.slice(0, 100).map(w => {
@@ -613,20 +642,34 @@ function createFreefallBridge({
     return out;
   }
 
-  function queryAx({ app = null, windowsOnly = false, timeoutMs = 8000 } = {}) {
+  function queryAx({ app = null, windowsOnly = false, detail = 'controls_only', timeoutMs = 8000 } = {}) {
     if (!activeSocket || activeSocket.destroyed || !sessionId) {
       return Promise.reject(new Error('freefall_client_not_connected'));
     }
     if (app && isBlockedPasswordApp(app)) {
       return Promise.reject(new Error('blocked_password_manager_app'));
     }
+    const modeDetail = detail === 'full' ? 'full' : 'controls_only';
     const queryId = `ax_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pendingAx.delete(queryId);
         reject(new Error('freefall_ax_timeout'));
       }, timeoutMs);
-      pendingAx.set(queryId, { resolve, reject, timer });
+      pendingAx.set(queryId, {
+        resolve: raw => {
+          const allElements = Array.isArray(raw?.elements) ? raw.elements : [];
+          const filtered = filterAxElementsByDetail(allElements, modeDetail);
+          resolve({
+            ...raw,
+            elements: filtered,
+            detail: modeDetail,
+            omittedContentCount: Math.max(0, allElements.length - filtered.length)
+          });
+        },
+        reject,
+        timer
+      });
       try {
         sendJson('ax.query', {
           query_id: queryId,
@@ -957,7 +1000,8 @@ function createFreefallController() {
       }
       return emptyStatus();
     },
-    queryAx: async ({ app = null, windowsOnly = false, timeoutMs = 8000 } = {}) => {
+    queryAx: async ({ app = null, windowsOnly = false, detail = 'controls_only', timeoutMs = 8000 } = {}) => {
+      const modeDetail = detail === 'full' ? 'full' : 'controls_only';
       const cleanApp = typeof app === 'string' && app.trim() ? app.trim() : null;
       if (cleanApp && isBlockedPasswordApp(cleanApp)) {
         throw new Error('blocked_password_manager_app');
@@ -968,7 +1012,7 @@ function createFreefallController() {
       if (windowsOnly === true) {
         if (instance && instance.getStatus().connected) {
           try {
-            const res = await instance.queryAx({ app: null, windowsOnly: true, timeoutMs });
+            const res = await instance.queryAx({ app: null, windowsOnly: true, detail: modeDetail, timeoutMs });
             if (Array.isArray(res?.windows) && res.windows.length > 0) return res;
           } catch {}
         }
@@ -980,6 +1024,8 @@ function createFreefallController() {
           elements: [],
           covers: [],
           frame: null,
+          detail: modeDetail,
+          omittedContentCount: 0,
           source: 'windows_process_list'
         };
       }
@@ -1009,7 +1055,7 @@ function createFreefallController() {
       if (!instance || !instance.getStatus().connected) {
         throw new Error('freefall_client_not_connected');
       }
-      const res = await instance.queryAx({ app: cleanApp, windowsOnly: false, timeoutMs });
+      const res = await instance.queryAx({ app: cleanApp, windowsOnly: false, detail: modeDetail, timeoutMs });
       if (!cleanApp && (!res?.windows || res.windows.length === 0) && (!res?.elements || res.elements.length === 0)) {
         const discovered = await listOpenWindowsWindows();
         return {
@@ -1047,6 +1093,7 @@ module.exports = {
   parseMediaFrame,
   isBlockedPasswordApp,
   redactSensitiveText,
+  filterAxElementsByDetail,
   BLOCKED_PASSWORD_APPS,
   SESSION_PATH,
   MEDIA_KIND_SCREEN_FRAME

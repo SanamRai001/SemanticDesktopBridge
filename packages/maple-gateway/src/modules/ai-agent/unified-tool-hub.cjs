@@ -562,6 +562,7 @@ function createUnifiedToolHub({
         properties: {
           app: { type: 'string', description: 'Optional target executable stem (e.g. "notepad").' },
           windowsOnly: { type: 'boolean', description: 'Set true to return visible windows only.' },
+          detail: { type: 'string', enum: ['controls_only', 'full'], description: 'Inspection detail level: controls_only (default, interactive controls only without content rows/values) or full.' },
           includeFrame: { type: 'boolean', description: 'Set true to also include the latest screenshot metadata/JPEG (default false for fast UIA inspection).' }
         }
       }
@@ -1246,7 +1247,8 @@ function createUnifiedToolHub({
         } else {
           const res = await freefallController.queryAx({
             app: typeof safeArgs.app === 'string' && safeArgs.app.trim() ? safeArgs.app.trim() : null,
-            windowsOnly: Boolean(safeArgs.windowsOnly)
+            windowsOnly: Boolean(safeArgs.windowsOnly),
+            detail: safeArgs.detail === 'full' ? 'full' : 'controls_only'
           });
           if (safeArgs.includeFrame === true) {
             const metaOnly = freefallController.getLatestFrame({ includeBase64: false });
