@@ -148,7 +148,8 @@ test('checkHttpUnifiedApproval gates maple_freefall_act and maple_media_control 
     // Self-describing tool metadata includes inline usage example & top-level app rule
     const actDesc = hub.getToolDescriptor('maple_freefall_act');
     assert.ok(actDesc.description.includes('top-level "app"'));
-    assert.ok(actDesc.description.includes('key ctrl+t'));
+    assert.ok(actDesc.description.includes('click 1480 28'));
+    assert.ok(actDesc.description.includes('NO ctrl+/alt+ modifier shortcuts'));
 
     // Native child initialize reply includes concise Maple instructions
     const { spawn } = require('node:child_process');

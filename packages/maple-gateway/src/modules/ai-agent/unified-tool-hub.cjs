@@ -572,7 +572,7 @@ function createUnifiedToolHub({
       name: 'maple_freefall_act',
       domain: 'desktop',
       riskRank: 3,
-      description: 'PREFERRED Windows desktop action tool (up to 20 commands: click, type, scroll, key). Put app name in top-level "app" (NEVER commands[].target). Example: {"app":"firefox","commands":[{"line":"key ctrl+t"},{"line":"type https://example.com","delay_ms":300},{"line":"key enter"}]}. Requires Rank 3 grant.',
+      description: 'PREFERRED Windows desktop action tool (up to 20 commands: click X Y, type, scroll, plain keys like enter/tab — NO ctrl+/alt+ modifier shortcuts on Windows). Put app name in top-level "app" (NEVER commands[].target). Example: {"app":"firefox","commands":[{"line":"click 1480 28"},{"line":"type https://example.com","delay_ms":250},{"line":"key enter"}]}. Requires Rank 3 grant.',
       inputSchema: {
         type: 'object',
         required: ['commands'],
