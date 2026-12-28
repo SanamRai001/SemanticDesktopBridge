@@ -38,7 +38,7 @@ function loadToken({ tokenFile, envToken }) {
   throw new Error('missing_hub_token');
 }
 
-function httpRequest(urlObj, { method, headers, body = null, timeoutMs = 30000 }) {
+function httpRequest(urlObj, { method, headers, body = null, timeoutMs = 60000 }) {
   return new Promise((resolve, reject) => {
     const req = http.request({
       hostname: urlObj.hostname,
@@ -81,6 +81,7 @@ function createStdioHttpProxy({
 
   let sessionId = null;
   let protocolVersion = null;
+  let lastInitializeMsg = null;
   let queue = Promise.resolve();
   let closed = false;
 
@@ -91,25 +92,46 @@ function createStdioHttpProxy({
     } catch {}
   };
 
-  async function forwardOne(msg) {
+  async function postToHub(msg) {
+    const isInit = msg.method === 'initialize';
+    if (isInit) {
+      sessionId = null;
+      protocolVersion = null;
+      lastInitializeMsg = msg;
+    }
     const headers = {
       'Content-Type': 'application/json',
       'Accept': 'application/json, text/event-stream',
       'Authorization': authHeader
     };
-    if (sessionId) headers['Mcp-Session-Id'] = sessionId;
-    if (protocolVersion) headers['MCP-Protocol-Version'] = protocolVersion;
+    if (!isInit && sessionId) headers['Mcp-Session-Id'] = sessionId;
+    if (!isInit && protocolVersion) headers['MCP-Protocol-Version'] = protocolVersion;
 
     const payload = JSON.stringify(msg);
     headers['Content-Length'] = Buffer.byteLength(payload);
 
+    const res = await httpRequest(urlObj, { method: 'POST', headers, body: payload });
+    if (typeof res.headers['mcp-session-id'] === 'string' && res.headers['mcp-session-id']) {
+      sessionId = res.headers['mcp-session-id'];
+    }
+    if (typeof res.headers['mcp-protocol-version'] === 'string' && res.headers['mcp-protocol-version']) {
+      protocolVersion = res.headers['mcp-protocol-version'];
+    }
+    return res;
+  }
+
+  async function forwardOne(msg, { retried = false } = {}) {
     try {
-      const res = await httpRequest(urlObj, { method: 'POST', headers, body: payload });
-      if (typeof res.headers['mcp-session-id'] === 'string' && res.headers['mcp-session-id']) {
-        sessionId = res.headers['mcp-session-id'];
-      }
-      if (typeof res.headers['mcp-protocol-version'] === 'string' && res.headers['mcp-protocol-version']) {
-        protocolVersion = res.headers['mcp-protocol-version'];
+      const res = await postToHub(msg);
+      if (res.statusCode === 404 && !retried && msg.method !== 'initialize' && lastInitializeMsg) {
+        // Session expired (e.g. 30m idle TTL or Hub restart): transparently re-initialize once and retry.
+        sessionId = null;
+        protocolVersion = null;
+        const initRes = await postToHub(lastInitializeMsg);
+        if (initRes.statusCode >= 200 && initRes.statusCode < 300 && sessionId) {
+          await postToHub({ jsonrpc: '2.0', method: 'notifications/initialized' }).catch(() => {});
+          return forwardOne(msg, { retried: true });
+        }
       }
       if (res.statusCode === 202 || !Object.hasOwn(msg, 'id')) {
         return;

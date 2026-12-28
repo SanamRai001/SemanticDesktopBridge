@@ -9,6 +9,7 @@ const {
   createFreefallBridge,
   createFreefallController,
   isBlockedPasswordApp,
+  redactSensitiveText,
   MEDIA_KIND_SCREEN_FRAME
 } = require('../src/adapters/freefall-bridge.cjs');
 
@@ -126,6 +127,13 @@ test('launchClient rejects unsupported drive mode and background without target 
 
 test('refuses non-loopback bind host', () => {
   assert.throws(() => createFreefallBridge({ host: '0.0.0.0', port: 0 }), /non_loopback_host_rejected/);
+});
+
+test('redactSensitiveText redacts credential filenames/titles and preserves normal titles', () => {
+  assert.equal(redactSensitiveText('maple-control-bootstrap.token - Notepad'), '[REDACTED_SENSITIVE]');
+  assert.equal(redactSensitiveText('.env - Visual Studio Code'), '[REDACTED_SENSITIVE]');
+  assert.equal(redactSensitiveText('control-plane-tunnel.dpapi'), '[REDACTED_SENSITIVE]');
+  assert.equal(redactSensitiveText('Downloads - File Explorer'), 'Downloads - File Explorer');
 });
 
 test('password manager stem matcher detects protected apps including full paths', () => {

@@ -52,6 +52,39 @@ function normalizeAppStem(name) {
   return path.posix.basename(base).trim().toLowerCase();
 }
 
+const SENSITIVE_TEXT_RE = /(?:\.(?:token|env|dpapi|pem|key|pfx|p12)\b|\b(?:id_rsa|id_ed25519|bootstrap|credentials?|secrets?|passwords?|api[_-]?key|bearer\s+[a-z0-9._-]{8,})\b)/i;
+
+function redactSensitiveText(value, maxLen = 160) {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.slice(0, maxLen);
+  if (SENSITIVE_TEXT_RE.test(trimmed)) {
+    return '[REDACTED_SENSITIVE]';
+  }
+  return trimmed;
+}
+
+function sanitizeAxElements(elements) {
+  if (!Array.isArray(elements)) return [];
+  return elements.slice(0, 500).map(el => {
+    if (!el || typeof el !== 'object') return el;
+    const copy = { ...el };
+    if (typeof copy.title === 'string') copy.title = redactSensitiveText(copy.title);
+    if (typeof copy.label === 'string') copy.label = redactSensitiveText(copy.label);
+    if (typeof copy.value === 'string') copy.value = redactSensitiveText(copy.value);
+    return copy;
+  });
+}
+
+function sanitizeAxWindows(windows) {
+  if (!Array.isArray(windows)) return [];
+  return windows.slice(0, 100).map(w => {
+    if (!w || typeof w !== 'object') return w;
+    const copy = { ...w };
+    if (typeof copy.title === 'string') copy.title = redactSensitiveText(copy.title);
+    return copy;
+  });
+}
+
 function isBlockedPasswordApp(name) {
   const stem = normalizeAppStem(name);
   if (!stem) return false;
@@ -231,8 +264,8 @@ function createFreefallBridge({
         waiter.resolve({
           query_id: qid,
           app: typeof data.app === 'string' ? data.app.slice(0, 128) : null,
-          elements: Array.isArray(data.elements) ? data.elements.slice(0, 500) : [],
-          windows: Array.isArray(data.windows) ? data.windows.slice(0, 100) : [],
+          elements: sanitizeAxElements(data.elements),
+          windows: sanitizeAxWindows(data.windows),
           covers: Array.isArray(data.covers) ? data.covers : [],
           frame: data.frame ?? null
         });
@@ -750,7 +783,7 @@ function listOpenWindowsWindows() {
           .map(p => ({
             app: p.ProcessName,
             pid: Number(p.Id) || null,
-            title: typeof p.MainWindowTitle === 'string' ? p.MainWindowTitle.slice(0, 160) : ''
+            title: typeof p.MainWindowTitle === 'string' ? redactSensitiveText(p.MainWindowTitle, 160) : ''
           }));
         resolve(windows);
       } catch {
@@ -1013,6 +1046,7 @@ module.exports = {
   encodeWsFrame,
   parseMediaFrame,
   isBlockedPasswordApp,
+  redactSensitiveText,
   BLOCKED_PASSWORD_APPS,
   SESSION_PATH,
   MEDIA_KIND_SCREEN_FRAME
