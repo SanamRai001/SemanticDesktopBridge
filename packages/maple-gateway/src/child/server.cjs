@@ -197,7 +197,18 @@ async function handle(message) {
     reply(id, {
       protocolVersion: SUPPORTED.has(requested) ? requested : '2025-06-18',
       capabilities: { tools: { listChanged: false } },
-      serverInfo: { name: 'maple-mcp', version: '0.1.0' }
+      serverInfo: { name: 'maple-mcp', version: '0.1.0' },
+      instructions: [
+        'Maple connects you to the owner\'s Windows PC with strict owner-approved permission grants.',
+        'Windows Desktop Control workflow (prefer Freefall tools over legacy maple_desktop_*):',
+        '1. Check maple_freefall_status to verify connection and active controlGrant (apps: ["*"] means all safe apps; shells & password managers are always blocked).',
+        '2. Inspect with maple_freefall_inspect ({ "windowsOnly": true } or { "app": "firefox" }).',
+        '3. Open apps with maple_freefall_open_app ({ "app": "firefox" }).',
+        '4. Click/type/press keys with maple_freefall_act — always pass the app name in top-level "app" (NEVER inside commands[].target, which is only optional { x, y, display? } coordinates). Example: { "app": "firefox", "commands": [{ "line": "key ctrl+t" }, { "line": "type https://example.com", "delay_ms": 300 }, { "line": "key enter", "delay_ms": 150 }] }.',
+        'Media playback/volume: use maple_media_control ({ "action": "play_pause" | "next" | "previous" | "stop" | "mute" | "volume_up" | "volume_down" }).',
+        'Repositories & code: use maple_dev_repos and maple_dev_* tools.',
+        'If a Rank 2/3 tool returns BLOCKED, tell the owner which grant to enable in Maple Control Center (http://127.0.0.1:5173) instead of trying substitute tools.'
+      ].join('\n')
     });
     return;
   }

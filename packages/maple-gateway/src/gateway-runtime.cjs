@@ -1761,6 +1761,11 @@ function createGatewayRuntime({
         return handleHttpToolCall(msg, ctx);
       }
       if (msg.method === 'tools/list' && unifiedToolHub && typeof unifiedToolHub.listTools === 'function') {
+        const HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS = new Set([
+          'maple_freefall_act',
+          'maple_freefall_open_app',
+          'maple_media_control'
+        ]);
         const baseReply = await forwardToChild(msg, ctx);
         if (Array.isArray(baseReply?.result?.tools)) {
           const seen = new Set(baseReply.result.tools.map(t => t && t.name).filter(Boolean));
@@ -1769,10 +1774,11 @@ function createGatewayRuntime({
             for (const u of unifiedToolHub.listTools({ scope: 'all' })) {
               if (!u || typeof u.name !== 'string' || seen.has(u.name)) continue;
               if (u.requiresApproval && !effectiveHttpDevWrites) continue;
+              if (u.requiresApproval && !HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS.has(u.name)) continue;
               seen.add(u.name);
               extra.push({
                 name: u.name,
-                description: `[Maple ${u.domain}] ${u.description || ''}`.trim().slice(0, 220),
+                description: `[Maple ${u.domain}] ${u.description || ''}`.trim().slice(0, 340),
                 inputSchema: u.inputSchema && typeof u.inputSchema === 'object' ? u.inputSchema : { type: 'object', properties: {} }
               });
             }

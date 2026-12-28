@@ -144,6 +144,35 @@ test('checkHttpUnifiedApproval gates maple_freefall_act and maple_media_control 
       wildcardHub.checkHttpUnifiedApproval({ toolName: 'maple_freefall_open_app', clientId: 'chatgpt-tunnel', args: { app: '1Password' } }).reason,
       'blocked_interactive_app'
     );
+
+    // Self-describing tool metadata includes inline usage example & top-level app rule
+    const actDesc = hub.getToolDescriptor('maple_freefall_act');
+    assert.ok(actDesc.description.includes('top-level "app"'));
+    assert.ok(actDesc.description.includes('key ctrl+t'));
+
+    // Native child initialize reply includes concise Maple instructions
+    const { spawn } = require('node:child_process');
+    const child = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'child', 'server.cjs')], {
+      stdio: ['pipe', 'pipe', 'ignore']
+    });
+    const initReply = await new Promise((resolve, reject) => {
+      let buf = '';
+      const timer = setTimeout(() => { child.kill(); reject(new Error('child_init_timeout')); }, 4000);
+      child.stdout.on('data', chunk => {
+        buf += chunk.toString('utf8');
+        const nl = buf.indexOf('\n');
+        if (nl !== -1) {
+          clearTimeout(timer);
+          child.kill();
+          resolve(JSON.parse(buf.slice(0, nl)));
+        }
+      });
+      child.on('error', err => { clearTimeout(timer); reject(err); });
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } }) + '\n');
+    });
+    assert.equal(typeof initReply?.result?.instructions, 'string');
+    assert.ok(initReply.result.instructions.includes('maple_freefall_act'));
+    assert.ok(initReply.result.instructions.includes('maple_media_control'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -537,7 +537,7 @@ function createUnifiedToolHub({
       name: 'maple_desktop_inspect',
       domain: 'desktop',
       riskRank: 1,
-      description: 'Inspect the active foreground desktop window or UI tree (returns honest platform capability on Linux).',
+      description: 'Inspect the active foreground desktop window or UI tree (Legacy Desktop Specialist — prefer maple_freefall_inspect on Windows).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -550,14 +550,14 @@ function createUnifiedToolHub({
       name: 'maple_freefall_status',
       domain: 'desktop',
       riskRank: 0,
-      description: 'Check Freefall Windows Desktop Bridge status (listening, connected session, mode, bound target app, frame count). Read-only.',
+      description: 'Check Freefall Windows Desktop Bridge status, session mode, bound app, frame count, and active controlGrant (apps: ["*"] or specific apps, allowMediaControl). Read-only.',
       inputSchema: { type: 'object', properties: {} }
     },
     {
       name: 'maple_freefall_inspect',
       domain: 'desktop',
       riskRank: 1,
-      description: 'Read-only window or UI element inspection through the connected Freefall Windows bridge. Password managers are blocked automatically.',
+      description: 'PREFERRED Windows UI inspector. Read-only window list ({ "windowsOnly": true }) or app controls ({ "app": "firefox" }). Password managers are blocked automatically.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -572,7 +572,7 @@ function createUnifiedToolHub({
       name: 'maple_freefall_act',
       domain: 'desktop',
       riskRank: 3,
-      description: 'Execute up to 20 guarded Freefall desktop commands (click, type, scroll, key) on the approved target app in one batch. Stops on first failure by default. Requires an active owner Rank 3 app grant.',
+      description: 'PREFERRED Windows desktop action tool (up to 20 commands: click, type, scroll, key). Put app name in top-level "app" (NEVER commands[].target). Example: {"app":"firefox","commands":[{"line":"key ctrl+t"},{"line":"type https://example.com","delay_ms":300},{"line":"key enter"}]}. Requires Rank 3 grant.',
       inputSchema: {
         type: 'object',
         required: ['commands'],
@@ -621,7 +621,7 @@ function createUnifiedToolHub({
       name: 'maple_freefall_open_app',
       domain: 'desktop',
       riskRank: 3,
-      description: 'Open/launch a Windows application by name (e.g. firefox, notepad, capcut, spotify). Shells and password managers are permanently blocked. Requires an active owner Rank 3 app grant.',
+      description: 'Open/launch a Windows app by name, e.g. {"app":"firefox"}. Shells and password managers are permanently blocked. Requires an active Rank 3 grant.',
       inputSchema: {
         type: 'object',
         required: ['app'],
@@ -634,7 +634,7 @@ function createUnifiedToolHub({
       name: 'maple_media_control',
       domain: 'media',
       riskRank: 2,
-      description: 'Send a safe Windows media playback key (play_pause, next, previous, stop, mute, volume_up, volume_down). Requires active owner Desktop Control grant.',
+      description: 'PREFERRED Windows media playback/volume control (play_pause, next, previous, stop, mute, volume_up, volume_down). Requires active owner Desktop Control grant.',
       inputSchema: {
         type: 'object',
         required: ['action'],
