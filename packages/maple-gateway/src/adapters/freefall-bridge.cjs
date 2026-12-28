@@ -703,16 +703,15 @@ function createFreefallController() {
       instance = next;
       return { ...next.getStatus(), clientProc: { ...clientInfo } };
     },
-    launchClient: async ({ app = 'notepad', mode = 'dry-run', seconds = 300, port = 8765 } = {}) => {
-      const cleanApp = String(app || '').trim();
-      if (!APP_NAME_RE.test(cleanApp)) throw new Error('invalid_app_name');
-      if (isBlockedPasswordApp(cleanApp)) throw new Error('blocked_password_manager_app');
-      const cleanMode = String(mode || 'dry-run').trim();
+    launchClient: async ({ app = null, mode = 'drive', seconds = null, port = 8765 } = {}) => {
+      const cleanApp = typeof app === 'string' && app.trim() ? app.trim() : null;
+      if (cleanApp && !APP_NAME_RE.test(cleanApp)) throw new Error('invalid_app_name');
+      if (cleanApp && isBlockedPasswordApp(cleanApp)) throw new Error('blocked_password_manager_app');
+      const cleanMode = String(mode || 'drive').trim();
       if (!ALLOWED_MODES.has(cleanMode)) throw new Error('invalid_freefall_mode');
-      if (cleanMode === 'background' && normalizeAppStem(cleanApp) === 'windowsterminal') {
+      if (cleanMode === 'background' && cleanApp && normalizeAppStem(cleanApp) === 'windowsterminal') {
         throw new Error('blocked_windowsterminal_background');
       }
-      const cleanSeconds = Math.max(30, Math.min(3600, Math.floor(Number(seconds) || 300)));
 
       if (!instance || !instance.getStatus().listening) {
         const next = createFreefallBridge({ host: '127.0.0.1', port });
@@ -732,10 +731,13 @@ function createFreefallController() {
       const args = [
         '--brain', bridgeUrl,
         '--mode', cleanMode,
-        '--private', cleanApp,
-        '--text', 'inspect',
-        '--seconds', String(cleanSeconds)
+        ...(cleanApp ? ['--private', cleanApp] : []),
+        '--text', 'inspect'
       ];
+      if (seconds !== null && seconds !== undefined && Number.isFinite(Number(seconds))) {
+        const cleanSeconds = Math.max(30, Math.min(86400, Math.floor(Number(seconds))));
+        args.push('--seconds', String(cleanSeconds));
+      }
       let consentSent = false;
       const proc = spawn(exe, args, {
         shell: false,
@@ -743,7 +745,7 @@ function createFreefallController() {
         stdio: ['pipe', 'pipe', 'pipe']
       });
       clientChild = proc;
-      clientInfo = { running: true, pid: proc.pid ?? null, app: cleanApp, mode: cleanMode, lastLine: 'Launching…' };
+      clientInfo = { running: true, pid: proc.pid ?? null, app: cleanApp || 'desktop', mode: cleanMode, lastLine: 'Launching…' };
 
       const handleChunk = chunk => {
         const text = chunk.toString('utf8');

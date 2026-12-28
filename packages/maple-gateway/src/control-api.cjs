@@ -2621,9 +2621,9 @@ function createControlApiServer({
       }
       try {
         const started = await effectiveFreefall.launchClient({
-          app: typeof body.app === 'string' && body.app.trim() ? body.app.trim() : 'notepad',
-          mode: typeof body.mode === 'string' ? body.mode.trim() : 'dry-run',
-          seconds: body.seconds === undefined ? 300 : Number(body.seconds),
+          app: typeof body.app === 'string' && body.app.trim() ? body.app.trim() : null,
+          mode: typeof body.mode === 'string' ? body.mode.trim() : 'drive',
+          seconds: body.seconds === undefined ? null : Number(body.seconds),
           port: body.port === undefined ? 8765 : Number(body.port)
         });
         recordControlAudit({

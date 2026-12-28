@@ -11,26 +11,18 @@ export function FreefallBridgePanel({
   onInfo: (msg: string) => void;
 }) {
   const [status, setStatus] = useState<FreefallStatus | null>(null);
-  const [port, setPort] = useState('8765');
-  const [appName, setAppName] = useState('notepad');
-  const [launchMode, setLaunchMode] = useState<'dry-run' | 'background' | 'guide'>('dry-run');
-  const [launchSeconds, setLaunchSeconds] = useState('300');
+  const [appName, setAppName] = useState('');
   const [pollStale, setPollStale] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [clientBusy, setClientBusy] = useState(false);
   const [axBusy, setAxBusy] = useState(false);
   const [axOutput, setAxOutput] = useState<string | null>(null);
   const pollInFlight = useRef(false);
-  const appEditedRef = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
       const next = await api.freefallStatus();
       setStatus(next);
       setPollStale(false);
-      if (!appEditedRef.current && next.connected && next.session?.target_app) {
-        setAppName(next.session.target_app);
-      }
     } catch (err) {
       onError(err);
     }
@@ -45,9 +37,6 @@ export function FreefallBridgePanel({
         .then(next => {
           setStatus(next);
           setPollStale(false);
-          if (!appEditedRef.current && next.connected && next.session?.target_app) {
-            setAppName(next.session.target_app);
-          }
         })
         .catch(() => {
           setPollStale(true);
@@ -59,18 +48,11 @@ export function FreefallBridgePanel({
     return () => window.clearInterval(id);
   }, [refresh]);
 
-  const parsedPort = Number(port);
-  const validPort = Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535;
-  const connectUrl = status?.url || `ws://127.0.0.1:${validPort ? parsedPort : 8765}/v1/session`;
-  const targetApp = appName.trim() || 'notepad';
-  const cliCommand = `freefall-windows.exe --brain ${connectUrl} --mode dry-run --private ${targetApp} --text "inspect" --seconds 300`;
-
-  const handleStart = async () => {
-    if (!validPort) return;
+  const handleConnect = async () => {
     setBusy(true);
     try {
-      await api.freefallStart({ port: parsedPort });
-      onInfo(`Freefall bridge listening on ws://127.0.0.1:${parsedPort}/v1/session.`);
+      await api.freefallLaunchClient({});
+      onInfo('Connected full desktop via Freefall. Press Esc twice or click Disconnect anytime to stop.');
       await refresh();
     } catch (err) {
       onError(err);
@@ -79,59 +61,17 @@ export function FreefallBridgePanel({
     }
   };
 
-  const handleStop = async () => {
+  const handleDisconnect = async () => {
     setBusy(true);
     try {
       await api.freefallStop();
       setAxOutput(null);
-      onInfo('Freefall bridge stopped.');
+      onInfo('Desktop disconnected.');
       await refresh();
     } catch (err) {
       onError(err);
     } finally {
       setBusy(false);
-    }
-  };
-
-  const handleLaunchClient = async () => {
-    if (!validPort) return;
-    setClientBusy(true);
-    try {
-      await api.freefallLaunchClient({
-        app: targetApp,
-        mode: launchMode,
-        seconds: Number(launchSeconds) || 300,
-        port: parsedPort
-      });
-      onInfo(`Launching Freefall for ${targetApp} (${launchMode})…`);
-      await refresh();
-    } catch (err) {
-      onError(err);
-    } finally {
-      setClientBusy(false);
-    }
-  };
-
-  const handleStopClient = async () => {
-    setClientBusy(true);
-    try {
-      await api.freefallStopClient();
-      setAxOutput(null);
-      onInfo('Disconnected Freefall client.');
-      await refresh();
-    } catch (err) {
-      onError(err);
-    } finally {
-      setClientBusy(false);
-    }
-  };
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(cliCommand);
-      onInfo('Copied freefall-windows dry-run command.');
-    } catch (err) {
-      onError(err);
     }
   };
 
@@ -149,6 +89,7 @@ export function FreefallBridgePanel({
     }
   };
 
+  const isActive = Boolean(status?.connected || status?.clientProc?.running || status?.listening);
   const badgeClass = status?.connected
     ? 'badge badge-allow'
     : status?.listening
@@ -157,18 +98,17 @@ export function FreefallBridgePanel({
   const badgeLabel = status?.connected
     ? 'Connected'
     : status?.listening
-      ? 'Waiting for client'
-      : 'Stopped';
+      ? 'Connecting…'
+      : 'Disconnected';
 
   return (
     <div className="section-stack">
       <div className="panel section-stack">
         <div className="panel-header">
           <div>
-            <h3>Freefall Desktop Bridge (Windows)</h3>
+            <h3>Desktop Control (Freefall)</h3>
             <p className="muted" style={{ marginTop: 4, fontSize: 13 }}>
-              Loopback-only WebSocket endpoint speaking <code className="mono">freefall-protocol.v1.json</code>.
-              Starts stopped by default; <code className="mono">maple_freefall_act</code> stays Rank 3 owner-gated.
+              Full Windows desktop control through Maple with no time limit. Press <strong>Esc twice</strong> or click <strong>Disconnect</strong> anytime to stop.
             </p>
           </div>
           <div className="row" style={{ gap: 6 }}>
@@ -182,126 +122,39 @@ export function FreefallBridgePanel({
         </div>
 
         <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          {!status?.clientProc?.running ? (
+          {!isActive ? (
             <button
               type="button"
               className="btn btn-primary"
-              disabled={clientBusy || busy || !validPort || !targetApp}
-              onClick={handleLaunchClient}
+              disabled={busy}
+              onClick={handleConnect}
             >
-              {clientBusy ? 'Connecting…' : 'Connect Desktop (1-Click)'}
+              {busy ? 'Connecting…' : 'Connect Desktop'}
             </button>
           ) : (
             <button
               type="button"
               className="btn btn-danger"
-              disabled={clientBusy}
-              onClick={handleStopClient}
-            >
-              {clientBusy ? 'Disconnecting…' : 'Disconnect'}
-            </button>
-          )}
-          {status?.listening && (
-            <button
-              type="button"
-              className="btn"
               disabled={busy}
-              onClick={handleStop}
+              onClick={handleDisconnect}
             >
-              {busy ? 'Stopping…' : 'Stop Bridge'}
+              {busy ? 'Disconnecting…' : 'Disconnect'}
             </button>
           )}
-          <button type="button" className="btn" onClick={refresh} disabled={busy || clientBusy}>
+          <button type="button" className="btn" onClick={refresh} disabled={busy}>
             Refresh
           </button>
         </div>
 
-        {status?.clientProc?.lastLine && (
-          <div className="muted mono" style={{ fontSize: 12 }}>
-            {status.clientProc.app ? `${status.clientProc.app} (${status.clientProc.mode || 'dry-run'})` : 'Client'}
-            {status.clientProc.pid ? ` · PID ${status.clientProc.pid}` : ''}: {status.clientProc.lastLine}
-          </div>
-        )}
-
-        <details style={{ marginTop: 4 }}>
-          <summary style={{ cursor: 'pointer', fontSize: 12, fontWeight: 600 }} className="muted">
-            Advanced options (target app, mode, duration, port, manual CLI)
-          </summary>
-          <div className="section-stack" style={{ marginTop: 10 }}>
-            <div className="row" style={{ gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-              <label className="field" style={{ flex: '1 1 160px' }}>
-                <span>Target App</span>
-                <input
-                  type="text"
-                  value={appName}
-                  placeholder="notepad"
-                  disabled={Boolean(status?.clientProc?.running) || clientBusy}
-                  onChange={e => { appEditedRef.current = true; setAppName(e.target.value); }}
-                />
-              </label>
-              <label className="field" style={{ width: 130 }}>
-                <span>Mode</span>
-                <select
-                  value={launchMode}
-                  disabled={Boolean(status?.clientProc?.running) || clientBusy}
-                  onChange={e => setLaunchMode(e.target.value as 'dry-run' | 'background' | 'guide')}
-                >
-                  <option value="dry-run">dry-run (safe)</option>
-                  <option value="background">background</option>
-                  <option value="guide">guide</option>
-                </select>
-              </label>
-              <label className="field" style={{ width: 110 }}>
-                <span>Duration</span>
-                <select
-                  value={launchSeconds}
-                  disabled={Boolean(status?.clientProc?.running) || clientBusy}
-                  onChange={e => setLaunchSeconds(e.target.value)}
-                >
-                  <option value="300">5 min</option>
-                  <option value="900">15 min</option>
-                  <option value="1800">30 min</option>
-                </select>
-              </label>
-              <label className="field" style={{ width: 100 }}>
-                <span>Port</span>
-                <input
-                  type="number"
-                  min={1024}
-                  max={65535}
-                  value={port}
-                  disabled={Boolean(status?.listening) || busy || clientBusy}
-                  onChange={e => setPort(e.target.value)}
-                />
-              </label>
-              {!status?.listening && (
-                <button type="button" className="btn" disabled={busy || !validPort} onClick={handleStart}>
-                  {busy ? 'Starting…' : 'Start Bridge Only'}
-                </button>
-              )}
-            </div>
-
-            <div className="panel" style={{ background: 'var(--surface-subtle)', padding: 12 }}>
-              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                <span className="muted" style={{ fontSize: 12 }}>Manual CLI command (for another laptop)</span>
-                <button type="button" className="btn btn-sm" onClick={handleCopy}>Copy Command</button>
-              </div>
-              <pre className="mono" style={{ margin: '6px 0 0', whiteSpace: 'pre-wrap', fontSize: 12 }}>
-                {cliCommand}
-              </pre>
-            </div>
-          </div>
-        </details>
-
-        {status?.connected && status.session && (
+        {status?.connected && (
           <div className="grid-3" style={{ gap: 10 }}>
             <div className="panel" style={{ padding: 10 }}>
-              <div className="muted" style={{ fontSize: 11 }}>Session Mode</div>
-              <div className="mono" style={{ marginTop: 2 }}>{status.session.mode}</div>
+              <div className="muted" style={{ fontSize: 11 }}>Scope</div>
+              <div className="mono" style={{ marginTop: 2 }}>{status.session?.target_app || 'Full desktop'}</div>
             </div>
             <div className="panel" style={{ padding: 10 }}>
-              <div className="muted" style={{ fontSize: 11 }}>Bound Target App</div>
-              <div className="mono" style={{ marginTop: 2 }}>{status.session.target_app || 'fullscreen'}</div>
+              <div className="muted" style={{ fontSize: 11 }}>Mode</div>
+              <div className="mono" style={{ marginTop: 2 }}>{status.session?.mode || 'drive'}</div>
             </div>
             <div className="panel" style={{ padding: 10 }}>
               <div className="muted" style={{ fontSize: 11 }}>Latest Frame</div>
@@ -318,21 +171,21 @@ export function FreefallBridgePanel({
       <div className="panel section-stack">
         <div className="panel-header">
           <div>
-            <h3>Read-Only Window &amp; UI Inspection</h3>
+            <h3>Inspect Windows &amp; Apps</h3>
             <p className="muted" style={{ marginTop: 4, fontSize: 13 }}>
-              Password managers are blocked automatically. Actions (<code className="mono">maple_freefall_act</code>) support up to 20 batched steps and require Rank 3 approval outside dry-run.
+              Password managers are blocked automatically. Actions (<code className="mono">maple_freefall_act</code>) support up to 20 batched steps.
             </p>
           </div>
         </div>
 
         <div className="row" style={{ gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
           <label className="field" style={{ flex: '1 1 200px' }}>
-            <span>App Name</span>
+            <span>Filter App (optional)</span>
             <input
               type="text"
               value={appName}
-              placeholder="notepad"
-              onChange={e => { appEditedRef.current = true; setAppName(e.target.value); }}
+              placeholder="All apps (or e.g. capcut, notepad)"
+              onChange={e => setAppName(e.target.value)}
             />
           </label>
           <button
@@ -349,12 +202,12 @@ export function FreefallBridgePanel({
             disabled={!status?.connected || axBusy}
             onClick={() => handleQuery(false)}
           >
-            {axBusy ? 'Querying…' : 'Inspect App Elements'}
+            {axBusy ? 'Querying…' : 'Inspect UI'}
           </button>
         </div>
 
         {!status?.connected && (
-          <div className="empty">Connect <code className="mono">freefall-windows.exe</code> to enable live inspection.</div>
+          <div className="empty">Click <strong>Connect Desktop</strong> above to start live inspection.</div>
         )}
 
         {axOutput && (
@@ -374,25 +227,6 @@ export function FreefallBridgePanel({
           </pre>
         )}
       </div>
-
-      <details className="panel">
-        <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
-          CapCut &amp; Video Editor Shortcuts (Tip for Faster Batches)
-        </summary>
-        <p className="muted" style={{ marginTop: 8, fontSize: 13 }}>
-          For heavy edits (trim, concat, extract audio, thumbnails, transcode), use Maple&apos;s typed FFmpeg tools
-          (<code className="mono">maple_media_probe</code> / <code className="mono">maple_media_ffmpeg</code>).
-          For GUI shortcuts, batch up to 20 commands in one <code className="mono">maple_freefall_act</code> call:
-        </p>
-        <div className="mono" style={{ fontSize: 12, display: 'grid', gap: 4, marginTop: 6 }}>
-          <div>Space — Play / Pause</div>
-          <div>Ctrl+B — Split clip at playhead</div>
-          <div>Delete — Delete selected clip</div>
-          <div>Ctrl+Z — Undo</div>
-          <div>Ctrl+E — Open Export dialog</div>
-          <div>Left / Right — Step frame</div>
-        </div>
-      </details>
     </div>
   );
 }
