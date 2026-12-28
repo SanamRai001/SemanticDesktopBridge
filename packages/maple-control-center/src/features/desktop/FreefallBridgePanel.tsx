@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 
 type FreefallStatus = Awaited<ReturnType<typeof api.freefallStatus>>;
@@ -13,14 +13,21 @@ export function FreefallBridgePanel({
   const [status, setStatus] = useState<FreefallStatus | null>(null);
   const [port, setPort] = useState('8765');
   const [appName, setAppName] = useState('notepad');
+  const [pollStale, setPollStale] = useState(false);
   const [busy, setBusy] = useState(false);
   const [axBusy, setAxBusy] = useState(false);
   const [axOutput, setAxOutput] = useState<string | null>(null);
+  const pollInFlight = useRef(false);
+  const appEditedRef = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
       const next = await api.freefallStatus();
       setStatus(next);
+      setPollStale(false);
+      if (!appEditedRef.current && next.connected && next.session?.target_app) {
+        setAppName(next.session.target_app);
+      }
     } catch (err) {
       onError(err);
     }
@@ -29,15 +36,31 @@ export function FreefallBridgePanel({
   useEffect(() => {
     void refresh();
     const id = window.setInterval(() => {
-      void api.freefallStatus().then(setStatus).catch(() => {});
-    }, 5000);
+      if (pollInFlight.current) return;
+      pollInFlight.current = true;
+      void api.freefallStatus()
+        .then(next => {
+          setStatus(next);
+          setPollStale(false);
+          if (!appEditedRef.current && next.connected && next.session?.target_app) {
+            setAppName(next.session.target_app);
+          }
+        })
+        .catch(() => {
+          setPollStale(true);
+        })
+        .finally(() => {
+          pollInFlight.current = false;
+        });
+    }, 4000);
     return () => window.clearInterval(id);
   }, [refresh]);
 
   const parsedPort = Number(port);
   const validPort = Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535;
   const connectUrl = status?.url || `ws://127.0.0.1:${validPort ? parsedPort : 8765}/v1/session`;
-  const cliCommand = `freefall-windows.exe --brain ${connectUrl} --mode dry-run --private notepad --text "inspect" --seconds 300`;
+  const targetApp = appName.trim() || 'notepad';
+  const cliCommand = `freefall-windows.exe --brain ${connectUrl} --mode dry-run --private ${targetApp} --text "inspect" --seconds 300`;
 
   const handleStart = async () => {
     if (!validPort) return;
@@ -94,7 +117,7 @@ export function FreefallBridgePanel({
     ? 'badge badge-allow'
     : status?.listening
       ? 'badge badge-ask'
-      : 'badge';
+      : 'badge badge-neutral';
   const badgeLabel = status?.connected
     ? 'Connected'
     : status?.listening
@@ -109,10 +132,17 @@ export function FreefallBridgePanel({
             <h3>Freefall Desktop Bridge (Windows)</h3>
             <p className="muted" style={{ marginTop: 4, fontSize: 13 }}>
               Loopback-only WebSocket endpoint speaking <code className="mono">freefall-protocol.v1.json</code>.
-              Starts stopped by default; read-only window inspection only in this phase.
+              Starts stopped by default; <code className="mono">maple_freefall_act</code> stays Rank 3 owner-gated.
             </p>
           </div>
-          <span className={badgeClass}>{badgeLabel}</span>
+          <div className="row" style={{ gap: 6 }}>
+            <span className={badgeClass}>{badgeLabel}</span>
+            {pollStale && (
+              <span className="badge badge-ask" title="Last background refresh failed — showing last known state">
+                Stale
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="row" style={{ gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
@@ -188,7 +218,7 @@ export function FreefallBridgePanel({
           <div>
             <h3>Read-Only Window &amp; UI Inspection</h3>
             <p className="muted" style={{ marginTop: 4, fontSize: 13 }}>
-              Password managers are blocked automatically. Clicks and typing stay disabled until Rank 3 gating is approved.
+              Password managers are blocked automatically. Actions (<code className="mono">maple_freefall_act</code>) support up to 20 batched steps and require Rank 3 approval outside dry-run.
             </p>
           </div>
         </div>
@@ -200,7 +230,7 @@ export function FreefallBridgePanel({
               type="text"
               value={appName}
               placeholder="notepad"
-              onChange={e => setAppName(e.target.value)}
+              onChange={e => { appEditedRef.current = true; setAppName(e.target.value); }}
             />
           </label>
           <button

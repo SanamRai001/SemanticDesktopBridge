@@ -26,7 +26,7 @@ interface LifecycleControlsProps {
   onSessionInvalidated?: (message: string) => void;
 }
 
-const POLL_MS = 10000;
+const POLL_MS = 4000;
 
 function stateBadgeClass(state: string | null | undefined): string {
   if (state === 'RUNNING') return 'badge badge-allow';
@@ -173,7 +173,12 @@ export function LifecycleControls({
       <div className="card lifecycle-card lifecycle-compact">
         <div className="lifecycle-heading">
           <h3>Maple lifecycle</h3>
-          <span className={stateBadgeClass(gatewayState)}>Gateway {gatewayState}</span>
+          <div className="row" style={{ gap: 6 }}>
+            <span className={stateBadgeClass(gatewayState)}>Gateway {gatewayState}</span>
+            {state?.tunnel && (
+              <span className={stateBadgeClass(state.tunnel.state)}>Tunnel {state.tunnel.state}</span>
+            )}
+          </div>
         </div>
         {unavailable ? (
           <p className="muted lifecycle-note">{unavailable}</p>

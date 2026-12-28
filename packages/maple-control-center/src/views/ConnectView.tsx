@@ -33,24 +33,24 @@ export function ConnectView({
       <div className="grid-3" style={{ gap: 10 }}>
         <button
           type="button"
-          className={`card ${subTab === 'mcp' ? 'nav-item active' : ''}`}
-          style={{ textAlign: 'left', cursor: 'pointer', padding: 12 }}
-          onClick={() => setSubTab('mcp')}
-        >
-          <strong>MCP + OAuth</strong> <span className="badge badge-allow">Recommended</span>
-          <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-            Standard HTTPS connection for ChatGPT, Gemini, and Claude.
-          </div>
-        </button>
-        <button
-          type="button"
           className={`card ${subTab === 'tunnel' ? 'nav-item active' : ''}`}
           style={{ textAlign: 'left', cursor: 'pointer', padding: 12 }}
           onClick={() => setSubTab('tunnel')}
         >
-          <strong>ChatGPT Tunnel (Key)</strong>
+          <strong>ChatGPT Tunnel</strong> <span className="badge badge-allow">Active Path</span>
           <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-            Legacy tunnel client using your saved key.
+            Start/stop the live ChatGPT tunnel using your saved DPAPI key.
+          </div>
+        </button>
+        <button
+          type="button"
+          className={`card ${subTab === 'mcp' ? 'nav-item active' : ''}`}
+          style={{ textAlign: 'left', cursor: 'pointer', padding: 12 }}
+          onClick={() => setSubTab('mcp')}
+        >
+          <strong>MCP + OAuth</strong>
+          <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+            Standard HTTPS connection for ChatGPT, Gemini, and Claude.
           </div>
         </button>
         <button
@@ -61,7 +61,7 @@ export function ConnectView({
         >
           <strong>Browser Extension</strong>
           <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-            Manual side panel for web chats without MCP.
+            Side panel for web chats without MCP (DeepSeek, Gemini, AI Studio).
           </div>
         </button>
       </div>

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import type { ConfirmRequest } from '../../components/ConfirmDialog';
 import { supervisorApi } from '../../supervisorApi';
@@ -17,13 +17,17 @@ export function ChatGptTunnelPanel({
   const [reason, setReason] = useState<string | null>(null);
   const [tunnelState, setTunnelState] = useState<string>('UNKNOWN');
   const [tunnelPid, setTunnelPid] = useState<number | null>(null);
+  const [pollStale, setPollStale] = useState(false);
   const [profileName, setProfileName] = useState('maple-power-managed');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [toggling, setToggling] = useState(false);
   const [apiKeyDraft, setApiKeyDraft] = useState('');
+  const pollInFlight = useRef(false);
+  const mutationSeq = useRef(0);
 
   const load = useCallback(async () => {
+    const seqAtStart = mutationSeq.current;
     setLoading(true);
     try {
       const [cred, cfg, life] = await Promise.all([
@@ -37,8 +41,15 @@ export function ChatGptTunnelPanel({
       if (cfg?.tunnels?.legacy?.profileName) {
         setProfileName(cfg.tunnels.legacy.profileName);
       }
-      setTunnelState(life?.state?.tunnel?.state || 'UNAVAILABLE');
-      setTunnelPid(life?.state?.tunnel?.pid ?? null);
+      if (seqAtStart === mutationSeq.current) {
+        if (life?.state?.tunnel) {
+          setTunnelState(life.state.tunnel.state || 'UNKNOWN');
+          setTunnelPid(life.state.tunnel.pid ?? null);
+          setPollStale(false);
+        } else {
+          setPollStale(true);
+        }
+      }
     } catch (err) {
       onError(err);
     } finally {
@@ -49,16 +60,27 @@ export function ChatGptTunnelPanel({
   useEffect(() => {
     void load();
     const timer = window.setInterval(() => {
+      if (pollInFlight.current) return;
+      const seqAtStart = mutationSeq.current;
+      pollInFlight.current = true;
       void supervisorApi.getStatus()
         .then(life => {
-          setTunnelState(life?.state?.tunnel?.state || 'UNAVAILABLE');
-          setTunnelPid(life?.state?.tunnel?.pid ?? null);
+          if (seqAtStart !== mutationSeq.current) return;
+          if (life?.state?.tunnel) {
+            setTunnelState(life.state.tunnel.state || 'UNKNOWN');
+            setTunnelPid(life.state.tunnel.pid ?? null);
+            setPollStale(false);
+          }
         })
         .catch(() => {
-          setTunnelState('UNAVAILABLE');
-          setTunnelPid(null);
+          if (seqAtStart !== mutationSeq.current) return;
+          // Preserve last known state on transient refresh failure so Start/Stop doesn't flicker.
+          setPollStale(true);
+        })
+        .finally(() => {
+          pollInFlight.current = false;
         });
-    }, 10000);
+    }, 4000);
     return () => window.clearInterval(timer);
   }, [load]);
 
@@ -82,11 +104,13 @@ export function ChatGptTunnelPanel({
   }
 
   async function handleStartTunnel() {
+    mutationSeq.current += 1;
     setToggling(true);
     try {
       const res = await supervisorApi.startTunnel();
       setTunnelState(res?.state?.tunnel?.state || 'RUNNING');
       setTunnelPid(res?.state?.tunnel?.pid ?? null);
+      setPollStale(false);
       onInfo('ChatGPT tunnel started inside this Maple session.');
     } catch (err) {
       onError(err);
@@ -96,11 +120,13 @@ export function ChatGptTunnelPanel({
   }
 
   async function handleStopTunnel() {
+    mutationSeq.current += 1;
     setToggling(true);
     try {
       const res = await supervisorApi.stopTunnel();
       setTunnelState(res?.state?.tunnel?.state || 'STOPPED');
       setTunnelPid(null);
+      setPollStale(false);
       onInfo('ChatGPT tunnel stopped.');
     } catch (err) {
       onError(err);
@@ -129,7 +155,7 @@ export function ChatGptTunnelPanel({
   }
 
   const isRunning = tunnelState === 'RUNNING';
-  const startCommand = '.\\packages\\maple-gateway\\scripts\\start-maple-local.ps1 -EnableTunnel';
+  const startCommand = 'node .\\packages\\maple-gateway\\scripts\\unified-local-supervisor.cjs --enable-http-dev-writes';
 
   return (
     <div className="section-stack">
@@ -148,6 +174,11 @@ export function ChatGptTunnelPanel({
             <span className={isRunning ? 'badge badge-allow' : 'badge badge-neutral'}>
               {isRunning ? `Running${tunnelPid ? ` (PID ${tunnelPid})` : ''}` : `Tunnel: ${tunnelState}`}
             </span>
+            {pollStale && (
+              <span className="badge badge-ask" title="Last background refresh failed — showing last known state">
+                Stale
+              </span>
+            )}
           </div>
         </div>
 
