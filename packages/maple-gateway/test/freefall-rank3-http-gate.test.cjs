@@ -111,6 +111,39 @@ test('checkHttpUnifiedApproval gates maple_freefall_act and maple_media_control 
     // Invalid action throws/fails closed
     assert.equal(Object.hasOwn(MEDIA_ACTIONS, 'play_pause'), true);
     assert.throws(() => sendWindowsMediaKey({ action: 'exec; calc.exe' }), /invalid_media_action/);
+
+    // Wildcard '*' grant + maple_freefall_open_app checks
+    freefallController.revokeControl();
+    assert.equal(
+      hub.checkHttpUnifiedApproval({ toolName: 'maple_freefall_open_app', clientId: 'chatgpt-tunnel', args: { app: 'firefox' } }).reason,
+      'freefall_rank3_grant_required'
+    );
+    const wildcardHub = createUnifiedToolHub({
+      workspaceRoot: dir,
+      freefallController: Object.freeze({
+        ...freefallController,
+        getStatus: () => ({ ...freefallController.getStatus(), connected: false, session: null })
+      }),
+      receiptStore
+    });
+    freefallController.grantControl({ clientId: 'chatgpt-tunnel', apps: ['*'], ttlMs: 5 * 60 * 1000 });
+    // resolveFreefallActApp must NOT return '*' as a target app
+    assert.equal(
+      wildcardHub.checkHttpUnifiedApproval({ toolName: 'maple_freefall_act', clientId: 'chatgpt-tunnel', args: {} }).reason,
+      'freefall_target_app_required'
+    );
+    assert.equal(
+      wildcardHub.checkHttpUnifiedApproval({ toolName: 'maple_freefall_open_app', clientId: 'chatgpt-tunnel', args: { app: 'firefox' } }).allowed,
+      true
+    );
+    assert.equal(
+      wildcardHub.checkHttpUnifiedApproval({ toolName: 'maple_freefall_open_app', clientId: 'chatgpt-tunnel', args: { app: 'powershell' } }).reason,
+      'blocked_interactive_app'
+    );
+    assert.equal(
+      wildcardHub.checkHttpUnifiedApproval({ toolName: 'maple_freefall_open_app', clientId: 'chatgpt-tunnel', args: { app: '1Password' } }).reason,
+      'blocked_interactive_app'
+    );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

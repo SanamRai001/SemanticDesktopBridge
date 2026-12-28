@@ -19,7 +19,8 @@ export function FreefallBridgePanel({
   const [busy, setBusy] = useState(false);
   const [axBusy, setAxBusy] = useState(false);
   const [axOutput, setAxOutput] = useState<string | null>(null);
-  const [grantAppsInput, setGrantAppsInput] = useState('notepad');
+  const [grantScope, setGrantScope] = useState<'all' | 'specific'>('all');
+  const [grantAppsInput, setGrantAppsInput] = useState('firefox, notepad');
   const [grantMinutes, setGrantMinutes] = useState(15);
   const [grantAllowMedia, setGrantAllowMedia] = useState(true);
   const [grantBusy, setGrantBusy] = useState(false);
@@ -143,18 +144,23 @@ export function FreefallBridgePanel({
   };
 
   const handleEnableControl = () => {
-    const apps = grantAppsInput
-      .split(',')
-      .map(s => s.trim())
-      .filter(Boolean);
+    const apps = grantScope === 'all'
+      ? ['*']
+      : grantAppsInput
+          .split(',')
+          .map(s => s.trim())
+          .filter(Boolean);
     if (apps.length === 0) {
-      onError(new Error('Enter at least one app name (for example: notepad).'));
+      onError(new Error('Enter at least one app name (for example: firefox, notepad).'));
       return;
     }
+    const scopeText = grantScope === 'all'
+      ? 'any non-blocked Windows app (including opening apps)'
+      : apps.join(', ');
     const req: ConfirmRequest = {
       title: 'Enable Rank 3 App Control for ChatGPT?',
       description:
-        `ChatGPT (chatgpt-tunnel) will be allowed to click, type, scroll, and press keys inside: ${apps.join(', ')} ` +
+        `ChatGPT (chatgpt-tunnel) will be allowed to click, type, scroll, and press keys inside: ${scopeText} ` +
         `for ${grantMinutes} minute${grantMinutes === 1 ? '' : 's'}${grantAllowMedia ? ' plus media playback keys' : ''}. ` +
         'Password managers and shells (cmd, PowerShell, WindowsTerminal) remain permanently blocked. ' +
         'This grant stays in memory only and stops immediately when revoked or disconnected.',
@@ -289,15 +295,27 @@ export function FreefallBridgePanel({
 
         {!controlGrant ? (
           <div className="row" style={{ gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-            <label className="field" style={{ flex: '1 1 220px' }}>
-              <span>Allowed App(s), comma-separated</span>
-              <input
-                type="text"
-                value={grantAppsInput}
-                placeholder="e.g. notepad, capcut, spotify"
-                onChange={e => setGrantAppsInput(e.target.value)}
-              />
+            <label className="field" style={{ width: 170 }}>
+              <span>Scope</span>
+              <select
+                value={grantScope}
+                onChange={e => setGrantScope(e.target.value === 'specific' ? 'specific' : 'all')}
+              >
+                <option value="all">All Safe Apps (*)</option>
+                <option value="specific">Specific Apps</option>
+              </select>
             </label>
+            {grantScope === 'specific' && (
+              <label className="field" style={{ flex: '1 1 220px' }}>
+                <span>Allowed App(s), comma-separated</span>
+                <input
+                  type="text"
+                  value={grantAppsInput}
+                  placeholder="e.g. firefox, notepad, capcut, spotify"
+                  onChange={e => setGrantAppsInput(e.target.value)}
+                />
+              </label>
+            )}
             <label className="field" style={{ width: 120 }}>
               <span>Duration</span>
               <select
@@ -331,7 +349,11 @@ export function FreefallBridgePanel({
             <div className="grid-3" style={{ gap: 10 }}>
               <div className="panel" style={{ padding: 10 }}>
                 <div className="muted" style={{ fontSize: 11 }}>Allowed Apps</div>
-                <div className="mono" style={{ marginTop: 2 }}>{controlGrant.apps.join(', ')}</div>
+                <div className="mono" style={{ marginTop: 2 }}>
+                  {controlGrant.apps.includes('*')
+                    ? 'All Safe Apps (excluding shells & password managers)'
+                    : controlGrant.apps.join(', ')}
+                </div>
               </div>
               <div className="panel" style={{ padding: 10 }}>
                 <div className="muted" style={{ fontSize: 11 }}>Time Remaining</div>

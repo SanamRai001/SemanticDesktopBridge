@@ -192,6 +192,16 @@ test('controlGrant enforces TTL clamping, denylist, expiry, and revocation on st
   assert.ok(clampedLow.remainingMs >= 55 * 1000 && clampedLow.remainingMs <= 60 * 1000);
   assert.equal(ctrl.checkMediaControlGrant({ clientId: 'chatgpt-tunnel' }).allowed, false);
 
+  // Wildcard '*' allows all safe apps while keeping shells & password managers permanently blocked
+  const wildcard = ctrl.grantControl({ clientId: 'chatgpt-tunnel', apps: ['*'], ttlMs: 5 * 60 * 1000, allowMediaControl: true });
+  assert.deepEqual(wildcard.apps, ['*']);
+  for (const app of ['firefox', 'notepad', 'capcut', 'spotify']) {
+    assert.equal(ctrl.checkControlGrant({ clientId: 'chatgpt-tunnel', app }).allowed, true, `expected ${app} allowed under *`);
+  }
+  for (const app of ['powershell', 'cmd', 'windowsterminal', '1Password']) {
+    assert.equal(ctrl.checkControlGrant({ clientId: 'chatgpt-tunnel', app }).reason, 'blocked_interactive_app', `expected ${app} blocked under *`);
+  }
+
   await ctrl.stop();
   assert.equal(ctrl.getControlGrant(), null);
 });

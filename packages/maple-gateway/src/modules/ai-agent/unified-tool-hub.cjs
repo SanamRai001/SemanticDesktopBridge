@@ -600,6 +600,19 @@ function createUnifiedToolHub({
       }
     },
     {
+      name: 'maple_freefall_open_app',
+      domain: 'desktop',
+      riskRank: 3,
+      description: 'Open/launch a Windows application by name (e.g. firefox, notepad, capcut, spotify). Shells and password managers are permanently blocked. Requires an active owner Rank 3 app grant.',
+      inputSchema: {
+        type: 'object',
+        required: ['app'],
+        properties: {
+          app: { type: 'string', description: 'Windows app name to open (e.g. firefox, notepad, spotify).' }
+        }
+      }
+    },
+    {
       name: 'maple_media_control',
       domain: 'media',
       riskRank: 2,
@@ -1324,6 +1337,24 @@ function createUnifiedToolHub({
             }
           }
         }
+      } else if (name === 'maple_freefall_open_app') {
+        if (!freefallController || typeof freefallController.openApp !== 'function') {
+          status = 'UNAVAILABLE';
+          error = 'freefall_controller_unavailable';
+          data = { status: 'UNAVAILABLE', reason: 'freefall_controller_unavailable' };
+        } else if (ownerApproved !== true) {
+          status = 'BLOCKED';
+          error = 'freefall_owner_approval_required';
+          data = { status: 'BLOCKED', reason: error };
+        } else {
+          const openRes = await freefallController.openApp({ app: safeArgs.app });
+          if (!openRes.ok) {
+            status = openRes.status === 'UNAVAILABLE' ? 'UNAVAILABLE' : 'FAILED';
+            error = openRes.reason || 'app_launch_failed';
+          }
+          receiptSummary = `maple_freefall_open_app app=${String(safeArgs.app || '')} -> ${status}`;
+          data = openRes;
+        }
       } else if (name === 'maple_media_control') {
         if (ownerApproved !== true) {
           status = 'BLOCKED';
@@ -1556,7 +1587,7 @@ function createUnifiedToolHub({
     const sessionTarget = freefallController?.getStatus?.()?.session?.target_app;
     if (typeof sessionTarget === 'string' && sessionTarget.trim()) return sessionTarget.trim();
     const grant = typeof freefallController?.getControlGrant === 'function' ? freefallController.getControlGrant() : null;
-    if (grant && Array.isArray(grant.apps) && grant.apps.length === 1) return grant.apps[0];
+    if (grant && Array.isArray(grant.apps) && grant.apps.length === 1 && grant.apps[0] !== '*') return grant.apps[0];
     return null;
   }
 
@@ -1567,6 +1598,12 @@ function createUnifiedToolHub({
       }
       const targetApp = resolveFreefallActApp(isPlainObject(args) ? args : {});
       return freefallController.checkControlGrant({ clientId, app: targetApp });
+    }
+    if (toolName === 'maple_freefall_open_app') {
+      if (!freefallController || typeof freefallController.checkControlGrant !== 'function') {
+        return { allowed: false, reason: 'freefall_controller_unavailable' };
+      }
+      return freefallController.checkControlGrant({ clientId, app: args?.app });
     }
     if (toolName === 'maple_media_control') {
       if (!freefallController || typeof freefallController.checkMediaControlGrant !== 'function') {

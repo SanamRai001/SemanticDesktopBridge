@@ -951,17 +951,22 @@ function createFreefallController() {
       if (!Array.isArray(apps) || apps.length === 0 || apps.length > 10) {
         throw new Error('invalid_grant_apps');
       }
+      const hasWildcard = apps.some(rawApp => typeof rawApp === 'string' && rawApp.trim() === '*');
       const seen = new Set();
-      const normalizedApps = [];
-      for (const rawApp of apps) {
-        const clean = typeof rawApp === 'string' ? rawApp.trim() : '';
-        if (!clean || !APP_NAME_RE.test(clean)) throw new Error('invalid_app_name');
-        const stem = normalizeAppStem(clean);
-        if (!stem) throw new Error('invalid_app_name');
-        if (isBlockedInteractiveApp(stem)) throw new Error(`blocked_interactive_app:${stem}`);
-        if (!seen.has(stem)) {
-          seen.add(stem);
-          normalizedApps.push(stem);
+      let normalizedApps = [];
+      if (hasWildcard) {
+        normalizedApps = ['*'];
+      } else {
+        for (const rawApp of apps) {
+          const clean = typeof rawApp === 'string' ? rawApp.trim() : '';
+          if (!clean || !APP_NAME_RE.test(clean)) throw new Error('invalid_app_name');
+          const stem = normalizeAppStem(clean);
+          if (!stem) throw new Error('invalid_app_name');
+          if (isBlockedInteractiveApp(stem)) throw new Error(`blocked_interactive_app:${stem}`);
+          if (!seen.has(stem)) {
+            seen.add(stem);
+            normalizedApps.push(stem);
+          }
         }
       }
       if (normalizedApps.length === 0) throw new Error('invalid_grant_apps');
@@ -990,7 +995,7 @@ function createFreefallController() {
       const stem = normalizeAppStem(app || '');
       if (!stem) return { allowed: false, reason: 'freefall_target_app_required' };
       if (isBlockedInteractiveApp(stem)) return { allowed: false, reason: 'blocked_interactive_app' };
-      if (!g.apps.includes(stem)) return { allowed: false, reason: 'freefall_grant_app_not_allowed' };
+      if (!g.apps.includes('*') && !g.apps.includes(stem)) return { allowed: false, reason: 'freefall_grant_app_not_allowed' };
       return { allowed: true, reason: 'freefall_rank3_grant_active', grant: getControlGrant(), app: stem };
     },
     checkMediaControlGrant: ({ clientId } = {}) => {
@@ -1204,6 +1209,83 @@ function createFreefallController() {
         throw new Error('freefall_client_not_connected');
       }
       return instance.sendCommands(cmds, { ownerApproved, stopOnError, timeoutMs });
+    },
+    openApp: async ({ app } = {}) => {
+      const cleanApp = typeof app === 'string' ? app.trim() : '';
+      if (!cleanApp || !APP_NAME_RE.test(cleanApp)) {
+        throw new Error('invalid_app_name');
+      }
+      const stem = normalizeAppStem(cleanApp);
+      if (!stem) throw new Error('invalid_app_name');
+      if (isBlockedInteractiveApp(stem)) {
+        throw new Error('blocked_interactive_app');
+      }
+      if (process.platform !== 'win32') {
+        return { ok: false, status: 'UNAVAILABLE', reason: 'windows_only', app: stem };
+      }
+      // Static script reading $env:MAPLE_LAUNCH_APP (zero string interpolation).
+      const script = [
+        "$ErrorActionPreference = 'Stop';",
+        '$name = [string]$env:MAPLE_LAUNCH_APP;',
+        'if ([string]::IsNullOrWhiteSpace($name)) { throw "invalid_app_name"; }',
+        '$target = $null;',
+        'foreach ($hive in @("HKLM", "HKCU")) {',
+        '  $regPath = "${hive}:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\${name}.exe";',
+        '  if (Test-Path -LiteralPath $regPath) {',
+        '    $val = (Get-ItemProperty -LiteralPath $regPath)."(default)";',
+        '    if (-not [string]::IsNullOrWhiteSpace($val)) { $target = [string]$val; break; }',
+        '  }',
+        '}',
+        'if (-not $target) {',
+        '  $cmd = Get-Command -Name "${name}.exe" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1;',
+        '  if (-not $cmd) { $cmd = Get-Command -Name $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; }',
+        '  if ($cmd -and $cmd.Source) { $target = [string]$cmd.Source; }',
+        '}',
+        'if (-not $target) { throw "app_not_found"; }',
+        'Start-Process -FilePath $target | Out-Null;'
+      ].join(' ');
+      return new Promise(resolve => {
+        let settled = false;
+        let stderr = '';
+        const finish = payload => {
+          if (settled) return;
+          settled = true;
+          resolve(payload);
+        };
+        let proc;
+        try {
+          proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+            shell: false,
+            windowsHide: true,
+            env: { ...process.env, MAPLE_LAUNCH_APP: stem },
+            stdio: ['ignore', 'ignore', 'pipe']
+          });
+        } catch (err) {
+          finish({ ok: false, status: 'FAILED', app: stem, reason: err?.message || 'app_launch_spawn_failed' });
+          return;
+        }
+        const timer = setTimeout(() => {
+          try { proc.kill(); } catch {}
+          finish({ ok: false, status: 'FAILED', app: stem, reason: 'app_launch_timeout' });
+        }, 8000);
+        timer.unref?.();
+        proc.stderr?.on('data', chunk => {
+          if (stderr.length < 1024) stderr += chunk.toString('utf8');
+        });
+        proc.on('error', err => {
+          clearTimeout(timer);
+          finish({ ok: false, status: 'FAILED', app: stem, reason: err?.message || 'app_launch_error' });
+        });
+        proc.on('close', code => {
+          clearTimeout(timer);
+          if (code === 0) {
+            finish({ ok: true, status: 'COMPLETED', app: stem, launched: true });
+          } else {
+            const msg = stderr.includes('app_not_found') ? 'app_not_found' : (stderr.trim().slice(0, 200) || `app_launch_exit_${code ?? 'unknown'}`);
+            finish({ ok: false, status: 'FAILED', app: stem, reason: msg });
+          }
+        });
+      });
     },
     close: async () => {
       controlGrant = null;
