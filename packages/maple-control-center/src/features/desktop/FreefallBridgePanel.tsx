@@ -13,8 +13,11 @@ export function FreefallBridgePanel({
   const [status, setStatus] = useState<FreefallStatus | null>(null);
   const [port, setPort] = useState('8765');
   const [appName, setAppName] = useState('notepad');
+  const [launchMode, setLaunchMode] = useState<'dry-run' | 'background' | 'guide'>('dry-run');
+  const [launchSeconds, setLaunchSeconds] = useState('300');
   const [pollStale, setPollStale] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [clientBusy, setClientBusy] = useState(false);
   const [axBusy, setAxBusy] = useState(false);
   const [axOutput, setAxOutput] = useState<string | null>(null);
   const pollInFlight = useRef(false);
@@ -90,6 +93,39 @@ export function FreefallBridgePanel({
     }
   };
 
+  const handleLaunchClient = async () => {
+    if (!validPort) return;
+    setClientBusy(true);
+    try {
+      await api.freefallLaunchClient({
+        app: targetApp,
+        mode: launchMode,
+        seconds: Number(launchSeconds) || 300,
+        port: parsedPort
+      });
+      onInfo(`Launching Freefall for ${targetApp} (${launchMode})…`);
+      await refresh();
+    } catch (err) {
+      onError(err);
+    } finally {
+      setClientBusy(false);
+    }
+  };
+
+  const handleStopClient = async () => {
+    setClientBusy(true);
+    try {
+      await api.freefallStopClient();
+      setAxOutput(null);
+      onInfo('Disconnected Freefall client.');
+      await refresh();
+    } catch (err) {
+      onError(err);
+    } finally {
+      setClientBusy(false);
+    }
+  };
+
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(cliCommand);
@@ -146,25 +182,81 @@ export function FreefallBridgePanel({
         </div>
 
         <div className="row" style={{ gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+          <label className="field" style={{ flex: '1 1 160px' }}>
+            <span>Target App</span>
+            <input
+              type="text"
+              value={appName}
+              placeholder="notepad"
+              disabled={Boolean(status?.clientProc?.running) || clientBusy}
+              onChange={e => { appEditedRef.current = true; setAppName(e.target.value); }}
+            />
+          </label>
           <label className="field" style={{ width: 130 }}>
-            <span>Loopback Port</span>
+            <span>Mode</span>
+            <select
+              value={launchMode}
+              disabled={Boolean(status?.clientProc?.running) || clientBusy}
+              onChange={e => setLaunchMode(e.target.value as 'dry-run' | 'background' | 'guide')}
+            >
+              <option value="dry-run">dry-run (safe)</option>
+              <option value="background">background</option>
+              <option value="guide">guide</option>
+            </select>
+          </label>
+          <label className="field" style={{ width: 110 }}>
+            <span>Duration</span>
+            <select
+              value={launchSeconds}
+              disabled={Boolean(status?.clientProc?.running) || clientBusy}
+              onChange={e => setLaunchSeconds(e.target.value)}
+            >
+              <option value="300">5 min</option>
+              <option value="900">15 min</option>
+              <option value="1800">30 min</option>
+            </select>
+          </label>
+          <label className="field" style={{ width: 100 }}>
+            <span>Port</span>
             <input
               type="number"
               min={1024}
               max={65535}
               value={port}
-              disabled={Boolean(status?.listening) || busy}
+              disabled={Boolean(status?.listening) || busy || clientBusy}
               onChange={e => setPort(e.target.value)}
             />
           </label>
-          {!status?.listening ? (
+        </div>
+
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          {!status?.clientProc?.running ? (
             <button
               type="button"
               className="btn btn-primary"
+              disabled={clientBusy || busy || !validPort || !targetApp}
+              onClick={handleLaunchClient}
+            >
+              {clientBusy ? 'Connecting…' : `Connect ${targetApp} (1-Click)`}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={clientBusy}
+              onClick={handleStopClient}
+            >
+              {clientBusy ? 'Disconnecting…' : 'Disconnect Client'}
+            </button>
+          )}
+          {!status?.listening ? (
+            <button
+              type="button"
+              className="btn"
               disabled={busy || !validPort}
               onClick={handleStart}
             >
-              {busy ? 'Starting…' : 'Start Bridge'}
+              {busy ? 'Starting…' : 'Start Bridge Only'}
             </button>
           ) : (
             <button
@@ -176,20 +268,31 @@ export function FreefallBridgePanel({
               {busy ? 'Stopping…' : 'Stop Bridge'}
             </button>
           )}
-          <button type="button" className="btn" onClick={refresh} disabled={busy}>
+          <button type="button" className="btn" onClick={refresh} disabled={busy || clientBusy}>
             Refresh
           </button>
         </div>
 
-        <div className="panel" style={{ background: 'var(--surface-subtle)', padding: 12 }}>
-          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-            <span className="muted" style={{ fontSize: 12 }}>Test command (office / test laptop, safe dry-run)</span>
-            <button type="button" className="btn btn-sm" onClick={handleCopy}>Copy Command</button>
+        {status?.clientProc?.lastLine && (
+          <div className="muted mono" style={{ fontSize: 12 }}>
+            Client{status.clientProc.pid ? ` (PID ${status.clientProc.pid})` : ''}: {status.clientProc.lastLine}
           </div>
-          <pre className="mono" style={{ margin: '6px 0 0', whiteSpace: 'pre-wrap', fontSize: 12 }}>
-            {cliCommand}
-          </pre>
-        </div>
+        )}
+
+        <details style={{ marginTop: 4 }}>
+          <summary style={{ cursor: 'pointer', fontSize: 12, fontWeight: 600 }} className="muted">
+            Manual CLI command (for another laptop)
+          </summary>
+          <div className="panel" style={{ background: 'var(--surface-subtle)', padding: 12, marginTop: 8 }}>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <span className="muted" style={{ fontSize: 12 }}>Run in PowerShell on the target Windows PC</span>
+              <button type="button" className="btn btn-sm" onClick={handleCopy}>Copy Command</button>
+            </div>
+            <pre className="mono" style={{ margin: '6px 0 0', whiteSpace: 'pre-wrap', fontSize: 12 }}>
+              {cliCommand}
+            </pre>
+          </div>
+        </details>
 
         {status?.connected && status.session && (
           <div className="grid-3" style={{ gap: 10 }}>

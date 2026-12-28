@@ -808,6 +808,13 @@ export class ControlApiClient {
       frameMeta: { seq: number; width: number; height: number; scale: number; captured: boolean } | null;
       hasFrame: boolean;
       frameBytes: number;
+      clientProc?: {
+        running: boolean;
+        pid: number | null;
+        app: string | null;
+        mode: string | null;
+        lastLine: string | null;
+      };
     }>('GET', '/api/v1/freefall/status');
   }
 
@@ -823,6 +830,22 @@ export class ControlApiClient {
     return this.request<{ ok: boolean; listening: boolean; connected: boolean; url: string | null }>(
       'POST',
       '/api/v1/freefall/stop',
+      {}
+    );
+  }
+
+  freefallLaunchClient(payload: { app?: string; mode?: 'dry-run' | 'background' | 'guide'; seconds?: number; port?: number } = {}) {
+    return this.request<{ ok: boolean; listening: boolean; url: string | null; connected: boolean; clientProc?: { running: boolean; pid: number | null; app: string | null; mode: string | null; lastLine: string | null } }>(
+      'POST',
+      '/api/v1/freefall/launch-client',
+      payload
+    );
+  }
+
+  freefallStopClient() {
+    return this.request<{ ok: boolean; listening: boolean; connected: boolean; clientProc?: { running: boolean; pid: number | null; app: string | null; mode: string | null; lastLine: string | null } }>(
+      'POST',
+      '/api/v1/freefall/stop-client',
       {}
     );
   }

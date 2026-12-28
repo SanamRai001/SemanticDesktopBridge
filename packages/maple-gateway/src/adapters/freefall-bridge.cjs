@@ -10,6 +10,7 @@
 // - Never logs typed text, clipboard contents, or raw frame bytes.
 // - Zero external dependencies (Node built-in http + crypto RFC 6455 framing).
 
+const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const http = require('node:http');
 
@@ -661,6 +662,11 @@ function createFreefallBridge({
 
 function createFreefallController() {
   let instance = null;
+  let clientChild = null;
+  let clientInfo = { running: false, pid: null, app: null, mode: null, lastLine: null };
+  const ALLOWED_MODES = new Set(['dry-run', 'background', 'guide']);
+  const APP_NAME_RE = /^[a-zA-Z0-9_.\- ]{1,64}$/;
+
   const emptyStatus = () => ({
     listening: false,
     url: null,
@@ -670,20 +676,107 @@ function createFreefallController() {
     state: null,
     frameMeta: null,
     hasFrame: false,
-    frameBytes: 0
+    frameBytes: 0,
+    clientProc: { ...clientInfo }
   });
+
+  function stopClientProc() {
+    if (clientChild) {
+      const proc = clientChild;
+      clientChild = null;
+      try { proc.kill(); } catch {}
+    }
+    clientInfo = { running: false, pid: null, app: null, mode: null, lastLine: null };
+    return { ...clientInfo };
+  }
+
   return Object.freeze({
-    getStatus: () => (instance ? instance.getStatus() : emptyStatus()),
+    getStatus: () => (instance ? { ...instance.getStatus(), clientProc: { ...clientInfo } } : emptyStatus()),
     start: async ({ port = 8765 } = {}) => {
       if (instance && instance.getStatus().listening) {
-        return { alreadyRunning: true, ...instance.getStatus() };
+        return { alreadyRunning: true, ...instance.getStatus(), clientProc: { ...clientInfo } };
       }
       const next = createFreefallBridge({ host: '127.0.0.1', port });
       await next.start();
       instance = next;
-      return next.getStatus();
+      return { ...next.getStatus(), clientProc: { ...clientInfo } };
+    },
+    launchClient: async ({ app = 'notepad', mode = 'dry-run', seconds = 300, port = 8765 } = {}) => {
+      const cleanApp = String(app || '').trim();
+      if (!APP_NAME_RE.test(cleanApp)) throw new Error('invalid_app_name');
+      if (isBlockedPasswordApp(cleanApp)) throw new Error('blocked_password_manager_app');
+      const cleanMode = String(mode || 'dry-run').trim();
+      if (!ALLOWED_MODES.has(cleanMode)) throw new Error('invalid_freefall_mode');
+      if (cleanMode === 'background' && normalizeAppStem(cleanApp) === 'windowsterminal') {
+        throw new Error('blocked_windowsterminal_background');
+      }
+      const cleanSeconds = Math.max(30, Math.min(3600, Math.floor(Number(seconds) || 300)));
+
+      if (!instance || !instance.getStatus().listening) {
+        const next = createFreefallBridge({ host: '127.0.0.1', port });
+        await next.start();
+        instance = next;
+      }
+      const bridgeUrl = instance.getStatus().url;
+      stopClientProc();
+
+      const exe = process.env.MAPLE_FREEFALL_BIN || 'freefall-windows.exe';
+      const args = [
+        '--brain', bridgeUrl,
+        '--mode', cleanMode,
+        '--private', cleanApp,
+        '--text', 'inspect',
+        '--seconds', String(cleanSeconds)
+      ];
+      let consentSent = false;
+      const proc = spawn(exe, args, {
+        shell: false,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe']
+      });
+      clientChild = proc;
+      clientInfo = { running: true, pid: proc.pid ?? null, app: cleanApp, mode: cleanMode, lastLine: 'Launching…' };
+
+      const handleChunk = chunk => {
+        const text = chunk.toString('utf8');
+        const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        if (lines.length > 0 && clientChild === proc) {
+          clientInfo.lastLine = lines[lines.length - 1].slice(0, 200);
+        }
+        if (!consentSent && /Press Enter to accept/i.test(text)) {
+          consentSent = true;
+          try { proc.stdin.write('\n'); } catch {}
+        }
+      };
+      proc.stdout?.on('data', handleChunk);
+      proc.stderr?.on('data', handleChunk);
+      proc.on('error', err => {
+        if (clientChild === proc) {
+          clientChild = null;
+          clientInfo = { running: false, pid: null, app: cleanApp, mode: cleanMode, lastLine: err?.message || 'spawn_failed' };
+        }
+      });
+      proc.on('exit', code => {
+        if (clientChild === proc) {
+          clientChild = null;
+          clientInfo = {
+            running: false,
+            pid: null,
+            app: cleanApp,
+            mode: cleanMode,
+            lastLine: clientInfo.lastLine || `exited (${code ?? 'unknown'})`
+          };
+        }
+      });
+
+      return { ...instance.getStatus(), clientProc: { ...clientInfo } };
+    },
+    stopClient: async () => {
+      stopClientProc();
+      return instance ? { ...instance.getStatus(), clientProc: { ...clientInfo } } : emptyStatus();
     },
     stop: async () => {
+      stopClientProc();
       if (instance) {
         const old = instance;
         instance = null;
@@ -705,6 +798,7 @@ function createFreefallController() {
       return instance.sendCommands(cmds, { ownerApproved, stopOnError, timeoutMs });
     },
     close: async () => {
+      stopClientProc();
       if (instance) {
         const old = instance;
         instance = null;

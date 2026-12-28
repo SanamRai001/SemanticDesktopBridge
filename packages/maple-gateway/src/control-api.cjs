@@ -2604,6 +2604,53 @@ function createControlApiServer({
       return;
     }
 
+    if (p === '/api/v1/freefall/launch-client') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+      let body = {};
+      try { body = await readBoundedJson(req, maxBodyBytes); } catch (err) {
+        sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
+        return;
+      }
+      const extra = assertAllowedKeys(body, ['app', 'mode', 'seconds', 'port']);
+      if (extra) {
+        sendJson(res, 400, { error: `unknown_field:${extra}` });
+        return;
+      }
+      try {
+        const started = await effectiveFreefall.launchClient({
+          app: typeof body.app === 'string' && body.app.trim() ? body.app.trim() : 'notepad',
+          mode: typeof body.mode === 'string' ? body.mode.trim() : 'dry-run',
+          seconds: body.seconds === undefined ? 300 : Number(body.seconds),
+          port: body.port === undefined ? 8765 : Number(body.port)
+        });
+        recordControlAudit({
+          action: 'control_freefall_launch_client',
+          decision: 'ALLOW',
+          reason: `app=${started.clientProc?.app || 'unknown'},mode=${started.clientProc?.mode || 'dry-run'}`
+        });
+        sendJson(res, 200, { ok: true, ...started });
+      } catch (err) {
+        const msg = err?.message || 'freefall_launch_failed';
+        const code = msg.startsWith('blocked_') ? 403 : msg.startsWith('invalid_') ? 400 : 500;
+        sendJson(res, code, { ok: false, error: msg });
+      }
+      return;
+    }
+
+    if (p === '/api/v1/freefall/stop-client') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+      const stopped = await effectiveFreefall.stopClient();
+      recordControlAudit({ action: 'control_freefall_stop_client', decision: 'ALLOW', reason: 'owner_stopped' });
+      sendJson(res, 200, { ok: true, ...stopped });
+      return;
+    }
+
     if (p === '/api/v1/freefall/ax-query') {
       if (method !== 'POST') {
         sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
