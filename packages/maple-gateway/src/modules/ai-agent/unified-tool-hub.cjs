@@ -563,6 +563,33 @@ function createUnifiedToolHub({
       }
     },
     {
+      name: 'maple_freefall_act',
+      domain: 'desktop',
+      riskRank: 3,
+      description: 'Execute up to 5 guarded Freefall desktop commands (click, type, scroll) on the bound app. Requires Rank 3 owner approval for non-dry-run sessions; password managers and WindowsTerminal background mode remain blocked.',
+      inputSchema: {
+        type: 'object',
+        required: ['commands'],
+        properties: {
+          commands: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 5,
+            description: 'Ordered Freefall command lines to run (e.g. { "line": "click \\"Add New Tab\\"" }).',
+            items: {
+              type: 'object',
+              required: ['line'],
+              properties: {
+                line: { type: 'string', description: 'Freefall command line (click, type, scroll, key).' },
+                target: { type: 'string', description: 'Optional target app name.' },
+                ax_only: { type: 'boolean', description: 'Restrict matching to UIA accessibility elements only.' }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       name: 'maple_desktop_act',
       domain: 'desktop',
       riskRank: 3,
@@ -871,7 +898,8 @@ function createUnifiedToolHub({
     args = {},
     requester = 'maple-agent',
     workspaceRoot: overrideRoot = null,
-    authorize = null
+    authorize = null,
+    ownerApproved = false
   } = {}) {
     const startedAt = Date.now();
     const descriptor = getToolDescriptor(name);
@@ -1170,6 +1198,29 @@ function createUnifiedToolHub({
             windowsOnly: Boolean(safeArgs.windowsOnly)
           });
           data = res;
+        }
+      } else if (name === 'maple_freefall_act') {
+        if (!freefallController || !freefallController.getStatus().connected) {
+          status = 'UNAVAILABLE';
+          error = 'freefall_client_not_connected';
+          data = { status: 'UNAVAILABLE', reason: 'freefall_client_not_connected' };
+        } else {
+          const cmds = Array.isArray(safeArgs.commands) ? safeArgs.commands.slice(0, 5) : [];
+          if (cmds.length === 0) {
+            status = 'FAILED';
+            error = 'freefall_empty_commands';
+            data = { status: 'FAILED', reason: 'freefall_empty_commands' };
+          } else {
+            // Never accept model-supplied approved flags; only the host's owner-approval bit counts.
+            const results = await freefallController.sendCommands(cmds, { ownerApproved: ownerApproved === true });
+            const allOk = Array.isArray(results) && results.every(r => r && r.ok);
+            if (!allOk) status = 'FAILED';
+            data = {
+              status: allOk ? 'COMPLETED' : 'FAILED',
+              mode: freefallController.getStatus().session?.mode || 'unknown',
+              results
+            };
+          }
         }
       } else if (name === 'maple_desktop_act') {
         if (!agentOrchestrator) throw new Error('desktop_agent_unavailable');

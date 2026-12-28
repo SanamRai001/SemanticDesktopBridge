@@ -670,6 +670,12 @@ function createFreefallController() {
       }
       return instance.queryAx({ app, windowsOnly, timeoutMs });
     },
+    sendCommands: async (cmds, { ownerApproved = false, timeoutMs = 15000 } = {}) => {
+      if (!instance || !instance.getStatus().connected) {
+        throw new Error('freefall_client_not_connected');
+      }
+      return instance.sendCommands(cmds, { ownerApproved, timeoutMs });
+    },
     close: async () => {
       if (instance) {
         const old = instance;
