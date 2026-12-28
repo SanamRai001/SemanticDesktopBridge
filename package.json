@@ -12,6 +12,8 @@
   "scripts": {
     "dev": "npm run dev --workspace=packages/maple-control-center",
     "build": "npm run build --workspace=packages/maple-control-center",
+    "dev:landing": "npm run dev --workspace=packages/maple-landing",
+    "build:landing": "npm run build --workspace=packages/maple-landing",
     "lint": "npm run lint --workspace=packages/maple-control-center",
     "start": "node packages/maple-gateway/scripts/start-maple.cjs",
     "maple": "node packages/maple-gateway/scripts/maple-cli.cjs",
