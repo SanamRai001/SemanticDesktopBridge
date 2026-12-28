@@ -67,7 +67,8 @@ function createAiAgentRouteHandler({
           name: descriptor.name,
           args: body.args || {},
           requester: 'owner-api',
-          workspaceRoot: body.workspaceRoot || null
+          workspaceRoot: body.workspaceRoot || null,
+          ownerApproved: body.approved === true
         });
         sendJson(res, 200, { ok: result.ok, result });
       } catch (err) {

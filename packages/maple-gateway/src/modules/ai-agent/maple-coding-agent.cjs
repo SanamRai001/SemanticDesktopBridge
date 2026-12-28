@@ -782,7 +782,8 @@ function createMapleCodingAgent({
         name: copy.tool,
         args: copy.args,
         requester: `maple-agent:${sessionId}:approved`,
-        workspaceRoot: repoPath
+        workspaceRoot: repoPath,
+        ownerApproved: true
       });
     } else {
       execResult = await unifiedToolHub.executeTool({

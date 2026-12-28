@@ -12,6 +12,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
+const { performance } = require('node:perf_hooks');
 const { createLiveProviderAdapterRegistry } = require('./ai-provider-adapters.cjs');
 const { scrubSecrets } = require('./provider-credential-store.cjs');
 const { derivePrincipal, SOURCE } = require('./requester-principal.cjs');
@@ -2352,7 +2353,7 @@ function createControlApiServer({
           expiresInMs: Math.floor(g.expiresInMs),
           // Backward-compatible monotonic process-time value; use createdAt for wall-clock display.
           createdAtMs: Math.floor(g.createdAt),
-          createdAt: new Date(Date.now() - (require('node:perf_hooks').performance.now() - g.createdAt)).toISOString(),
+          createdAt: new Date(Date.now() - (performance.now() - g.createdAt)).toISOString(),
           status: Math.floor(g.expiresInMs) > 0 ? 'ACTIVE' : 'EXPIRED'
         }));
         let state;
@@ -2365,7 +2366,7 @@ function createControlApiServer({
             grantCount: grants.length,
             rank: grants.reduce((highest, grant) => Math.max(highest, Number(grant.rank) || 0), 0) || null,
             expiresInMs: Math.max(0, ...grants.map(grant => grant.expiresInMs)),
-            eligibleActions: grants.reduce((count, grant) => Math.max(count, grant.actions.length), 0),
+            eligibleActions: new Set(grants.flatMap(grant => grant.actions)).size,
             lastGrantChange: observed.lastGrantChange ?? null,
             persistence: 'PROCESS_ONLY',
             authorizationScope: observed.authorizationScope ?? null
@@ -2394,17 +2395,24 @@ function createControlApiServer({
         const clientId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
         const repoId = typeof body.repoId === 'string' ? body.repoId.trim() : '';
         const principal = principalForClient(clientId);
-        if (!principal) {
-          sendJson(res, 400, { error: 'invalid_client_or_generation' });
-          return;
-        }
         if (method === 'DELETE') {
+          const matchingPrincipals = principal
+            ? new Set([principal])
+            : new Set(
+                workspaceGrantDispatcher.listGrants()
+                  .filter(g => g && g.clientId === clientId && typeof g.principal === 'string')
+                  .map(g => g.principal)
+              );
+          if (matchingPrincipals.size === 0 && !principal) {
+            sendJson(res, 200, { ok: true, status: 'REVOKED', removedCount: 0, hadGrant: false });
+            return;
+          }
           if (body.revokeAll === true) {
             const active = workspaceGrantDispatcher.listGrants()
-              .filter(g => g && g.principal === principal && typeof g.repository === 'string');
+              .filter(g => g && matchingPrincipals.has(g.principal) && typeof g.repository === 'string');
             let removedCount = 0;
             for (const g of active) {
-              const rev = workspaceGrantDispatcher.revokeRepository(principal, g.repository);
+              const rev = workspaceGrantDispatcher.revokeRepository(g.principal, g.repository);
               if (rev.hadGrant) removedCount += 1;
             }
             auditLogger.recordRevocationEvent({
@@ -2423,9 +2431,11 @@ function createControlApiServer({
               return;
             }
             let removedCount = 0;
-            for (const id of ids) {
-              const rev = workspaceGrantDispatcher.revokeRepository(principal, id);
-              if (rev.hadGrant) removedCount += 1;
+            for (const pr of matchingPrincipals) {
+              for (const id of ids) {
+                const rev = workspaceGrantDispatcher.revokeRepository(pr, id);
+                if (rev.hadGrant) removedCount += 1;
+              }
             }
             auditLogger.recordRevocationEvent({
               clientId,
@@ -2436,14 +2446,23 @@ function createControlApiServer({
             sendJson(res, 200, { ok: true, status: 'REVOKED', removedCount, hadGrant: removedCount > 0 });
             return;
           }
-          const rev = workspaceGrantDispatcher.revokeRepository(principal, repoId);
+          let hadGrant = false;
+          let lastRev = { status: 'REVOKED', hadGrant: false };
+          for (const pr of matchingPrincipals) {
+            lastRev = workspaceGrantDispatcher.revokeRepository(pr, repoId);
+            if (lastRev.hadGrant) hadGrant = true;
+          }
           auditLogger.recordRevocationEvent({
             clientId,
             transport: 'control-api',
-            decision: rev.status,
+            decision: lastRev.status,
             reason: 'owner_control_api_revoke_workspace_grant'
           });
-          sendJson(res, 200, { ok: rev.status === 'REVOKED', ...rev });
+          sendJson(res, 200, { ok: true, status: 'REVOKED', hadGrant });
+          return;
+        }
+        if (!principal) {
+          sendJson(res, 400, { error: 'invalid_client_or_generation' });
           return;
         }
         // POST: mint reusable workspace grant(s). Single repoId stays backward-compatible;
@@ -2474,7 +2493,7 @@ function createControlApiServer({
           recordControlAudit({
             action: 'control_workspace_grant_mint',
             decision: mint.status,
-            reason: mint.status === 'ALLOW' ? 'owner_consented' : (mint.reason || 'mint_failed')
+            reason: mint.status === 'ALLOW' ? 'owner_control_api_confirmed' : (mint.reason || 'mint_failed')
           });
           sendJson(res, mint.status === 'ALLOW' ? 201 : 400, {
             ok: mint.status === 'ALLOW',
@@ -2485,6 +2504,7 @@ function createControlApiServer({
         }
 
         let targetIds = [];
+        let folderTruncated = false;
         if (Array.isArray(body.repoIds)) {
           targetIds = [...new Set(body.repoIds.map(x => (typeof x === 'string' ? x.trim() : '')).filter(Boolean))];
           if (targetIds.length === 0) {
@@ -2503,13 +2523,14 @@ function createControlApiServer({
           }
           const normPrefix = rawPrefix.replace(/[\\/]+$/, '').toLowerCase() + '\\';
           const normPrefixExact = rawPrefix.replace(/[\\/]+$/, '').toLowerCase();
-          targetIds = discovered
+          const matched = discovered
             .filter(r => {
               const rp = String(r.path || '').replace(/\//g, '\\').toLowerCase();
               return rp === normPrefixExact || rp.startsWith(normPrefix);
             })
-            .map(r => r.id)
-            .slice(0, 50);
+            .map(r => r.id);
+          folderTruncated = matched.length > 50;
+          targetIds = matched.slice(0, 50);
           if (targetIds.length === 0) {
             sendJson(res, 404, { error: 'no_repositories_under_folder' });
             return;
@@ -2542,6 +2563,7 @@ function createControlApiServer({
           expiresInMs: ttlMs,
           granted,
           failed,
+          ...(folderTruncated ? { truncated: true } : {}),
           disclosure
         });
         return;
@@ -2550,8 +2572,8 @@ function createControlApiServer({
       return;
     }
 
-    // 7c. Freefall Windows Desktop Bridge (loopback-only, stopped by default,
-    // read-only inspection only in this phase — no computer.commands HTTP route).
+    // 7c. Freefall Windows Desktop Bridge (loopback-only, stopped by default).
+    // launch-client defaults to full-screen guide mode (no time limit).
     if (p === '/api/v1/freefall/status') {
       if (method !== 'GET') {
         sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET' });
@@ -2619,22 +2641,31 @@ function createControlApiServer({
         sendJson(res, 400, { error: `unknown_field:${extra}` });
         return;
       }
+      const targetPort = body.port === undefined ? 8765 : Number(body.port);
+      if (!Number.isInteger(targetPort) || (targetPort !== 0 && (targetPort < 1024 || targetPort > 65535))) {
+        sendJson(res, 400, { error: 'invalid_freefall_port' });
+        return;
+      }
       try {
         const started = await effectiveFreefall.launchClient({
           app: typeof body.app === 'string' && body.app.trim() ? body.app.trim() : null,
           mode: typeof body.mode === 'string' ? body.mode.trim() : 'guide',
           seconds: body.seconds === undefined ? null : Number(body.seconds),
-          port: body.port === undefined ? 8765 : Number(body.port)
+          port: targetPort
         });
         recordControlAudit({
           action: 'control_freefall_launch_client',
           decision: 'ALLOW',
-          reason: `app=${started.clientProc?.app || 'unknown'},mode=${started.clientProc?.mode || 'dry-run'}`
+          reason: `app=${started.clientProc?.app || 'desktop'},mode=${started.clientProc?.mode || 'guide'}`
         });
         sendJson(res, 200, { ok: true, ...started });
       } catch (err) {
         const msg = err?.message || 'freefall_launch_failed';
-        const code = msg.startsWith('blocked_') ? 403 : msg.startsWith('invalid_') ? 400 : 500;
+        const code = msg.startsWith('blocked_')
+          ? 403
+          : (msg.startsWith('invalid_') || msg === 'background_mode_requires_target_app')
+            ? 400
+            : 500;
         sendJson(res, code, { ok: false, error: msg });
       }
       return;

@@ -17,6 +17,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const { probeMedia, runFfmpegOperation } = require('../../adapters/ffmpeg-adapter.cjs');
 const { listCapCutDrafts } = require('../../adapters/capcut-draft-reader.cjs');
 const { spawn } = require('node:child_process');
@@ -1247,9 +1248,15 @@ function createUnifiedToolHub({
             app: typeof safeArgs.app === 'string' && safeArgs.app.trim() ? safeArgs.app.trim() : null,
             windowsOnly: Boolean(safeArgs.windowsOnly)
           });
-          data = safeArgs.includeFrame === true
-            ? { ...res, latestFrame: freefallController.getLatestFrame({ includeBase64: true }) }
-            : res;
+          if (safeArgs.includeFrame === true) {
+            const metaOnly = freefallController.getLatestFrame({ includeBase64: false });
+            const frame = metaOnly && metaOnly.sizeBytes <= 512 * 1024
+              ? freefallController.getLatestFrame({ includeBase64: true })
+              : metaOnly ? { ...metaOnly, omittedReason: 'frame_too_large_for_tool_json' } : null;
+            data = { ...res, latestFrame: frame };
+          } else {
+            data = res;
+          }
         }
       } else if (name === 'maple_freefall_act') {
         if (!freefallController || !freefallController.getStatus().connected) {
@@ -1257,24 +1264,28 @@ function createUnifiedToolHub({
           error = 'freefall_client_not_connected';
           data = { status: 'UNAVAILABLE', reason: 'freefall_client_not_connected' };
         } else {
-          const cmds = Array.isArray(safeArgs.commands) ? safeArgs.commands.slice(0, 20) : [];
-          if (cmds.length === 0) {
+          const rawCmds = Array.isArray(safeArgs.commands) ? safeArgs.commands : [];
+          if (rawCmds.length === 0) {
             status = 'FAILED';
             error = 'freefall_empty_commands';
             data = { status: 'FAILED', reason: 'freefall_empty_commands' };
+          } else if (rawCmds.length > 20) {
+            status = 'FAILED';
+            error = 'freefall_too_many_commands';
+            data = { status: 'FAILED', reason: 'freefall_too_many_commands', maxCommands: 20 };
           } else {
             const stopOnError = safeArgs.stopOnError !== false;
             // Never accept model-supplied approved flags; only the host's owner-approval bit counts.
-            const results = await freefallController.sendCommands(cmds, {
+            const results = await freefallController.sendCommands(rawCmds, {
               ownerApproved: ownerApproved === true,
               stopOnError
             });
-            const allOk = Array.isArray(results) && results.length === cmds.length && results.every(r => r && r.ok);
+            const allOk = Array.isArray(results) && results.length === rawCmds.length && results.every(r => r && r.ok);
             if (!allOk) status = 'FAILED';
             data = {
               status: allOk ? 'COMPLETED' : 'FAILED',
               mode: freefallController.getStatus().session?.mode || 'unknown',
-              requestedCount: cmds.length,
+              requestedCount: rawCmds.length,
               completedCount: results.length,
               results,
               ...(safeArgs.includeFrame === true
@@ -1283,23 +1294,41 @@ function createUnifiedToolHub({
             };
           }
         }
-      } else if (name === 'maple_media_probe') {
-        data = await probeMedia(safeArgs.input);
-      } else if (name === 'maple_media_ffmpeg') {
-        data = await runFfmpegOperation({
-          operation: safeArgs.operation,
-          input: safeArgs.input,
-          inputs: safeArgs.inputs,
-          output: safeArgs.output,
-          startSec: safeArgs.startSec ?? null,
-          endSec: safeArgs.endSec ?? null,
-          atSec: safeArgs.atSec ?? 0,
-          audioCodec: safeArgs.audioCodec ?? 'mp3',
-          preset: safeArgs.preset ?? 'fast',
-          maxWidth: safeArgs.maxWidth ?? null,
-          reencode: safeArgs.reencode === true,
-          overwrite: safeArgs.overwrite === true
-        });
+      } else if (name === 'maple_media_probe' || name === 'maple_media_ffmpeg') {
+        const discovered = typeof listDiscoveredRepos === 'function' ? listDiscoveredRepos() : [];
+        const allowedRoots = [
+          activeRoot,
+          path.join(os.homedir(), 'Videos', 'Maple'),
+          ...(Array.isArray(discovered) ? discovered.map(r => r?.path).filter(p => typeof p === 'string' && p.trim()) : [])
+        ];
+        const checkSensitive = p => {
+          if (typeof p === 'string' && isSensitivePath(p)) {
+            throw new Error(`sensitive_path_blocked:${path.basename(p)}`);
+          }
+        };
+        if (name === 'maple_media_probe') {
+          checkSensitive(safeArgs.input);
+          data = await probeMedia(safeArgs.input, { allowedRoots });
+        } else {
+          checkSensitive(safeArgs.input);
+          checkSensitive(safeArgs.output);
+          if (Array.isArray(safeArgs.inputs)) safeArgs.inputs.forEach(checkSensitive);
+          data = await runFfmpegOperation({
+            operation: safeArgs.operation,
+            input: safeArgs.input,
+            inputs: safeArgs.inputs,
+            output: safeArgs.output,
+            allowedRoots,
+            startSec: safeArgs.startSec ?? null,
+            endSec: safeArgs.endSec ?? null,
+            atSec: safeArgs.atSec ?? 0,
+            audioCodec: safeArgs.audioCodec ?? 'mp3',
+            preset: safeArgs.preset ?? 'fast',
+            maxWidth: safeArgs.maxWidth ?? null,
+            reencode: safeArgs.reencode === true,
+            overwrite: safeArgs.overwrite === true
+          });
+        }
       } else if (name === 'maple_capcut_drafts') {
         data = listCapCutDrafts();
       } else if (name === 'maple_desktop_act') {
@@ -1446,7 +1475,7 @@ function createUnifiedToolHub({
       }
     } catch (err) {
       error = cleanStr(err?.message || 'tool_execution_failed', 280);
-      status = /_blocked|outside_workspace_boundary|outside_allowed_boundary/i.test(error) ? 'BLOCKED' : 'FAILED';
+      status = /(?:^blocked_|_blocked|outside_workspace_boundary|outside_allowed_boundary|outside_allowed_roots|sensitive_path_blocked)/i.test(error) ? 'BLOCKED' : 'FAILED';
     }
 
     const durationMs = Date.now() - startedAt;
