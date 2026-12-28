@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Player } from '@remotion/player';
 import { AnimatePresence, motion, MotionConfig, useScroll, useSpring } from 'motion/react';
+import { HeroConstellation } from './components/HeroConstellation';
 import { HeroInteractiveDemo } from './components/HeroInteractiveDemo';
 import { TiltCard } from './components/TiltCard';
 import { MAPLE_FILM_DURATION, MAPLE_FILM_FPS, MapleProductFilm } from './remotion/MapleProductFilm';
@@ -166,12 +167,41 @@ export default function App() {
                 </motion.a>
               </motion.div>
 
-              {/* Real Looping Remotion Product Film */}
+              {/* Interactive 3D Floating Constellation Hero Centerpiece */}
+              <motion.div
+                initial={{ opacity: 0, y: 24, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                transition={{ duration: 0.65, delay: 0.42, ease: EASE_MAPLE }}
+              >
+                <HeroConstellation />
+              </motion.div>
+            </div>
+          </section>
+
+          {/* 2. Infinite Supported Clients Marquee */}
+          <div className="marquee-band" aria-label="Supported AI clients">
+            <div className="marquee-track">
+              {[...CLIENTS_MARQUEE, ...CLIENTS_MARQUEE].map((client, i) => (
+                <span key={`${client}-${i}`} className="marquee-item">
+                  {client}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          {/* 2b. Dedicated Remotion Film Showcase */}
+          <section className="section" id="watch">
+            <div className="container">
+              <div className="section-head">
+                <h2>Watch Maple in motion.</h2>
+                <p>A 12-second looping Remotion film showing a real ChatGPT request flow from prompt to verified receipt.</p>
+              </div>
               <motion.div
                 className="remotion-frame"
-                initial={{ opacity: 0, y: 26, scale: 0.97 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                transition={{ duration: 0.65, delay: 0.45, ease: EASE_MAPLE }}
+                initial={{ opacity: 0, y: 24, scale: 0.98 }}
+                whileInView={{ opacity: 1, y: 0, scale: 1 }}
+                viewport={{ once: true, amount: 0.25 }}
+                transition={{ duration: 0.55, ease: EASE_MAPLE }}
               >
                 <Player
                   component={MapleProductFilm}
@@ -187,17 +217,6 @@ export default function App() {
               </motion.div>
             </div>
           </section>
-
-          {/* 2. Infinite Supported Clients Marquee */}
-          <div className="marquee-band" aria-label="Supported AI clients">
-            <div className="marquee-track">
-              {[...CLIENTS_MARQUEE, ...CLIENTS_MARQUEE].map((client, i) => (
-                <span key={`${client}-${i}`} className="marquee-item">
-                  {client}
-                </span>
-              ))}
-            </div>
-          </div>
 
           {/* 3. Interactive Bridge Playground */}
           <section className="section">
