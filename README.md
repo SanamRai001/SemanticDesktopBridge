@@ -6,7 +6,7 @@
 [![Node.js >= 22](https://img.shields.io/badge/Node.js-%E2%89%A522-339933.svg)](package.json)
 [![Version](https://img.shields.io/badge/Maple-v0.3.1-blue.svg)](docs/CURRENT_STATUS.md)
 
-[Quick Start](#quick-start-windows) · [Features](#complete-feature-overview) · [Engineering Solutions](#engineering-solutions--bugs-solved) · [Architecture](#architecture-overview) · [Security](#security-model--honest-limitations) · [Docs](#documentation-index)
+[Website](https://sanamrai001.github.io/SemanticDesktopBridge/) · [Quick Start](#quick-start-windows) · [Features](#complete-feature-overview) · [Engineering Solutions](#engineering-solutions--bugs-solved) · [Architecture](#architecture-overview) · [Security](#security-model--honest-limitations) · [Docs](#documentation-index)
 
 ---
 
@@ -101,8 +101,20 @@ flowchart LR
 
 ### Prerequisites
 - **Windows 10/11** with **Node.js ≥ 22**
-- *Optional:* **`freefall-windows.exe`** (auto-detected at `C:\Program Files\Freefall\bin\freefall-windows.exe` or via `MAPLE_FREEFALL_BIN`) for Desktop Control
+- *Optional:* **Python ≥ 3.12** (or `uv`) for NVIDIA NOCA Desktop & Browser controllers (`maple_noca_*`, `maple_noca_browser_*`)
+- *Optional:* **`freefall-windows.exe`** (auto-detected at `C:\Program Files\Freefall\bin\freefall-windows.exe` or via `MAPLE_FREEFALL_BIN`) for Desktop Control fallback
 - *Optional:* **FFmpeg / FFprobe** on `PATH` (or under `%LOCALAPPDATA%\Programs\FFmpeg`) for `maple_media_probe` and `maple_media_ffmpeg`
+
+### Set Up NOCA & Run Local Preflight
+
+```powershell
+Set-Location .\packages\maple-gateway
+npm run setup:noca
+npm run doctor:local
+```
+
+- `npm run setup:noca` creates the isolated `.venv/` environments for `packages/maple-noca-desktop` and `packages/maple-noca-browser` (using `uv` when available or `python -m venv` + `pip`) and runs preflight checks.
+- `npm run doctor:local` verifies Node.js, Python, NOCA virtual environments, OpenSSL, `rg`, `cloudflared`, and local loopback ports without touching or printing secrets.
 
 ### Start Everything in One Command
 

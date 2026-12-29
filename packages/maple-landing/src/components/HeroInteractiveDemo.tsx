@@ -29,7 +29,7 @@ export function HeroInteractiveDemo() {
     <div className="hero-stage">
       <div className="hero-stage-bar">
         <div className="stage-brand">
-          <img src="/maple-logo.png" alt="" className="stage-logo" />
+          <img src={`${import.meta.env.BASE_URL}maple-logo.png`} alt="" className="stage-logo" />
           <span>Live bridge preview</span>
         </div>
         <div className="stage-tabs" role="tablist" aria-label="Interactive preview">
