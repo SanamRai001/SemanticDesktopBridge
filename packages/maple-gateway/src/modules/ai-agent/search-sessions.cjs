@@ -1125,6 +1125,9 @@ function createSearchSessionManager({
 
     const globInfo = compileFileGlob(params.fileGlob);
     const { absStartDir, startRelPath } = resolveStartTarget(canonicalRoot, params.startDir, params.subPath);
+    if (!fs.existsSync(absStartDir)) {
+      throw new Error(`path_not_found:${startRelPath}`);
+    }
 
     let outcome = null;
     if (isRgAvailable()) {

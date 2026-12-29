@@ -435,6 +435,10 @@ function createNocaDesktopController({
       running,
       pid: proc?.pid || null,
       ready,
+      autoStart: true,
+      ...(!running && !ready
+        ? { hint: 'Idle — auto-starts on first maple_noca_windows, maple_noca_screenshot, maple_noca_snapshot, or maple_noca_act call.' }
+        : {}),
       startedAt,
       serviceInstanceId,
       cleanupUnknown,

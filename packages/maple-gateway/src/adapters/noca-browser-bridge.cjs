@@ -508,6 +508,10 @@ function createNocaBrowserController({
       running,
       pid: proc?.pid || null,
       ready,
+      autoStart: true,
+      ...(!running && !ready
+        ? { hint: 'Idle — auto-starts on first maple_noca_browser_tabs, maple_noca_browser_navigate, or maple_noca_browser_act call.' }
+        : {}),
       startedAt,
       activeSessions,
       maxSessions,
