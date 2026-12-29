@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { ConfirmRequest } from '../components/ConfirmDialog';
+import { DesktopControlGrantPanel } from '../features/desktop/DesktopControlGrantPanel';
 import { FreefallBridgePanel } from '../features/desktop/FreefallBridgePanel';
 import { NocaDesktopPanel } from '../features/desktop/NocaDesktopPanel';
 import { BrowserExtensionPanel } from '../features/mcp/BrowserExtensionPanel';
@@ -118,8 +119,14 @@ export function ConnectView({
 
       {subTab === 'freefall' && (
         <div className="section-stack">
+          <DesktopControlGrantPanel onError={onError} onInfo={onInfo} requestConfirm={requestConfirm} />
           <NocaDesktopPanel onError={onError} onInfo={onInfo} />
-          <FreefallBridgePanel onError={onError} onInfo={onInfo} requestConfirm={requestConfirm} />
+          <details className="panel">
+            <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Legacy Fallback (Freefall Bridge)</summary>
+            <div style={{ marginTop: 12 }}>
+              <FreefallBridgePanel onError={onError} onInfo={onInfo} requestConfirm={requestConfirm} />
+            </div>
+          </details>
         </div>
       )}
 

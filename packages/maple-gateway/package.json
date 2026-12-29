@@ -17,6 +17,8 @@
     "test": "node --test --test-concurrency=2 ./test/*.test.cjs",
     "test:serial": "node --test --test-concurrency=1 ./test/*.test.cjs",
     "smoke": "node ./scripts/setup-client.cjs --smoke",
+    "doctor:local": "node ./scripts/doctor-local.cjs",
+    "setup:noca": "node ./scripts/setup-noca.cjs",
     "qualify": "node ./scripts/qualify-release.cjs",
     "stage": "node ./scripts/stage-release.cjs"
   }

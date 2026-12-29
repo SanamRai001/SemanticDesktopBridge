@@ -1,11 +1,16 @@
 'use strict';
 // Read-only Windows media observation through Maple's existing safe entry.
 // No caller-controlled executable, player, window, path, or media metadata.
+const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
-const ROOT = path.resolve(__dirname, '../../..');
-const ENTRY = path.join(ROOT, 'scripts', 'maple-safe-entry.cjs');
+const GATEWAY_ROOT = path.resolve(__dirname, '../../..');
+const REPO_ROOT = path.resolve(__dirname, '../../../../..');
+const REPO_ENTRY = path.join(REPO_ROOT, 'scripts', 'maple-safe-entry.cjs');
+const GATEWAY_ENTRY = path.join(GATEWAY_ROOT, 'scripts', 'maple-safe-entry.cjs');
+const ENTRY = fs.existsSync(REPO_ENTRY) ? REPO_ENTRY : GATEWAY_ENTRY;
+const ROOT = ENTRY === REPO_ENTRY ? REPO_ROOT : GATEWAY_ROOT;
 const VALID_STATUS = new Set([
   'NO_FIREFOX_SESSION', 'FIREFOX_SESSION_FOUND', 'AMBIGUOUS', 'UNKNOWN', 'UNSUPPORTED'
 ]);
