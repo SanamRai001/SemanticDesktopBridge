@@ -23,11 +23,12 @@ const { listCapCutDrafts } = require('../../adapters/capcut-draft-reader.cjs');
 const { sendWindowsMediaKey, MEDIA_ACTIONS } = require('../../adapters/windows-media-keys.cjs');
 const { spawn } = require('node:child_process');
 const { scrubSecrets } = require('../../provider-credential-store.cjs');
+const { applySmartEdit } = require('./smart-edit.cjs');
+const { isSupportedDocumentPath, readDocumentFile } = require('./document-reader.cjs');
+const { createSearchSessionManager } = require('./search-sessions.cjs');
 
 const MAX_READ_BYTES = 64 * 1024;
 const MAX_EDIT_BYTES = 256 * 1024;
-const MAX_SEARCH_FILES = 400;
-const MAX_SEARCH_MATCHES = 80;
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.turbo', 'coverage', '.cache']);
 const SENSITIVE_FILE_RE = /(^|[\\/])(\.env(\..+)?|id_rsa|id_ed25519|.*\.pem|.*\.key|.*\.p12|.*\.pfx|.*\.dpapi|maple-control-bootstrap\.token|supervisor-control\.token|credentials\.json|secrets\.json|plugin-secrets\.json|hub-clients\.json|oauth-store\.json|ai-providers\.json|secret-vault\.json|\.npmrc|\.netrc)$/i;
 
@@ -113,15 +114,6 @@ function runProcess(exe, args, { cwd, timeoutMs = 15000 } = {}) {
   });
 }
 
-function buildCompactDiff(relPath, oldText, newText) {
-  const oldLines = String(oldText).split('\n').slice(0, 40);
-  const newLines = String(newText).split('\n').slice(0, 40);
-  const lines = [`--- a/${relPath}`, `+++ b/${relPath}`];
-  for (const l of oldLines) lines.push(`- ${l}`);
-  for (const l of newLines) lines.push(`+ ${l}`);
-  return lines.join('\n').slice(0, 4000);
-}
-
 function createUnifiedToolHub({
   workspaceRoot = process.cwd(),
   agentOrchestrator = null,
@@ -142,6 +134,7 @@ function createUnifiedToolHub({
   auditLogger = null
 } = {}) {
   const defaultRoot = path.resolve(workspaceRoot);
+  const searchSessionManager = createSearchSessionManager();
 
   function resolveWorkspaceRoot(overrideRoot) {
     if (!overrideRoot || typeof overrideRoot !== 'string' || !overrideRoot.trim()) {
@@ -240,68 +233,6 @@ function createUnifiedToolHub({
     return entries;
   }
 
-  function searchFiles(rootDir, query, { subPath = '.', maxMatches = MAX_SEARCH_MATCHES } = {}) {
-    const needle = String(query || '').trim();
-    if (!needle) throw new Error('search_query_required');
-    const { absPath: startDir, root } = resolveSafePath(subPath, rootDir);
-    const needleLower = needle.toLowerCase();
-    const matches = [];
-    let filesScanned = 0;
-
-    function walk(dir) {
-      if (filesScanned >= MAX_SEARCH_FILES || matches.length >= maxMatches) return;
-      let items;
-      try { items = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-      for (const item of items) {
-        if (filesScanned >= MAX_SEARCH_FILES || matches.length >= maxMatches) break;
-        if (SKIP_DIRS.has(item.name)) continue;
-        const abs = path.join(dir, item.name);
-        const rel = path.relative(root, abs).replace(/\\/g, '/');
-        if (isSensitivePath(rel)) continue;
-        if (item.isDirectory()) {
-          walk(abs);
-          continue;
-        }
-        if (!item.isFile()) continue;
-        let stat;
-        try { stat = fs.statSync(abs); } catch { continue; }
-        if (stat.size > 256 * 1024) continue;
-        filesScanned += 1;
-        let raw;
-        try { raw = fs.readFileSync(abs); } catch { continue; }
-        if (raw.includes(0)) continue; // Skip binary files
-        const text = raw.toString('utf8');
-        if (!text.toLowerCase().includes(needleLower)) continue;
-        const lines = text.split('\n');
-        for (let i = 0; i < lines.length && matches.length < maxMatches; i++) {
-          if (lines[i].toLowerCase().includes(needleLower)) {
-            matches.push({
-              path: rel,
-              line: i + 1,
-              text: scrubSecrets(lines[i].trim()).slice(0, 220)
-            });
-          }
-        }
-      }
-    }
-
-    if (fs.existsSync(startDir) && fs.statSync(startDir).isFile()) {
-      const rel = path.relative(root, startDir).replace(/\\/g, '/');
-      if (!isSensitivePath(rel)) {
-        filesScanned = 1;
-        const lines = fs.readFileSync(startDir, 'utf8').split('\n');
-        for (let i = 0; i < lines.length && matches.length < maxMatches; i++) {
-          if (lines[i].toLowerCase().includes(needleLower)) {
-            matches.push({ path: rel, line: i + 1, text: scrubSecrets(lines[i].trim()).slice(0, 220) });
-          }
-        }
-      }
-    } else {
-      walk(startDir);
-    }
-    return { query: needle, filesScanned, matchCount: matches.length, matches };
-  }
-
   // Core unified tool definitions
   const STATIC_TOOLS = [
     // --- CODING & GIT ---
@@ -330,13 +261,13 @@ function createUnifiedToolHub({
       name: 'maple_code_read_file',
       domain: 'coding',
       riskRank: 0,
-      description: 'Read a text/source file inside the workspace with optional startLine and endLine (1-indexed).',
+      description: 'Read a text/source file or bounded document (.docx, .xlsx, .pdf) inside the workspace with optional startLine (1-indexed or negative tail offset) and endLine.',
       inputSchema: {
         type: 'object',
         required: ['path'],
         properties: {
           path: { type: 'string', description: 'Relative file path within workspace.' },
-          startLine: { type: 'integer', description: 'Optional 1-indexed start line.' },
+          startLine: { type: 'integer', description: 'Optional 1-indexed start line, or negative tail offset from end of file (e.g. -50 for last 50 lines).' },
           endLine: { type: 'integer', description: 'Optional 1-indexed end line.' }
         }
       }
@@ -345,13 +276,21 @@ function createUnifiedToolHub({
       name: 'maple_code_search',
       domain: 'coding',
       riskRank: 0,
-      description: 'Search text across workspace source files and return exact file paths, line numbers, and snippets.',
+      description: 'Search text or file paths across workspace files using ripgrep (with pure-Node fallback) and paginated sessions.',
       inputSchema: {
         type: 'object',
-        required: ['query'],
+        required: [],
         properties: {
-          query: { type: 'string', description: 'Case-insensitive text query to search for.' },
-          path: { type: 'string', description: 'Optional subdirectory or file path to restrict search.' }
+          query: { type: 'string', description: 'Text or regex query to search for (required unless resuming via sessionId).' },
+          path: { type: 'string', description: 'Optional subdirectory or file path to restrict search (default ".").' },
+          searchType: { type: 'string', enum: ['content', 'files'], description: 'Search mode: "content" (default) or "files".' },
+          regex: { type: 'boolean', description: 'Treat query as a regular expression (default false).' },
+          ignoreCase: { type: 'boolean', description: 'Case-insensitive search (default true).' },
+          fileGlob: { type: 'string', description: 'Optional glob filter (e.g. "*.cjs" or "src/**/*.js").' },
+          contextLines: { type: 'integer', minimum: 0, maximum: 5, description: 'Number of context lines before/after each match in content mode (0-5, default 0).' },
+          sessionId: { type: 'string', description: 'Existing search session ID to paginate cached results.' },
+          offset: { type: 'integer', minimum: 0, description: '0-indexed pagination offset (default 0).' },
+          limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Max matches per page (1-200, default 50).' }
         }
       }
     },
@@ -359,14 +298,15 @@ function createUnifiedToolHub({
       name: 'maple_code_edit_file',
       domain: 'coding',
       riskRank: 2,
-      description: 'Apply an exact text replacement in a workspace file and return a unified diff preview. Requires owner approval.',
+      description: 'Apply an exact text replacement (preserving CRLF/LF line endings) in a workspace file and return a unified diff preview. Requires owner approval.',
       inputSchema: {
         type: 'object',
         required: ['path', 'oldText', 'newText'],
         properties: {
           path: { type: 'string', description: 'Relative path to the file to edit.' },
           oldText: { type: 'string', description: 'Exact existing text to replace.' },
-          newText: { type: 'string', description: 'Replacement text.' }
+          newText: { type: 'string', description: 'Replacement text.' },
+          expectedReplacements: { type: 'integer', minimum: 1, maximum: 1000, description: 'Expected number of exact replacements to apply (default 1).' }
         }
       }
     },
@@ -465,15 +405,33 @@ function createUnifiedToolHub({
       }
     },
     {
+      name: 'maple_terminal_bg_input',
+      domain: 'terminal',
+      riskRank: 2,
+      description: 'Send stdin input to a running managed background process and await bounded output/exit. Requires owner approval.',
+      inputSchema: {
+        type: 'object',
+        required: ['processId', 'input'],
+        properties: {
+          processId: { type: 'string', description: 'Background process ID.' },
+          input: { type: 'string', description: 'Text to send to process stdin.' },
+          appendNewline: { type: 'boolean', description: 'Append trailing newline (default true).' },
+          waitMs: { type: 'integer', minimum: 100, maximum: 10000, description: 'Bounded wait duration in ms for new output or exit (100-10000, default 1500).' }
+        }
+      }
+    },
+    {
       name: 'maple_terminal_bg_output',
       domain: 'terminal',
       riskRank: 0,
-      description: 'Read buffered stdout/stderr output from a managed background process.',
+      description: 'Read buffered stdout/stderr output from a managed background process with line-based pagination.',
       inputSchema: {
         type: 'object',
         required: ['processId'],
         properties: {
-          processId: { type: 'string', description: 'Background process ID.' }
+          processId: { type: 'string', description: 'Background process ID.' },
+          offset: { type: 'integer', description: '0-indexed line offset, or negative tail offset (default 0).' },
+          length: { type: 'integer', minimum: 1, maximum: 2000, description: 'Max lines to return (1-2000, default 200).' }
         }
       }
     },
@@ -1282,27 +1240,101 @@ function createUnifiedToolHub({
         data = { root: relPath, count: entries.length, entries };
       } else if (name === 'maple_code_read_file') {
         const { absPath, relPath } = resolveSafePath(safeArgs.path, activeRoot);
+        const normalizedRelPath = relPath.replace(/\\/g, '/');
         if (isSensitivePath(relPath)) throw new Error('sensitive_file_access_blocked');
         if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) throw new Error(`file_not_found:${relPath}`);
-        const rawBuf = fs.readFileSync(absPath);
-        if (rawBuf.includes(0)) throw new Error('binary_file_not_readable_as_text');
-        const fullText = rawBuf.toString('utf8');
-        const allLines = fullText.split('\n');
-        const start = Math.max(1, Number(safeArgs.startLine) || 1);
-        const end = Math.min(allLines.length, Number(safeArgs.endLine) || Math.min(allLines.length, start + 249));
-        const slice = allLines.slice(start - 1, end);
-        const numbered = slice.map((l, idx) => `${start + idx}: ${l}`).join('\n');
-        data = {
-          path: relPath.replace(/\\/g, '/'),
-          totalLines: allLines.length,
-          startLine: start,
-          endLine: end,
-          truncated: numbered.length > MAX_READ_BYTES,
-          sha256: sha256Hex(fullText).slice(0, 16),
-          content: scrubSecrets(numbered).slice(0, MAX_READ_BYTES)
-        };
+        const hasExplicitStart = safeArgs.startLine !== undefined && safeArgs.startLine !== null;
+        if (hasExplicitStart && !Number.isInteger(safeArgs.startLine)) {
+          throw new Error('invalid_start_line');
+        }
+        const hasExplicitEnd = safeArgs.endLine !== undefined && safeArgs.endLine !== null;
+        if (hasExplicitEnd && (!Number.isInteger(safeArgs.endLine) || safeArgs.endLine < 1)) {
+          throw new Error('invalid_end_line');
+        }
+        if (isSupportedDocumentPath(absPath)) {
+          const docRes = readDocumentFile(absPath, {
+            startLine: safeArgs.startLine,
+            endLine: safeArgs.endLine,
+            maxBytes: MAX_READ_BYTES
+          });
+          if (!docRes.ok) {
+            status = 'UNAVAILABLE';
+            error = cleanStr(docRes.errorCode || 'document_extractor_unavailable', 160);
+            data = {
+              path: normalizedRelPath,
+              format: docRes.format,
+              fallback: docRes.errorCode,
+              reason: docRes.reason,
+              message: cleanStr(docRes.message || '', 400)
+            };
+          } else {
+            data = {
+              path: normalizedRelPath,
+              format: docRes.format,
+              totalLines: docRes.totalLines,
+              startLine: docRes.startLine,
+              endLine: docRes.endLine,
+              truncated: docRes.truncated,
+              sha256: docRes.sha256,
+              content: scrubSecrets(docRes.content).slice(0, MAX_READ_BYTES)
+            };
+          }
+        } else {
+          const rawBuf = fs.readFileSync(absPath);
+          if (rawBuf.includes(0)) throw new Error('binary_file_not_readable_as_text');
+          const fullText = rawBuf.toString('utf8');
+          const allLines = fullText.split('\n');
+          const rawStart = hasExplicitStart ? safeArgs.startLine : 1;
+          let start;
+          let end;
+          if (rawStart < 0) {
+            start = Math.max(1, allLines.length + rawStart + 1);
+            end = hasExplicitEnd
+              ? Math.min(allLines.length, Math.max(start, safeArgs.endLine))
+              : Math.min(allLines.length, start + 249);
+          } else {
+            start = Math.max(1, rawStart);
+            end = hasExplicitEnd
+              ? Math.min(allLines.length, safeArgs.endLine)
+              : Math.min(allLines.length, start + 249);
+          }
+          const slice = end >= start ? allLines.slice(start - 1, end) : [];
+          const numbered = slice.map((l, idx) => `${start + idx}: ${l}`).join('\n');
+          data = {
+            path: normalizedRelPath,
+            totalLines: allLines.length,
+            startLine: start,
+            endLine: end,
+            truncated: numbered.length > MAX_READ_BYTES,
+            sha256: sha256Hex(fullText).slice(0, 16),
+            content: scrubSecrets(numbered).slice(0, MAX_READ_BYTES)
+          };
+        }
       } else if (name === 'maple_code_search') {
-        data = searchFiles(activeRoot, safeArgs.query, { subPath: safeArgs.path || '.' });
+        if (safeArgs.contextLines !== undefined && safeArgs.contextLines !== null && (!Number.isInteger(safeArgs.contextLines) || safeArgs.contextLines < 0)) {
+          throw new Error('invalid_search_context_lines');
+        }
+        if (safeArgs.offset !== undefined && safeArgs.offset !== null && (!Number.isInteger(safeArgs.offset) || safeArgs.offset < 0)) {
+          throw new Error('invalid_search_offset');
+        }
+        if (safeArgs.limit !== undefined && safeArgs.limit !== null && (!Number.isInteger(safeArgs.limit) || safeArgs.limit < 1)) {
+          throw new Error('invalid_search_limit');
+        }
+        const { absPath: startDir, root } = resolveSafePath(safeArgs.path || '.', activeRoot);
+        data = searchSessionManager.search({
+          rootDir: root,
+          startDir,
+          subPath: safeArgs.path || '.',
+          query: safeArgs.query,
+          searchType: safeArgs.searchType,
+          regex: safeArgs.regex === true,
+          ignoreCase: safeArgs.ignoreCase !== false,
+          fileGlob: safeArgs.fileGlob,
+          contextLines: safeArgs.contextLines,
+          sessionId: safeArgs.sessionId,
+          offset: safeArgs.offset,
+          limit: safeArgs.limit
+        });
       } else if (name === 'maple_code_edit_file') {
         const { absPath, relPath } = resolveSafePath(safeArgs.path, activeRoot);
         if (isSensitivePath(relPath)) throw new Error('sensitive_file_edit_blocked');
@@ -1311,18 +1343,62 @@ function createUnifiedToolHub({
         const newText = String(safeArgs.newText ?? '');
         if (!oldText) throw new Error('oldText_required');
         const before = fs.readFileSync(absPath, 'utf8');
-        if (before.length > MAX_EDIT_BYTES) throw new Error('file_exceeds_edit_size_limit');
-        const idx = before.indexOf(oldText);
-        if (idx === -1) throw new Error('oldText_not_found_in_file');
-        if (before.indexOf(oldText, idx + 1) !== -1) throw new Error('oldText_matches_multiple_locations');
-        const after = before.slice(0, idx) + newText + before.slice(idx + oldText.length);
-        fs.writeFileSync(absPath, after, 'utf8');
-        data = {
-          path: relPath.replace(/\\/g, '/'),
-          sha256Before: sha256Hex(before).slice(0, 16),
-          sha256After: sha256Hex(after).slice(0, 16),
-          diff: buildCompactDiff(relPath.replace(/\\/g, '/'), oldText, newText)
-        };
+        if (Buffer.byteLength(before, 'utf8') > MAX_EDIT_BYTES) throw new Error('file_exceeds_edit_size_limit');
+        const normalizedRelPath = relPath.replace(/\\/g, '/');
+        const expectedReplacements = (safeArgs.expectedReplacements !== undefined && safeArgs.expectedReplacements !== null)
+          ? safeArgs.expectedReplacements
+          : 1;
+        const res = applySmartEdit({
+          fileText: before,
+          oldText,
+          newText,
+          expectedReplacements,
+          relPath: normalizedRelPath
+        });
+        if (!res.ok) {
+          status = 'FAILED';
+          const closestDesc = res.closestMatch
+            ? ` closestMatch=L${res.closestMatch.startLine}-${res.closestMatch.endLine}(score=${res.closestMatch.score})`
+            : '';
+          const linesDesc = Array.isArray(res.matchLines) && res.matchLines.length > 0
+            ? ` matchLines=[${res.matchLines.join(',')}]`
+            : '';
+          error = cleanStr(
+            `${res.errorCode} (expectedReplacements=${res.expectedReplacements}, actualReplacements=${res.actualReplacements}${linesDesc}${closestDesc})`,
+            400
+          );
+          const scrubbedClosest = res.closestMatch
+            ? {
+                ...res.closestMatch,
+                ...(typeof res.closestMatch.matchedText === 'string'
+                  ? { matchedText: scrubSecrets(res.closestMatch.matchedText) }
+                  : {}),
+                ...(typeof res.closestMatch.diffHint === 'string'
+                  ? { diffHint: scrubSecrets(res.closestMatch.diffHint) }
+                  : {})
+              }
+            : null;
+          data = {
+            path: normalizedRelPath,
+            errorCode: res.errorCode,
+            expectedReplacements: res.expectedReplacements,
+            actualReplacements: res.actualReplacements,
+            matchLines: res.matchLines,
+            eol: res.eol,
+            closestMatch: scrubbedClosest
+          };
+        } else {
+          fs.writeFileSync(absPath, res.afterText, 'utf8');
+          data = {
+            path: normalizedRelPath,
+            sha256Before: sha256Hex(before).slice(0, 16),
+            sha256After: sha256Hex(res.afterText).slice(0, 16),
+            replacements: res.replacements,
+            matchLines: res.matchLines,
+            eol: res.eol,
+            diff: scrubSecrets(res.diff)
+          };
+        }
       } else if (name === 'maple_code_create_file') {
         const { absPath, relPath } = resolveSafePath(safeArgs.path, activeRoot);
         if (isSensitivePath(relPath)) throw new Error('sensitive_file_write_blocked');
@@ -1425,14 +1501,50 @@ function createUnifiedToolHub({
         });
         if (res.status === 'FAILED') { status = 'FAILED'; error = res.reason; }
         data = res;
-      } else if (name === 'maple_terminal_bg_output') {
+      } else if (name === 'maple_terminal_bg_input') {
         if (!agentOrchestrator) throw new Error('terminal_agent_unavailable');
-        data = await agentOrchestrator.dispatch({
+        if (safeArgs.waitMs !== undefined && safeArgs.waitMs !== null && !Number.isInteger(safeArgs.waitMs)) {
+          throw new Error('invalid_wait_ms');
+        }
+        const res = await agentOrchestrator.dispatch({
           agentId: 'terminal',
-          action: 'process_logs',
-          args: { processId: safeArgs.processId },
+          action: 'interact_process',
+          args: {
+            processId: safeArgs.processId,
+            input: safeArgs.input,
+            appendNewline: safeArgs.appendNewline,
+            waitMs: safeArgs.waitMs
+          },
           requester
         });
+        if (res.status === 'FAILED' || res.status === 'BLOCKED') {
+          status = res.status;
+          error = res.reason || 'terminal_bg_input_failed';
+        }
+        data = res;
+      } else if (name === 'maple_terminal_bg_output') {
+        if (!agentOrchestrator) throw new Error('terminal_agent_unavailable');
+        if (safeArgs.offset !== undefined && safeArgs.offset !== null && !Number.isInteger(safeArgs.offset)) {
+          throw new Error('invalid_log_offset');
+        }
+        if (safeArgs.length !== undefined && safeArgs.length !== null && (!Number.isInteger(safeArgs.length) || safeArgs.length < 1)) {
+          throw new Error('invalid_log_length');
+        }
+        const res = await agentOrchestrator.dispatch({
+          agentId: 'terminal',
+          action: 'process_logs',
+          args: {
+            processId: safeArgs.processId,
+            offset: safeArgs.offset,
+            length: safeArgs.length
+          },
+          requester
+        });
+        if (res.status === 'FAILED' || res.status === 'BLOCKED') {
+          status = res.status;
+          error = res.reason || 'terminal_bg_output_failed';
+        }
+        data = res;
       } else if (name === 'maple_terminal_bg_stop') {
         if (!agentOrchestrator) throw new Error('terminal_agent_unavailable');
         data = await agentOrchestrator.dispatch({

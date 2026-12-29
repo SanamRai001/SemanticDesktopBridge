@@ -49,6 +49,20 @@ const HTTP_REPO_EXEC_TOOLS = new Set([
   'maple_dev_git_push_review',
   'maple_dev_check'
 ]);
+// Unified write/control tools eligible for HTTP exposure/grants (explicitly excludes
+// maple_terminal_bg_start, maple_terminal_bg_input, and maple_terminal_bg_stop).
+const HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS = new Set([
+  'maple_freefall_act',
+  'maple_freefall_open_app',
+  'maple_noca_act',
+  'maple_noca_browser_navigate',
+  'maple_noca_browser_act',
+  'maple_media_control',
+  'maple_personal_set_today',
+  'maple_personal_upsert_task',
+  'maple_personal_checkin_habit',
+  'maple_personal_upsert_note'
+]);
 
 // Compatibility wrapper: the canonical action catalog owns HTTP availability.
 // This function remains exported for existing callers/tests, but contains no tool allowlist.
@@ -1093,9 +1107,11 @@ function createGatewayRuntime({
         }
         let httpOwnerApproved = false;
         if (unifiedDesc.requiresApproval) {
-          const httpGrant = typeof unifiedToolHub.checkHttpUnifiedApproval === 'function'
-            ? unifiedToolHub.checkHttpUnifiedApproval({ toolName: rawName, clientId: ctx.clientId, args: rawArgs })
-            : { allowed: false, reason: 'http_unified_write_requires_canonical_grant_tool' };
+          const httpGrant = !HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS.has(unifiedDesc.name)
+            ? { allowed: false, reason: 'http_unified_write_requires_canonical_grant_tool' }
+            : (typeof unifiedToolHub.checkHttpUnifiedApproval === 'function'
+              ? unifiedToolHub.checkHttpUnifiedApproval({ toolName: rawName, clientId: ctx.clientId, args: rawArgs })
+              : { allowed: false, reason: 'http_unified_write_requires_canonical_grant_tool' });
           if (!httpGrant || httpGrant.allowed !== true) {
             return respondJson({
               status: 'BLOCKED',
@@ -1761,18 +1777,6 @@ function createGatewayRuntime({
         return handleHttpToolCall(msg, ctx);
       }
       if (msg.method === 'tools/list' && unifiedToolHub && typeof unifiedToolHub.listTools === 'function') {
-        const HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS = new Set([
-          'maple_freefall_act',
-          'maple_freefall_open_app',
-          'maple_noca_act',
-          'maple_noca_browser_navigate',
-          'maple_noca_browser_act',
-          'maple_media_control',
-          'maple_personal_set_today',
-          'maple_personal_upsert_task',
-          'maple_personal_checkin_habit',
-          'maple_personal_upsert_note'
-        ]);
         const baseReply = await forwardToChild(msg, ctx);
         if (Array.isArray(baseReply?.result?.tools)) {
           const seen = new Set(baseReply.result.tools.map(t => t && t.name).filter(Boolean));
