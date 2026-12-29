@@ -18,14 +18,18 @@ Most MCP servers give an AI either read-only toy tools or risky, unrestricted sh
 
 ## Complete Feature Overview
 
-### 1. Windows Desktop Control (Freefall Bridge)
-Speaks the [Freefall](https://github.com/walidboulanouar/freefall) loopback WebSocket protocol (`freefall-windows.exe` v0.3.2):
-- **Status (`maple_freefall_status`)** — Reports listening/connection state, session mode, bound app, frame metadata, and active `controlGrant`.
-- **Privacy-First UI Inspection (`maple_freefall_inspect`)** — Discovers open windows (`windowsOnly: true`) and inspects UI Automation trees (`app: "firefox"`). Defaults to `controls_only` (interactive buttons, tabs, fields, menus) while stripping `value` fields and omitting content rows/filenames; `detail: "full"` is explicit opt-in.
-- **Batched Desktop Actions (`maple_freefall_act`)** — Executes up to **20 guarded commands** per batch (`click X Y`, `type <text>`, `scroll`, plain keys like `enter`/`tab`/`backspace`/`escape`) with per-step `delay_ms` and stop-on-first-failure. Auto-rebinds `freefall-windows.exe` into `--mode background --private <app>`.
-- **Guarded App Launching (`maple_freefall_open_app`)** — Opens Windows applications by name via `App Paths` registry / `Get-Command` (`shell: false`, zero string interpolation).
-- **Rank 3 Time-Limited Grants (In-Memory Only)** — Grant **All Safe Apps (`*`)** or specific apps for **5–30 minutes** from the Control Center UI. Grants live strictly in RAM (never persisted to disk) and clear instantly on **Revoke**, **Disconnect**, **Esc × 2**, or restart.
-- **Permanent Hard-Coded Denylist** — Password managers (`1Password`, `Bitwarden`, `KeePassXC`, `Dashlane`, `LastPass`, `NordPass`, `ProtonPass`, `Enpass`, `Keeper`, `RoboForm`, `CredentialUIBroker`) and shells/admin tools (`cmd`, `powershell`, `pwsh`, `WindowsTerminal`, `wt`, `conhost`, `regedit`, `mmc`, `taskmgr`, `secpol`, `gpedit`) are **always blocked**, even under `*`.
+### 1. Windows Desktop & Browser Control (NVIDIA NOCA + Freefall Fallback)
+
+- **Primary Windows Desktop Controller (`maple_noca_*` on `127.0.0.1:18000`)** — Powered by Maple's loopback NVIDIA NOCA Windows controller (`SendInput` + UI Automation, supporting real modifier hotkeys like `["ctrl", "t"]`):
+  - `maple_noca_status` — Reports controller readiness, visual/UIA workers, and `cleanupUnknown` state.
+  - `maple_noca_windows` — Lists visible windows with capability tags and `redactSensitiveText` title scrubbing.
+  - `maple_noca_screenshot` & `maple_noca_snapshot` — Capture screen geometry (`stateId`) and `controls_only` UIA element refs (`@e1`, `@e2`, …) required for state-bound actions.
+  - `maple_noca_act` — Executes state-bound visual/UIA actions with optional `idempotency_key`, `expect`, `deadline_ms`, and `verifyAfter` (`true` runs a lightweight post-action title/UIA/screenshot diff and returns `VERIFICATION_FAILED` if nothing changed). Surfaces `successorStateId`, `cleanupUnknown`, and `stale_observation` (pre-dispatch UI shift) without blind retries.
+- **Dedicated Chromium/CDP Browser Controller (`maple_noca_browser_*` on `127.0.0.1:8001`)**:
+  - `maple_noca_browser_status` & `maple_noca_browser_tabs` — Inspect controller readiness, active sessions, and open browser tabs/URLs.
+  - `maple_noca_browser_navigate` & `maple_noca_browser_act` — Rank 3–gated navigation and DOM/tab interaction (`click`, `type`, `scroll`, `scroll_to_text`, `back`, `refresh`, dropdowns, tab lifecycle) restricted to `http:`, `https:`, and `about:blank` URLs.
+- **Freefall Fallback (`maple_freefall_*` on `127.0.0.1:8765`)** — Kept as fallback (notably `maple_freefall_open_app` for guarded app launching via `App Paths` / `Get-Command`, plus `maple_freefall_status`, `maple_freefall_inspect`, `maple_freefall_act`).
+- **Rank 3 Time-Limited Grants & Permanent Denylist** — Grant **All Safe Apps (`*`)** or specific apps for **5–30 minutes** in RAM only (cleared on **Revoke**, **Disconnect**, **Esc × 2**, or restart). Password managers (`1Password`, `Bitwarden`, `KeePassXC`, `Dashlane`, `LastPass`, `NordPass`, `ProtonPass`, `Enpass`, `Keeper`, `RoboForm`, `CredentialUIBroker`) and shells/admin tools (`cmd`, `powershell`, `pwsh`, `WindowsTerminal`, `wt`, `conhost`, `regedit`, `mmc`, `taskmgr`, `secpol`, `gpedit`) are **permanently blocked**, even under `*`.
 
 ### 2. Media Playback & Local Creative Tools
 - **Windows Media Keys (`maple_media_control`)** — Enum-only Win32 virtual media keys (`play_pause`, `next`, `previous`, `stop`, `mute`, `volume_up`, `volume_down`, optional `steps` `1..5` for volume) gated by the same Desktop Control grant.
@@ -78,7 +82,8 @@ flowchart LR
   Clients["ChatGPT Web / Claude / Gemini / DeepSeek"] --> Entry["Tunnel / OAuth (47822) or MCP Proxy (3006)"]
   Entry --> Hub["Maple Hub (47821/mcp)"]
   Hub --> Policy["Policy Engine & In-Memory Rank 1–3 Grants"]
-  Policy --> Freefall["Freefall Bridge (8765) — Windows UI & Input"]
+  Policy --> Noca["NOCA Desktop (18000) & Browser (8001) — Primary"]
+  Policy --> Freefall["Freefall Bridge (8765) — App Launch & Fallback"]
   Policy --> Repos["Local Git Repositories & Checks"]
   Policy --> Media["Media Keys & FFmpeg / CapCut Reader"]
   Policy --> Workspace["My Maple Workspace, Plugins & Workflows"]
@@ -126,12 +131,12 @@ node .\packages\maple-gateway\scripts\unified-local-supervisor.cjs --no-tunnel -
 
 ## Security Model & Honest Limitations
 
-### Security Guarantees
-- **Loopback-only listeners (`127.0.0.1`):** External access is opt-in through HTTPS tunnel + OAuth.
+### Security Guarantees & NOCA Safety Invariants
+- **Loopback-only (`127.0.0.1`) + CA-verified HTTPS + Bearer Auth:** External access is opt-in through HTTPS tunnel + OAuth. Each local NOCA controller binds strictly to `127.0.0.1` with CA-verified TLS and per-controller random bearer tokens stored in `%LOCALAPPDATA%\Maple\` (`noca/` and `noca-browser/`), never committed to Git or printed to logs.
+- **Authoritative Maple safety gates:** Rank 3 owner grants (`All Safe Apps (*)` or explicit allowlist) and the permanent password-manager/shell denylist gate both `maple_noca_*` and `maple_noca_browser_*`. Desktop inspection defaults to `controls_only` with `redactSensitiveText` and scrubbed receipts (typed text is omitted); browser navigation allows only `http:`, `https:`, and `about:blank`.
 - **Isolated client identities:** `chatgpt-tunnel`, `mcp-superassistant`, browser extensions, and CLI agents never share or inherit grants.
-- **DPAPI-protected keys & secret scrubbing:** Stored credentials use Windows DPAPI CurrentUser; Action Receipts omit typed keystroke text; sensitive window titles are redacted automatically.
-- **Zero model self-approval:** Host-verified grants can only be minted through the owner-authenticated Control API — never via MCP tool arguments.
-- **Honest outcome reporting:** `UNKNOWN` and `UNAVAILABLE` diagnostics return `isError: false`, distinct from policy denials and execution errors.
+- **DPAPI-protected keys & zero model self-approval:** Stored credentials use Windows DPAPI CurrentUser; host-verified grants can only be minted through the owner-authenticated Control API — never via MCP tool arguments.
+- **No unverified "done" claims:** `cleanupUnknown` or uncertain dispatch outcomes record `UNKNOWN` receipts with `retryPolicy: RECONCILE_FIRST` (never blind-retried), `verifyAfter: true` fails explicitly with `VERIFICATION_FAILED` when no observable change occurred, and `stale_observation` rejects shifted UI states cleanly before dispatch.
 
 ### Known Limitations
 - **Modifier shortcuts on Windows:** `freefall-windows.exe` CLI supports `guide` and `background` modes (not `drive`). Windows `background` mode supports `click X Y`, `type`, `scroll`, and plain keys (`enter`, `tab`, `backspace`, `escape`); modifier shortcuts (`ctrl+t`, `alt+f4`) require Freefall `drive` mode.

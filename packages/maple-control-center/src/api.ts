@@ -911,7 +911,8 @@ export class ControlApiClient {
       ready: boolean;
       startedAt: string | null;
       serviceInstanceId: string | null;
-      components: Array<{ name: string; status: string }>;
+      cleanupUnknown?: boolean;
+      components: Array<{ name: string; status: string; code?: string; message?: string }>;
       lastError: string | null;
       capabilities: string[];
     }>('GET', '/api/v1/noca/status');
@@ -947,6 +948,27 @@ export class ControlApiClient {
         blocked: boolean;
       }>;
     }>('POST', '/api/v1/noca/windows', payload);
+  }
+
+  // NVIDIA NOCA Browser controller (loopback HTTPS :8001, Chromium/CDP).
+  nocaBrowserStatus() {
+    return this.request<NocaBrowserStatus>('GET', '/api/v1/noca-browser/status');
+  }
+
+  nocaBrowserStart(payload: { port?: number; headless?: boolean } = {}) {
+    return this.request<NocaBrowserStatus>(
+      'POST',
+      '/api/v1/noca-browser/start',
+      payload
+    );
+  }
+
+  nocaBrowserStop() {
+    return this.request<{ ok: boolean; stopped: boolean; wasRunning: boolean }>(
+      'POST',
+      '/api/v1/noca-browser/stop',
+      {}
+    );
   }
 
   // Read-only authorization profiles (shared by UI and CLI).
@@ -2273,6 +2295,22 @@ export interface AgentSessionDetail {
   updatedAt: string;
   messages: AgentMessageItem[];
   pendingApproval: AgentPendingApproval | null;
+  lastError: string | null;
+}
+
+export interface NocaBrowserStatus {
+  ok?: boolean;
+  backend: 'noca-browser';
+  platform: string;
+  host: string;
+  port: number;
+  running: boolean;
+  pid: number | null;
+  ready: boolean;
+  startedAt: string | null;
+  activeSessions: number | null;
+  maxSessions: number;
+  executablePath: string | null;
   lastError: string | null;
 }
 

@@ -137,6 +137,7 @@ function createUnifiedToolHub({
   listDiscoveredRepos = null,
   freefallController = null,
   nocaController = null,
+  nocaBrowserController = null,
   receiptStore = null,
   auditLogger = null
 } = {}) {
@@ -525,6 +526,81 @@ function createUnifiedToolHub({
         }
       }
     },
+    {
+      name: 'maple_noca_browser_status',
+      domain: 'browser',
+      riskRank: 0,
+      description: 'Check NVIDIA NOCA Chromium/CDP browser controller health, readiness, active sessions, and executable path.',
+      inputSchema: { type: 'object', properties: {} }
+    },
+    {
+      name: 'maple_noca_browser_tabs',
+      domain: 'browser',
+      riskRank: 1,
+      description: 'List active NOCA Chromium browser tabs and current URL/title (read-only).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sessionId: { type: 'string', description: 'Optional NOCA browser session ID.' }
+        }
+      }
+    },
+    {
+      name: 'maple_noca_browser_navigate',
+      domain: 'browser',
+      riskRank: 3,
+      description: 'Navigate the NOCA Chromium/CDP browser to an http(s) URL (blocks file:/javascript:/data: schemes). Requires an active Rank 3 grant.',
+      inputSchema: {
+        type: 'object',
+        required: ['url'],
+        properties: {
+          url: { type: 'string', description: 'Target http(s) URL (or about:blank).' },
+          sessionId: { type: 'string', description: 'Optional existing session ID.' },
+          includeState: { type: 'boolean', description: 'Fetch updated DOM/tab state after navigation (default true).' }
+        }
+      }
+    },
+    {
+      name: 'maple_noca_browser_act',
+      domain: 'browser',
+      riskRank: 3,
+      description: 'Perform a NOCA Chromium/CDP browser action (get_state, get_content, click, type, scroll, scroll_to_text, back, refresh, get_dropdown_options, select_dropdown, new_tab, switch_tab, close_tab, cleanup). Requires an active Rank 3 grant.',
+      inputSchema: {
+        type: 'object',
+        required: ['action'],
+        properties: {
+          action: {
+            type: 'string',
+            enum: [
+              'get_state',
+              'get_content',
+              'click',
+              'type',
+              'scroll',
+              'scroll_to_text',
+              'back',
+              'refresh',
+              'get_dropdown_options',
+              'select_dropdown',
+              'new_tab',
+              'switch_tab',
+              'close_tab',
+              'cleanup'
+            ],
+            description: 'NOCA browser action name.'
+          },
+          sessionId: { type: 'string' },
+          index: { type: 'integer', description: 'Interactive element index from get_state.' },
+          text: { type: 'string', description: 'Text to type or scroll to.' },
+          x: { type: 'number' },
+          y: { type: 'number' },
+          optionIndex: { type: ['integer', 'string'], description: 'Dropdown option index.' },
+          targetId: { type: 'string', description: 'Tab target_id for switch_tab / close_tab.' },
+          url: { type: 'string', description: 'Optional http(s) URL for new_tab.' },
+          includeScreenshot: { type: 'boolean', description: 'Include screenshot base64 when available (default false).' }
+        }
+      }
+    },
 
     // --- DESKTOP SPECIALIST ---
     {
@@ -614,6 +690,10 @@ function createUnifiedToolHub({
           stateId: { type: 'string', description: 'Optional stateId from maple_noca_screenshot or maple_noca_snapshot (auto-captured if omitted).' },
           rootId: { type: 'string', description: 'Optional root_id if auto-capturing stateId.' },
           stopOnError: { type: 'boolean', description: 'Stop on first failed action (default true).' },
+          idempotency_key: { type: 'string', minLength: 1, maxLength: 128, description: 'Optional idempotency key for safe deduplication/replay.' },
+          deadline_ms: { type: 'integer', minimum: 100, maximum: 120000, description: 'Optional transaction deadline in milliseconds (100..120000).' },
+          expect: { type: 'object', description: 'Optional NOCA Expectation object ({ all|any, timeout_ms?, poll_interval_ms?, allow_preexisting? }).' },
+          verifyAfter: { type: 'boolean', description: 'Optional post-action verification flag.' },
           actions: {
             type: 'array',
             minItems: 1,
@@ -623,6 +703,7 @@ function createUnifiedToolHub({
               required: ['type'],
               properties: {
                 type: { type: 'string', enum: ['click', 'move', 'drag', 'scroll', 'type', 'key', 'hotkey'] },
+                space: { type: 'string', enum: ['desktop_px', 'capture_px', 'model_px', 'display_px'] },
                 x: { type: 'number' },
                 y: { type: 'number' },
                 fromX: { type: 'number' },
@@ -640,7 +721,8 @@ function createUnifiedToolHub({
                 presses: { type: 'integer', minimum: 1, maximum: 10 },
                 keys: { type: 'array', items: { type: 'string' }, description: 'Modifier combo like ["ctrl","t"].' },
                 duration_ms: { type: 'integer' },
-                steps: { type: 'integer' }
+                steps: { type: 'integer' },
+                expect: { type: 'object' }
               }
             }
           }
@@ -1053,16 +1135,36 @@ function createUnifiedToolHub({
     return listTools({ scope: 'all', includeDynamic: true }).find(t => t.name === name) || null;
   }
 
-  function recordUnifiedReceipt({ tool, domain, riskRank, requester, status, durationMs, summary, error = null }) {
+  function recordUnifiedReceipt({
+    tool,
+    domain,
+    riskRank,
+    requester,
+    status,
+    durationMs,
+    summary,
+    error = null,
+    outcomeOverride = null,
+    sideEffectCommitted = null,
+    retrySafe = null,
+    postcondition = null,
+    evidence = null
+  }) {
     let receipt = null;
     if (receiptStore && typeof receiptStore.recordReceipt === 'function') {
       try {
+        const resolvedOutcome = outcomeOverride
+          || (status === 'VERIFIED' || status === 'COMPLETED' ? 'OBSERVED_EXPECTED' : status);
         receipt = receiptStore.recordReceipt({
           tool,
           capability: `unified.${domain}`,
           clientId: String(requester || 'maple-agent'),
           riskRank,
-          outcome: status === 'VERIFIED' || status === 'COMPLETED' ? 'OBSERVED_EXPECTED' : status,
+          outcome: resolvedOutcome,
+          sideEffectCommitted,
+          retrySafe,
+          postcondition,
+          evidence,
           status: status === 'COMPLETED' ? 'VERIFIED' : status,
           durationMs,
           summary: cleanStr(summary || `${tool} -> ${status}`, 240),
@@ -1112,6 +1214,11 @@ function createUnifiedToolHub({
 
     const safeArgs = isPlainObject(args) ? args : {};
     let receiptSummary = null;
+    let receiptOutcome = null;
+    let receiptSideEffect = null;
+    let receiptRetrySafe = null;
+    let receiptPostcondition = null;
+    let receiptEvidence = null;
     if (typeof authorize === 'function') {
       const decision = await authorize({
         tool: descriptor.name,
@@ -1361,6 +1468,121 @@ function createUnifiedToolHub({
         });
         if (res.status === 'FAILED' || res.status === 'BLOCKED') { status = res.status; error = res.reason; }
         data = res;
+      } else if (name === 'maple_noca_browser_status') {
+        if (!nocaBrowserController) {
+          status = 'UNAVAILABLE';
+          error = 'noca_browser_controller_unavailable';
+          data = { status: 'UNAVAILABLE', reason: 'noca_browser_controller_unavailable' };
+        } else {
+          data = await nocaBrowserController.getStatus();
+        }
+      } else if (name === 'maple_noca_browser_tabs') {
+        if (!nocaBrowserController) {
+          status = 'UNAVAILABLE';
+          error = 'noca_browser_controller_unavailable';
+          data = { status: 'UNAVAILABLE', reason: 'noca_browser_controller_unavailable' };
+        } else {
+          data = await nocaBrowserController.listTabs({
+            sessionId: typeof safeArgs.sessionId === 'string' && safeArgs.sessionId.trim() ? safeArgs.sessionId.trim() : null
+          });
+        }
+      } else if (name === 'maple_noca_browser_navigate') {
+        if (!nocaBrowserController) {
+          status = 'UNAVAILABLE';
+          error = 'noca_browser_controller_unavailable';
+          data = { status: 'UNAVAILABLE', reason: 'noca_browser_controller_unavailable' };
+        } else {
+          const clientId = typeof requester === 'string' && requester.startsWith('mcp-http:')
+            ? requester.slice('mcp-http:'.length)
+            : null;
+          const res = await nocaBrowserController.navigate({
+            url: safeArgs.url,
+            sessionId: typeof safeArgs.sessionId === 'string' && safeArgs.sessionId.trim() ? safeArgs.sessionId.trim() : null,
+            includeState: safeArgs.includeState !== false,
+            clientId,
+            ownerApproved: ownerApproved === true,
+          });
+          if (!res.ok) {
+            const isBlockedScheme = res.reason === 'blocked_browser_url_scheme';
+            status = res.status === 'DENIED' ? (isBlockedScheme ? 'BLOCKED' : 'DENIED') : 'FAILED';
+            error = res.reason || res.errorCode || 'noca_browser_navigate_failed';
+            receiptOutcome = isBlockedScheme ? 'BLOCKED' : (res.status === 'DENIED' ? 'DENIED' : 'FAILED');
+            receiptSideEffect = 'NO';
+            receiptRetrySafe = res.status !== 'DENIED';
+          } else {
+            const observed = Boolean(res.url || res.title);
+            status = observed ? 'VERIFIED' : 'COMPLETED';
+            receiptOutcome = observed ? 'OBSERVED_EXPECTED' : 'OK';
+            receiptSideEffect = 'YES';
+            receiptRetrySafe = false;
+            receiptPostcondition = {
+              verified: observed,
+              summary: observed ? 'navigated_and_observed_state' : 'navigated_without_state',
+            };
+          }
+          receiptEvidence = {
+            backend: 'noca-browser',
+            sessionId: res.sessionId || null,
+            url: res.url || null,
+            title: res.title || null,
+            tabCount: res.tabCount ?? null,
+          };
+          receiptSummary = `maple_noca_browser_navigate -> ${status}`;
+          data = res;
+        }
+      } else if (name === 'maple_noca_browser_act') {
+        if (!nocaBrowserController) {
+          status = 'UNAVAILABLE';
+          error = 'noca_browser_controller_unavailable';
+          data = { status: 'UNAVAILABLE', reason: 'noca_browser_controller_unavailable' };
+        } else {
+          const clientId = typeof requester === 'string' && requester.startsWith('mcp-http:')
+            ? requester.slice('mcp-http:'.length)
+            : null;
+          const actName = String(safeArgs.action || '').trim().toLowerCase();
+          const isReadOnlyAct = actName === 'get_state' || actName === 'get_content' || actName === 'get_dropdown_options';
+          const res = await nocaBrowserController.act({
+            action: safeArgs.action,
+            sessionId: typeof safeArgs.sessionId === 'string' && safeArgs.sessionId.trim() ? safeArgs.sessionId.trim() : null,
+            index: safeArgs.index ?? null,
+            text: safeArgs.text ?? null,
+            x: safeArgs.x ?? null,
+            y: safeArgs.y ?? null,
+            optionIndex: safeArgs.optionIndex ?? null,
+            targetId: safeArgs.targetId ?? null,
+            url: safeArgs.url ?? null,
+            includeScreenshot: safeArgs.includeScreenshot === true,
+            clientId,
+            ownerApproved: ownerApproved === true,
+          });
+          if (!res.ok) {
+            const isBlockedScheme = res.reason === 'blocked_browser_url_scheme';
+            status = res.status === 'DENIED' ? (isBlockedScheme ? 'BLOCKED' : 'DENIED') : 'FAILED';
+            error = res.reason || res.errorCode || 'noca_browser_act_failed';
+            receiptOutcome = isBlockedScheme ? 'BLOCKED' : (res.status === 'DENIED' ? 'DENIED' : 'FAILED');
+            receiptSideEffect = 'NO';
+            receiptRetrySafe = res.status !== 'DENIED';
+          } else {
+            const hasState = Boolean(res.state || isReadOnlyAct);
+            status = hasState ? 'VERIFIED' : 'COMPLETED';
+            receiptOutcome = hasState ? 'OBSERVED_EXPECTED' : 'OK';
+            receiptSideEffect = isReadOnlyAct ? 'NO' : 'YES';
+            receiptRetrySafe = isReadOnlyAct;
+            receiptPostcondition = {
+              verified: hasState,
+              summary: isReadOnlyAct ? 'observed_browser_state' : (res.state ? 'action_with_state_observation' : 'dispatched_without_state'),
+            };
+          }
+          receiptEvidence = {
+            backend: 'noca-browser',
+            action: res.action || actName || null,
+            sessionId: res.sessionId || null,
+            url: res.state?.url || null,
+            tabCount: res.state?.tabCount ?? null,
+          };
+          receiptSummary = `maple_noca_browser_act action=${res.action || actName || 'unknown'} -> ${status}`;
+          data = res;
+        }
 
       // --- DESKTOP SPECIALIST ---
       } else if (name === 'maple_desktop_status') {
@@ -1429,15 +1651,141 @@ function createUnifiedToolHub({
           error = 'noca_controller_unavailable';
           data = { status: 'UNAVAILABLE', reason: 'noca_controller_unavailable' };
         } else {
+          const clientId = typeof requester === 'string' && requester.startsWith('mcp-http:')
+            ? requester.slice('mcp-http:'.length)
+            : null;
+          const resolvedApp = resolveNocaActApp(safeArgs);
           const res = await nocaController.act({
-            app: typeof safeArgs.app === 'string' && safeArgs.app.trim() ? safeArgs.app.trim() : null,
+            app: resolvedApp,
+            clientId,
+            ownerApproved: ownerApproved === true,
             stateId: typeof safeArgs.stateId === 'string' && safeArgs.stateId.trim() ? safeArgs.stateId.trim() : null,
             rootId: typeof safeArgs.rootId === 'string' ? safeArgs.rootId : null,
             actions: Array.isArray(safeArgs.actions) ? safeArgs.actions : [],
-            stopOnError: safeArgs.stopOnError !== false
+            stopOnError: safeArgs.stopOnError !== false,
+            idempotency_key: safeArgs.idempotency_key ?? safeArgs.idempotencyKey ?? undefined,
+            deadline_ms: safeArgs.deadline_ms ?? safeArgs.deadlineMs ?? undefined,
+            expect: isPlainObject(safeArgs.expect) ? safeArgs.expect : undefined,
+            verifyAfter: safeArgs.verifyAfter === true,
           });
-          if (!res.ok) status = res.status === 'DENIED' ? 'BLOCKED' : 'FAILED';
-          receiptSummary = `maple_noca_act (${res.completed || 0}/${res.total || 0})`;
+
+          const stepSummaries = Array.isArray(res.results)
+            ? res.results.slice(0, 20).map((r) => ({
+                index: r.index ?? null,
+                type: r.type || null,
+                ok: Boolean(r.ok),
+                executionStatus: r.executionStatus || null,
+                verificationStatus: r.verificationStatus || null,
+                cleanupStatus: r.cleanupStatus || null,
+                cleanupUnknown: Boolean(r.cleanupUnknown),
+                successorStateId: r.successorStateId || null,
+                staleObservation: Boolean(r.staleObservation),
+                error: r.error || null,
+              }))
+            : [];
+          receiptEvidence = {
+            backend: 'noca',
+            completed: res.completed || 0,
+            total: res.total || 0,
+            successorStateId: res.successorStateId || null,
+            replayedResult: Boolean(res.replayedResult),
+            cleanupStatus: res.cleanupStatus || null,
+            cleanupUnknown: Boolean(res.cleanupUnknown),
+            staleObservation: Boolean(res.staleObservation),
+            ...(res.verification ? {
+              verification: {
+                requested: Boolean(res.verification.requested),
+                verified: Boolean(res.verification.verified),
+                changed: Boolean(res.verification.changed),
+                titleChanged: Boolean(res.verification.titleChanged),
+                screenshotChanged: Boolean(res.verification.screenshotChanged),
+                semanticChanged: Boolean(res.verification.semanticChanged),
+                afterStateId: res.verification.afterStateId || null,
+                summary: res.verification.summary || null,
+              }
+            } : {}),
+            steps: stepSummaries,
+          };
+
+          const hasUnknownStep = Array.isArray(res.results) && res.results.some(
+            (r) => r?.executionStatus === 'unknown' || r?.cleanupUnknown === true,
+          );
+
+          if (res.status === 'DENIED') {
+            status = 'DENIED';
+            error = res.reason || res.errorCode || 'noca_denied';
+            receiptOutcome = res.reason === 'blocked_interactive_app' ? 'BLOCKED' : 'DENIED';
+            receiptSideEffect = 'NO';
+            receiptRetrySafe = false;
+          } else if (res.cleanupUnknown === true || res.status === 'UNKNOWN' || hasUnknownStep) {
+            status = 'UNKNOWN';
+            error = res.errorCode || 'cleanup_or_execution_unknown';
+            receiptOutcome = 'UNKNOWN';
+            receiptSideEffect = 'UNKNOWN';
+            receiptRetrySafe = false;
+          } else if (res.status === 'PARTIAL_FAILURE') {
+            status = 'PARTIAL';
+            error = res.errorCode || (res.staleObservation ? 'stale_observation' : 'noca_partial_failure');
+            receiptOutcome = 'PARTIAL';
+            receiptSideEffect = 'UNKNOWN';
+            receiptRetrySafe = false;
+          } else if (res.staleObservation === true || res.status === 'STALE_OBSERVATION') {
+            if ((res.completed || 0) > 0) {
+              status = 'PARTIAL';
+              error = 'stale_observation';
+              receiptOutcome = 'PARTIAL';
+              receiptSideEffect = 'UNKNOWN';
+              receiptRetrySafe = false;
+            } else {
+              status = 'STALE_OBSERVATION';
+              error = 'stale_observation';
+              receiptOutcome = 'FAILED';
+              receiptSideEffect = 'NO';
+              receiptRetrySafe = true;
+              receiptPostcondition = { verified: false, summary: 'rejected_stale_observation' };
+            }
+          } else if (res.status === 'VERIFICATION_FAILED') {
+            status = 'VERIFICATION_FAILED';
+            error = res.errorCode || 'post_action_verification_failed';
+            receiptOutcome = 'OBSERVED_DIFFERENT';
+            receiptSideEffect = 'YES';
+            receiptRetrySafe = false;
+            receiptPostcondition = {
+              verified: false,
+              summary: res.verification?.summary || 'no_observable_change_detected',
+            };
+          } else if (!res.ok || res.status === 'FAILED') {
+            status = 'FAILED';
+            error = res.errorCode || 'noca_act_failed';
+            receiptOutcome = 'FAILED';
+            receiptSideEffect = 'NO';
+            receiptRetrySafe = false;
+          } else {
+            const hasVerifiedStep = Array.isArray(res.results) && res.results.some(
+              (r) => r?.verificationStatus === 'verified_expectation' || r?.verificationStatus === 'verified_execution',
+            );
+            const isVerified = Boolean(res.verification?.verified || hasVerifiedStep);
+            if (isVerified) {
+              status = 'VERIFIED';
+              receiptOutcome = 'OBSERVED_EXPECTED';
+              receiptSideEffect = 'YES';
+              receiptRetrySafe = false;
+              receiptPostcondition = {
+                verified: true,
+                summary: res.verification?.summary || 'verified_by_noca',
+              };
+            } else {
+              status = 'COMPLETED';
+              receiptOutcome = 'OK';
+              receiptSideEffect = 'YES';
+              receiptRetrySafe = false;
+              receiptPostcondition = {
+                verified: false,
+                summary: 'dispatched_without_post_verification',
+              };
+            }
+          }
+          receiptSummary = `maple_noca_act app=${resolvedApp || 'active'} (${res.completed || 0}/${res.total || 0}) -> ${status}`;
           data = res;
         }
       } else if (name === 'maple_freefall_inspect') {
@@ -1736,7 +2084,12 @@ function createUnifiedToolHub({
       status,
       durationMs,
       summary: receiptSummary || (error ? `${descriptor.name}: ${error}` : `${descriptor.name} (${descriptor.domain}) -> ${status}`),
-      error
+      error,
+      outcomeOverride: receiptOutcome,
+      sideEffectCommitted: receiptSideEffect,
+      retrySafe: receiptRetrySafe,
+      postcondition: receiptPostcondition,
+      evidence: receiptEvidence
     });
 
     return {
@@ -1762,7 +2115,47 @@ function createUnifiedToolHub({
     return null;
   }
 
+  function resolveNocaActApp(args = {}) {
+    const explicit = typeof args?.app === 'string' && args.app.trim() ? args.app.trim() : null;
+    if (explicit) return explicit;
+    const grant = (typeof nocaController?.getControlGrant === 'function' ? nocaController.getControlGrant() : null)
+      || (typeof freefallController?.getControlGrant === 'function' ? freefallController.getControlGrant() : null);
+    if (grant && Array.isArray(grant.apps) && grant.apps.length === 1 && grant.apps[0] !== '*') return grant.apps[0];
+    return null;
+  }
+
   function checkHttpUnifiedApproval({ toolName, clientId, args = {} } = {}) {
+    if (toolName === 'maple_noca_browser_navigate' || toolName === 'maple_noca_browser_act') {
+      if (!nocaBrowserController || typeof nocaBrowserController.checkControlGrant !== 'function') {
+        return { allowed: false, reason: 'noca_browser_controller_unavailable' };
+      }
+      const grant = nocaBrowserController.checkControlGrant({ clientId });
+      if (!grant || grant.allowed !== true) {
+        return grant || { allowed: false, reason: 'browser_control_grant_required' };
+      }
+      if (args?.url !== undefined && args?.url !== null && String(args.url).trim() !== '') {
+        if (typeof nocaBrowserController.assertBrowserActionAllowed === 'function') {
+          const urlCheck = nocaBrowserController.assertBrowserActionAllowed({
+            clientId,
+            ownerApproved: true,
+            action: toolName === 'maple_noca_browser_navigate' ? 'navigate' : args?.action,
+            url: args.url,
+          });
+          if (!urlCheck || urlCheck.allowed !== true) return urlCheck;
+        }
+      }
+      return grant;
+    }
+    if (toolName === 'maple_noca_act') {
+      const targetApp = resolveNocaActApp(isPlainObject(args) ? args : {});
+      if (nocaController && typeof nocaController.checkControlGrant === 'function') {
+        return nocaController.checkControlGrant({ clientId, app: targetApp });
+      }
+      if (freefallController && typeof freefallController.checkControlGrant === 'function') {
+        return freefallController.checkControlGrant({ clientId, app: targetApp });
+      }
+      return { allowed: false, reason: 'noca_controller_unavailable' };
+    }
     if (toolName === 'maple_freefall_act') {
       if (!freefallController || typeof freefallController.checkControlGrant !== 'function') {
         return { allowed: false, reason: 'freefall_controller_unavailable' };

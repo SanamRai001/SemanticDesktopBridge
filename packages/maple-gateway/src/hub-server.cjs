@@ -44,6 +44,7 @@ const { createEvolutionCapabilities } = require('./modules/f8/evolution-capabili
 const { createUnifiedToolHub } = require('./modules/ai-agent/unified-tool-hub.cjs');
 const { createFreefallController } = require('./adapters/freefall-bridge.cjs');
 const { createNocaDesktopController } = require('./adapters/noca-desktop-bridge.cjs');
+const { createNocaBrowserController } = require('./adapters/noca-browser-bridge.cjs');
 const { createMapleCodingAgent } = require('./modules/ai-agent/maple-coding-agent.cjs');
 const {
   createHubTokenStore,
@@ -323,6 +324,25 @@ async function main() {
   const freefallController = createFreefallController();
   const nocaController = createNocaDesktopController({
     controlGrantProvider: ({ app, clientId }) => freefallController.checkControlGrant({ app, clientId }),
+    controlGrantReader: () => freefallController.getControlGrant(),
+  });
+  const nocaBrowserController = createNocaBrowserController({
+    controlGrantProvider: ({ app, clientId }) => {
+      const candidates = [];
+      for (const c of [app, 'browser', 'chromium', 'chrome', 'msedge']) {
+        if (typeof c === 'string' && c.trim()) {
+          const norm = c.trim().toLowerCase();
+          if (!candidates.includes(norm)) candidates.push(norm);
+        }
+      }
+      let firstDenied = null;
+      for (const candidate of candidates) {
+        const chk = freefallController.checkControlGrant({ app: candidate, clientId });
+        if (chk && chk.allowed === true) return chk;
+        if (!firstDenied && chk) firstDenied = chk;
+      }
+      return firstDenied || freefallController.checkControlGrant({ app: candidates[0] || 'browser', clientId });
+    },
   });
   let controlAddr = null;
   let controlBootstrapFile = null;
@@ -395,6 +415,7 @@ async function main() {
       }
       try { await freefallController.close(); } catch {}
       try { await nocaController.close(); } catch {}
+      try { await nocaBrowserController.close(); } catch {}
       if (oauthGateway) {
         try { await oauthGateway.close(); } catch {}
       }
@@ -601,6 +622,7 @@ async function main() {
         outboundMcpManager,
         freefallController,
         nocaController,
+        nocaBrowserController,
         listDiscoveredRepos: () => {
           try {
             const inv = runtime.listDiscoveredRepos();
@@ -681,6 +703,7 @@ async function main() {
         workspaceGrantDispatcher: runtime.rankDispatcher,
         freefallController,
         nocaController,
+        nocaBrowserController,
         configStore,
         tunnelCredentialStore: createTunnelCredentialStore(),
         outboundMcpManager,

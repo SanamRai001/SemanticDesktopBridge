@@ -95,10 +95,24 @@ function parseToolReply(reply) {
   }
 
   const rawStatus = typeof payload.status === 'string' ? payload.status : null;
-  const reason = typeof payload.reason === 'string' ? payload.reason.slice(0, 120) : null;
+  const reason = typeof payload.reason === 'string'
+    ? payload.reason.slice(0, 120)
+    : (typeof payload.error === 'string' ? payload.error.slice(0, 120) : null);
+  const hasCleanupUnknown = payload.cleanupUnknown === true || payload.data?.cleanupUnknown === true;
 
-  if (rawStatus === 'UNKNOWN' || rawStatus === 'DISPATCHED_UNVERIFIED') {
-    return { category: 'UNCERTAIN', status: rawStatus, reason: reason || 'tool_outcome_unverified', payload };
+  if (
+    hasCleanupUnknown ||
+    rawStatus === 'UNKNOWN' ||
+    rawStatus === 'DISPATCHED_UNVERIFIED' ||
+    rawStatus === 'PARTIAL' ||
+    rawStatus === 'PARTIAL_FAILURE'
+  ) {
+    return {
+      category: 'UNCERTAIN',
+      status: rawStatus === 'DISPATCHED_UNVERIFIED' ? 'DISPATCHED_UNVERIFIED' : 'UNKNOWN',
+      reason: reason || (hasCleanupUnknown ? 'cleanup_unknown_requires_reconciliation' : 'tool_outcome_unverified'),
+      payload
+    };
   }
   if (rawStatus === 'DENIED') {
     return { category: 'DENIED', status: rawStatus, reason: reason || 'owner_declined', payload };
@@ -115,10 +129,13 @@ function parseToolReply(reply) {
   if (rawStatus === 'TIMED_OUT') {
     return { category: 'TIMEOUT', status: rawStatus, reason: reason || 'tool_timed_out', payload };
   }
+  if (rawStatus === 'STALE_OBSERVATION' || rawStatus === 'VERIFICATION_FAILED') {
+    return { category: 'FAILED', status: rawStatus, reason: reason || rawStatus.toLowerCase(), payload };
+  }
   if (rawStatus === 'FAILED') {
     return { category: 'FAILED', status: rawStatus, reason: reason || 'tool_failed', payload };
   }
-  if (['OK', 'VERIFIED', 'SUCCEEDED', 'OBSERVED', 'AVAILABLE', 'ACTIVE', 'REVOKED'].includes(rawStatus) && !isError) {
+  if (['OK', 'VERIFIED', 'SUCCEEDED', 'COMPLETED', 'OBSERVED', 'AVAILABLE', 'ACTIVE', 'REVOKED'].includes(rawStatus) && !isError) {
     return { category: 'SUCCEEDED', status: rawStatus, reason, payload };
   }
   if (['STARTING', 'RUNNING', 'STOPPING', 'QUEUED'].includes(rawStatus)) {
@@ -722,16 +739,35 @@ function createAgentLoop({
 
       if (receiptStore && typeof receiptStore.recordReceipt === 'function') {
         try {
+          const verificationObj = obs.payload?.data?.verification || obs.payload?.verification || null;
+          const postcondition = verificationObj && typeof verificationObj === 'object'
+            ? {
+                verified: Boolean(verificationObj.verified),
+                summary: String(verificationObj.summary || '')
+              }
+            : null;
           const outcomeMap = {
-            SUCCEEDED: 'OBSERVED_EXPECTED',
+            SUCCEEDED: (postcondition && postcondition.verified === false) || (step.tool === 'maple_noca_act' && obs.status === 'COMPLETED')
+              ? 'OK'
+              : 'OBSERVED_EXPECTED',
             DENIED: 'DENIED',
             BLOCKED: 'BLOCKED',
             APPROVAL_UNAVAILABLE: 'BLOCKED',
-            FAILED: 'FAILED',
+            FAILED: obs.status === 'VERIFICATION_FAILED' ? 'OBSERVED_DIFFERENT' : 'FAILED',
             TIMEOUT: step.riskRank >= 2 ? 'UNKNOWN' : 'FAILED',
             UNCERTAIN: 'UNKNOWN',
             CANCELLED: 'CANCELLED'
           };
+          const safeArgsSummary = typeof step.tool === 'string' && /^(?:maple_noca_|maple_freefall_)/.test(step.tool)
+            ? null
+            : (step.args || null);
+          const verificationFailedDispatched = obs.status === 'VERIFICATION_FAILED' && (
+            Number(obs.payload?.data?.completed || 0) > 0
+            || Boolean(obs.payload?.data?.successorStateId)
+          );
+          const sideEffectCommitted = obs.category === 'UNCERTAIN'
+            ? 'UNKNOWN'
+            : (verificationFailedDispatched ? 'YES' : undefined);
           receiptStore.recordReceipt({
             clientId: ownerCtx.requesterClientId || ownerCtx.ownerClientId || 'owner-control-center',
             taskId,
@@ -740,9 +776,11 @@ function createAgentLoop({
             capability: step.capability || null,
             riskRank: step.riskRank ?? 1,
             outcome: outcomeMap[obs.category] || 'UNKNOWN',
+            sideEffectCommitted,
+            postcondition,
             reason: obs.reason || null,
             summary: `${step.title}: ${obs.status || obs.category}`,
-            argsSummary: step.args || null,
+            argsSummary: safeArgsSummary,
             evidence: { jobId: obs.jobId || null, status: obs.status || null },
             retrySafe: step.riskRank < 2
           });

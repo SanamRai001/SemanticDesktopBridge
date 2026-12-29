@@ -1765,6 +1765,8 @@ function createGatewayRuntime({
           'maple_freefall_act',
           'maple_freefall_open_app',
           'maple_noca_act',
+          'maple_noca_browser_navigate',
+          'maple_noca_browser_act',
           'maple_media_control',
           'maple_personal_set_today',
           'maple_personal_upsert_task',

@@ -263,6 +263,7 @@ function createControlApiServer({
   workspaceGrantDispatcher = null,
   freefallController = null,
   nocaController = null,
+  nocaBrowserController = null,
   configStore = null,
   tunnelCredentialStore = null,
   outboundMcpManager = null,
@@ -2709,21 +2710,239 @@ function createControlApiServer({
         return;
       }
       try {
+        const clientId = typeof body.clientId === 'string' && body.clientId.trim()
+          ? body.clientId.trim()
+          : null;
         const result = await nocaController.act({
           app: body.app || null,
           stateId: body.stateId || null,
           rootId: body.rootId || null,
           actions: Array.isArray(body.actions) ? body.actions : [],
           stopOnError: body.stopOnError !== false,
+          idempotency_key: body.idempotency_key ?? body.idempotencyKey ?? undefined,
+          expect: body.expect ?? undefined,
+          deadline_ms: body.deadline_ms ?? body.deadlineMs ?? undefined,
+          verifyAfter: body.verifyAfter === true,
+          clientId,
+          ownerApproved: !clientId,
         });
         recordControlAudit({
           action: 'control_noca_act',
           decision: result.status === 'DENIED' ? 'DENY' : 'ALLOW',
-          reason: `app=${body.app || 'active'} ${result.completed}/${result.total}`,
+          reason: `app=${body.app || 'active'} ${result.completed}/${result.total} status=${result.status}`,
         });
-        sendJson(res, result.status === 'DENIED' ? 403 : 200, result);
+        const httpStatus = result.status === 'DENIED'
+          ? 403
+          : (result.staleObservation === true && (result.completed || 0) === 0 ? 409 : 200);
+        sendJson(res, httpStatus, result);
       } catch (err) {
-        sendJson(res, 500, { ok: false, error: err?.message || 'noca_act_failed' });
+        const msg = err?.message || 'noca_act_failed';
+        const code = (
+          msg === 'invalid_idempotency_key'
+          || msg === 'mixed_expectation_placement'
+          || msg === 'invalid_deadline_ms'
+          || msg === 'invalid_expectation'
+          || msg === 'noca_actions_required'
+          || msg === 'noca_too_many_actions'
+          || msg === 'hotkey_keys_required'
+          || msg.startsWith('unsupported_noca_action:')
+        ) ? 400 : 500;
+        sendJson(res, code, { ok: false, error: msg });
+      }
+      return;
+    }
+
+    // 7e. NVIDIA NOCA Browser Controller (loopback HTTPS, Chromium/CDP on 127.0.0.1:8001).
+    if (p === '/api/v1/noca-browser/status') {
+      if (method !== 'GET') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET' });
+        return;
+      }
+      if (!nocaBrowserController) {
+        sendJson(res, 503, { ok: false, error: 'noca_browser_controller_unavailable' });
+        return;
+      }
+      const st = await nocaBrowserController.getStatus();
+      sendJson(res, 200, { ok: true, ...st });
+      return;
+    }
+
+    if (p === '/api/v1/noca-browser/start') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+      if (!nocaBrowserController) {
+        sendJson(res, 503, { ok: false, error: 'noca_browser_controller_unavailable' });
+        return;
+      }
+      let body = {};
+      try { body = await readBoundedJson(req, maxBodyBytes); } catch (err) {
+        sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
+        return;
+      }
+      try {
+        const st = await nocaBrowserController.start({
+          targetPort: body.port,
+          headless: typeof body.headless === 'boolean' ? body.headless : null,
+        });
+        recordControlAudit({ action: 'control_noca_browser_start', decision: 'ALLOW', reason: `port=${st.port}` });
+        sendJson(res, 200, { ok: true, ...st });
+      } catch (err) {
+        const msg = err?.message || 'noca_browser_start_failed';
+        sendJson(res, msg === 'invalid_noca_browser_port' ? 400 : 500, { ok: false, error: msg });
+      }
+      return;
+    }
+
+    if (p === '/api/v1/noca-browser/stop') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+      if (!nocaBrowserController) {
+        sendJson(res, 503, { ok: false, error: 'noca_browser_controller_unavailable' });
+        return;
+      }
+      const stopped = await nocaBrowserController.stop();
+      recordControlAudit({ action: 'control_noca_browser_stop', decision: 'ALLOW', reason: 'owner_stopped' });
+      sendJson(res, 200, { ok: true, ...stopped });
+      return;
+    }
+
+    if (p === '/api/v1/noca-browser/navigate') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+      if (!nocaBrowserController) {
+        sendJson(res, 503, { ok: false, error: 'noca_browser_controller_unavailable' });
+        return;
+      }
+      let body = {};
+      try { body = await readBoundedJson(req, maxBodyBytes); } catch (err) {
+        sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
+        return;
+      }
+      try {
+        const clientId = typeof body.clientId === 'string' && body.clientId.trim() ? body.clientId.trim() : null;
+        const result = await nocaBrowserController.navigate({
+          url: body.url,
+          sessionId: typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : null,
+          includeState: body.includeState !== false,
+          clientId,
+          ownerApproved: !clientId,
+        });
+        recordControlAudit({
+          action: 'control_noca_browser_navigate',
+          decision: result.status === 'DENIED' ? 'DENY' : 'ALLOW',
+          reason: result.ok ? `session=${result.sessionId || 'none'}` : (result.reason || result.errorCode || 'failed'),
+        });
+        const httpStatus = result.reason === 'blocked_browser_url_scheme'
+          ? 400
+          : (result.status === 'DENIED' ? 403 : 200);
+        sendJson(res, httpStatus, result);
+      } catch (err) {
+        const msg = err?.message || 'noca_browser_navigate_failed';
+        sendJson(res, 400, { ok: false, error: msg });
+      }
+      return;
+    }
+
+    if (p === '/api/v1/noca-browser/tabs') {
+      if (method !== 'GET' && method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET, POST' });
+        return;
+      }
+      if (!nocaBrowserController) {
+        sendJson(res, 503, { ok: false, error: 'noca_browser_controller_unavailable' });
+        return;
+      }
+      let body = {};
+      if (method === 'POST') {
+        try { body = await readBoundedJson(req, maxBodyBytes); } catch (err) {
+          sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
+          return;
+        }
+      }
+      try {
+        const clientId = typeof body.clientId === 'string' && body.clientId.trim() ? body.clientId.trim() : null;
+        const tabAction = method === 'GET' ? 'list' : (body.action || 'list');
+        const result = await nocaBrowserController.tabs({
+          action: tabAction,
+          sessionId: typeof body.sessionId === 'string' && body.sessionId.trim()
+            ? body.sessionId.trim()
+            : (urlObj.searchParams.get('sessionId') || null),
+          url: body.url || null,
+          targetId: body.targetId || null,
+          clientId,
+          ownerApproved: !clientId,
+        });
+        const httpStatus = result.reason === 'blocked_browser_url_scheme'
+          ? 400
+          : (result.status === 'DENIED' ? 403 : 200);
+        sendJson(res, httpStatus, result);
+      } catch (err) {
+        const msg = err?.message || 'noca_browser_tabs_failed';
+        const code = (
+          msg === 'noca_browser_target_id_required'
+          || msg.startsWith('unsupported_noca_browser_tab_action:')
+        ) ? 400 : 500;
+        sendJson(res, code, { ok: false, error: msg });
+      }
+      return;
+    }
+
+    if (p === '/api/v1/noca-browser/act') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+      if (!nocaBrowserController) {
+        sendJson(res, 503, { ok: false, error: 'noca_browser_controller_unavailable' });
+        return;
+      }
+      let body = {};
+      try { body = await readBoundedJson(req, maxBodyBytes); } catch (err) {
+        sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
+        return;
+      }
+      try {
+        const clientId = typeof body.clientId === 'string' && body.clientId.trim() ? body.clientId.trim() : null;
+        const result = await nocaBrowserController.act({
+          action: body.action,
+          sessionId: typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : null,
+          index: body.index ?? null,
+          text: body.text ?? null,
+          x: body.x ?? null,
+          y: body.y ?? null,
+          optionIndex: body.optionIndex ?? null,
+          targetId: body.targetId ?? null,
+          url: body.url ?? null,
+          includeScreenshot: body.includeScreenshot === true,
+          clientId,
+          ownerApproved: !clientId,
+        });
+        recordControlAudit({
+          action: 'control_noca_browser_act',
+          decision: result.status === 'DENIED' ? 'DENY' : 'ALLOW',
+          reason: `action=${String(body.action || 'unknown')} status=${result.ok ? 'OK' : (result.status || 'FAILED')}`,
+        });
+        const httpStatus = result.reason === 'blocked_browser_url_scheme'
+          ? 400
+          : (result.status === 'DENIED' ? 403 : 200);
+        sendJson(res, httpStatus, result);
+      } catch (err) {
+        const msg = err?.message || 'noca_browser_act_failed';
+        const code = (
+          msg === 'noca_browser_action_required'
+          || msg === 'noca_browser_element_index_required'
+          || msg === 'noca_browser_text_required'
+          || msg === 'noca_browser_option_index_required'
+          || msg === 'noca_browser_target_id_required'
+          || msg.startsWith('unsupported_noca_browser_action:')
+        ) ? 400 : 500;
+        sendJson(res, code, { ok: false, error: msg });
       }
       return;
     }

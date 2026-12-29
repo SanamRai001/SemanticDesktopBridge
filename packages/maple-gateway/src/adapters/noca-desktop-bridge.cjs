@@ -16,6 +16,42 @@ const {
 
 const DEFAULT_NOCA_PORT = 18000;
 const LOOPBACK_HOST = '127.0.0.1';
+const SUPPORTED_ACTION_TYPES = new Set([
+  'click',
+  'move',
+  'drag',
+  'scroll',
+  'type',
+  'key',
+  'hotkey',
+]);
+const STALE_OBSERVATION_CODES = new Set([
+  'state_stale',
+  'state_expired',
+  'state_not_found',
+  'visual_target_stale',
+  'visual_target_occluded',
+  'visual_geometry_changed',
+  'visual_focus_precondition_failed',
+  'target_gone',
+  'root_gone',
+  'root_not_found',
+  'native_look_stale',
+  'wrong_service_instance',
+]);
+const CLEANUP_SEVERITY = {
+  not_needed: 0,
+  completed: 1,
+  partial: 2,
+  failed: 3,
+  unknown: 4,
+};
+
+function worstCleanupStatus(a, b) {
+  const normA = typeof a === 'string' && Object.hasOwn(CLEANUP_SEVERITY, a) ? a : 'unknown';
+  const normB = typeof b === 'string' && Object.hasOwn(CLEANUP_SEVERITY, b) ? b : 'unknown';
+  return CLEANUP_SEVERITY[normA] >= CLEANUP_SEVERITY[normB] ? normA : normB;
+}
 
 function resolveNocaPackageDir() {
   return path.resolve(__dirname, '..', '..', '..', 'maple-noca-desktop');
@@ -159,6 +195,7 @@ function createNocaDesktopController({
   runtimeDir = resolveRuntimeDir(),
   defaultPort = Number(process.env.MAPLE_NOCA_PORT) || DEFAULT_NOCA_PORT,
   controlGrantProvider = null,
+  controlGrantReader = null,
 } = {}) {
   let proc = null;
   let port = defaultPort;
@@ -167,6 +204,8 @@ function createNocaDesktopController({
   let lastError = null;
   let startPromise = null;
   let lastStderr = '';
+  let stopEpoch = 0;
+  let readySleepCancel = null;
 
   function getCreds() {
     if (!creds) creds = ensureTlsAndToken(runtimeDir);
@@ -219,23 +258,43 @@ function createNocaDesktopController({
     });
   }
 
-  async function waitUntilReady(timeoutMs = 20000) {
+  async function waitUntilReady(timeoutMs = 20000, child = proc, startEpoch = stopEpoch) {
     const deadline = Date.now() + timeoutMs;
     let lastProbeErr = null;
     while (Date.now() < deadline) {
-      if (proc && proc.exitCode !== null) {
-        throw new Error(`noca_exited_early:${proc.exitCode}:${lastStderr.slice(-300)}`);
+      if (stopEpoch !== startEpoch) {
+        throw new Error('noca_stopped_during_start');
+      }
+      if (!child || proc !== child || child.exitCode !== null) {
+        throw new Error(`noca_exited_early:${child?.exitCode}:${lastStderr.slice(-300)}`);
       }
       try {
         const res = await requestJson('GET', '/health/ready', null, { timeoutMs: 4000 });
+        if (stopEpoch !== startEpoch) {
+          throw new Error('noca_stopped_during_start');
+        }
         if (res.ok && res.data?.data?.ready) {
           return res.data.data;
         }
         lastProbeErr = `ready_false_${res.status}`;
       } catch (err) {
+        if (stopEpoch !== startEpoch) {
+          throw new Error('noca_stopped_during_start');
+        }
         lastProbeErr = err?.message || 'probe_failed';
       }
-      await new Promise((r) => setTimeout(r, 400));
+      await new Promise((resolve) => {
+        const t = setTimeout(() => {
+          readySleepCancel = null;
+          resolve();
+        }, 400);
+        t.unref?.();
+        readySleepCancel = () => {
+          clearTimeout(t);
+          readySleepCancel = null;
+          resolve();
+        };
+      });
     }
     throw new Error(`noca_ready_timeout:${lastProbeErr || 'unknown'}`);
   }
@@ -253,6 +312,7 @@ function createNocaDesktopController({
     startPromise = (async () => {
       try {
         if (proc && proc.exitCode === null) await stop();
+        const startEpoch = stopEpoch;
         port = p;
         lastError = null;
         lastStderr = '';
@@ -272,6 +332,7 @@ function createNocaDesktopController({
             NOCA_SERVICE_TLS_CERT_FILE: c.certFile,
             NOCA_SERVICE_TLS_KEY_FILE: c.keyFile,
             NOCA_SERVICE_AUTH_TOKEN_FILE: c.tokenFile,
+            NOCA_SERVICE_AUTH_PUBLIC_DOCS: 'false',
           },
         });
         proc = child;
@@ -284,13 +345,15 @@ function createNocaDesktopController({
             proc = null;
             if (code && code !== 0) lastError = `exit_${code}`;
           }
+          if (readySleepCancel) readySleepCancel();
         });
         child.on('error', (err) => {
           lastError = err?.message || 'spawn_error';
           if (proc === child) proc = null;
+          if (readySleepCancel) readySleepCancel();
         });
 
-        await waitUntilReady(25000);
+        await waitUntilReady(25000, child, startEpoch);
         return getStatus();
       } catch (err) {
         lastError = err?.message || 'noca_start_failed';
@@ -308,9 +371,14 @@ function createNocaDesktopController({
   }
 
   async function stop() {
-    if (!proc) return { stopped: true, wasRunning: false };
+    stopEpoch += 1;
+    if (!proc) {
+      if (readySleepCancel) readySleepCancel();
+      return { stopped: true, wasRunning: false };
+    }
     const child = proc;
     proc = null;
+    if (readySleepCancel) readySleepCancel();
     await new Promise((resolve) => {
       let settled = false;
       const done = () => {
@@ -318,9 +386,14 @@ function createNocaDesktopController({
         settled = true;
         resolve();
       };
+      if (child.exitCode !== null) {
+        done();
+        return;
+      }
       child.once('exit', done);
       try { child.kill(); } catch { done(); }
-      setTimeout(done, 3000);
+      const t = setTimeout(done, 3000);
+      t.unref?.();
     });
     return { stopped: true, wasRunning: true };
   }
@@ -334,14 +407,22 @@ function createNocaDesktopController({
     let ready = false;
     let components = [];
     let serviceInstanceId = null;
+    let cleanupUnknown = false;
     try {
       const res = await requestJson('GET', '/health/ready', null, { timeoutMs: 2500 });
-      if (res.ok && res.data?.ok) {
-        ready = Boolean(res.data.data?.ready);
-        components = Array.isArray(res.data.data?.components)
-          ? res.data.data.components.map((c) => ({ name: c.name, status: c.status }))
+      if ((res.status === 200 || res.status === 503) && res.data?.data) {
+        const readyData = res.data.data;
+        ready = Boolean(res.ok && readyData.ready);
+        cleanupUnknown = Boolean(readyData.cleanup_unknown);
+        components = Array.isArray(readyData.components)
+          ? readyData.components.map((c) => ({
+              name: c.name,
+              status: c.status,
+              ...(c.code ? { code: c.code } : {}),
+              ...(c.message ? { message: c.message } : {}),
+            }))
           : [];
-        serviceInstanceId = res.data.data?.service_instance_id || null;
+        serviceInstanceId = readyData.service_instance_id || null;
       }
     } catch {
       ready = false;
@@ -356,6 +437,7 @@ function createNocaDesktopController({
       ready,
       startedAt,
       serviceInstanceId,
+      cleanupUnknown,
       components,
       lastError,
       capabilities: [
@@ -426,19 +508,23 @@ function createNocaDesktopController({
     }
     const state = res.data.data?.state || {};
     const header = state.header || {};
-    const payload = state.payload || state.image || null;
+    const image = state.image || state.payload || null;
+    const geometry = state.geometry || null;
     const out = {
       backend: 'noca',
       stateId: header.state_id || null,
       root,
       capturedAt: header.captured_at || header.created_at || null,
       expiresAt: header.expires_at || null,
-      width: payload?.width || state.width || root.bounds?.width || null,
-      height: payload?.height || state.height || root.bounds?.height || null,
-      mimeType: payload?.mime_type || state.mime_type || 'image/png',
+      width: geometry?.image_width_px || image?.width || state.width || root.bounds?.width || null,
+      height: geometry?.image_height_px || image?.height || state.height || root.bounds?.height || null,
+      mimeType: image?.media_type || image?.mime_type || state.mime_type || 'image/png',
+      sha256: image?.sha256 || state.sha256 || null,
+      artifactId: image?.artifact_id || null,
     };
-    if (includeBase64 && (payload?.data_base64 || state.image_base64 || payload?.base64)) {
-      out.imageBase64 = payload?.data_base64 || state.image_base64 || payload?.base64;
+    const b64 = image?.base64 || image?.data_base64 || state.image_base64 || null;
+    if (includeBase64 && b64) {
+      out.imageBase64 = b64;
     }
     return out;
   }
@@ -468,55 +554,119 @@ function createNocaDesktopController({
     };
   }
 
-  function assertActionAllowed({ app = null, clientId = null } = {}) {
+  function getControlGrant() {
+    if (typeof controlGrantReader === 'function') {
+      return controlGrantReader();
+    }
+    return null;
+  }
+
+  function checkControlGrant({ clientId = null, app = null } = {}) {
     const stem = normalizeAppStem(app || '');
     if (stem && (isBlockedPasswordApp(stem) || isBlockedInteractiveApp(stem))) {
       return { allowed: false, reason: 'blocked_interactive_app' };
     }
-    if (typeof controlGrantProvider === 'function') {
-      const check = controlGrantProvider({ app: stem || app, clientId });
-      if (check && check.allowed === false) return check;
+    if (typeof controlGrantProvider !== 'function') {
+      return { allowed: false, reason: 'noca_rank3_grant_required' };
     }
-    return { allowed: true, reason: 'allowed' };
+    const check = controlGrantProvider({ app: stem || app, clientId });
+    if (!check || check.allowed !== true) {
+      return check && typeof check === 'object' ? check : { allowed: false, reason: 'noca_rank3_grant_required' };
+    }
+    return check;
   }
 
-  async function executeSingleAction(action, stateId, timeoutMs) {
+  function assertActionAllowed({ app = null, clientId = null, ownerApproved = false } = {}) {
+    const stem = normalizeAppStem(app || '');
+    if (stem && (isBlockedPasswordApp(stem) || isBlockedInteractiveApp(stem))) {
+      return { allowed: false, reason: 'blocked_interactive_app' };
+    }
+    if (ownerApproved === true) {
+      return { allowed: true, reason: 'owner_approved' };
+    }
+    return checkControlGrant({ app: stem || app, clientId });
+  }
+
+  async function executeSingleAction(
+    action,
+    stateId,
+    timeoutMs,
+    { idempotencyKey = null, expect = null, deadlineMs = null } = {},
+  ) {
     const type = String(action?.type || '').toLowerCase();
     const targetRef = typeof action?.ref === 'string' ? { ref: action.ref } : null;
     const focusedTarget = { focused: true };
+    const extras = {};
+    if (idempotencyKey) extras.idempotency_key = idempotencyKey;
+    if (deadlineMs !== null && deadlineMs !== undefined) extras.deadline_ms = deadlineMs;
+    if (expect) extras.expect = expect;
 
     if (type === 'click') {
-      const target = targetRef || { point: { x: Math.round(Number(action.x)), y: Math.round(Number(action.y)) } };
+      const target = targetRef || {
+        point: {
+          space: action.space || 'desktop_px',
+          x: Math.round(Number(action.x)),
+          y: Math.round(Number(action.y)),
+        },
+      };
       return requestJson('POST', '/mouse/click', {
         state_id: stateId,
         target,
         button: action.button || 'left',
         count: Math.min(Math.max(Number(action.count) || 1, 1), 3),
+        ...extras,
       }, { timeoutMs });
     }
     if (type === 'move') {
       return requestJson('POST', '/mouse/moveTo', {
         state_id: stateId,
-        target: targetRef || { point: { x: Math.round(Number(action.x)), y: Math.round(Number(action.y)) } },
+        target: targetRef || {
+          point: {
+            space: action.space || 'desktop_px',
+            x: Math.round(Number(action.x)),
+            y: Math.round(Number(action.y)),
+          },
+        },
         duration_ms: Math.min(Math.max(Number(action.duration_ms) || 100, 0), 2000),
+        ...extras,
       }, { timeoutMs });
     }
     if (type === 'drag') {
       return requestJson('POST', '/mouse/drag', {
         state_id: stateId,
-        from: { point: { x: Math.round(Number(action.fromX ?? action.x)), y: Math.round(Number(action.fromY ?? action.y)) } },
-        to: { point: { x: Math.round(Number(action.toX)), y: Math.round(Number(action.toY)) } },
+        from: {
+          point: {
+            space: action.fromSpace || action.space || 'desktop_px',
+            x: Math.round(Number(action.fromX ?? action.x)),
+            y: Math.round(Number(action.fromY ?? action.y)),
+          },
+        },
+        to: {
+          point: {
+            space: action.toSpace || action.space || 'desktop_px',
+            x: Math.round(Number(action.toX)),
+            y: Math.round(Number(action.toY)),
+          },
+        },
         button: action.button || 'left',
         duration_ms: Math.min(Math.max(Number(action.duration_ms) || 250, 50), 3000),
         steps: Math.min(Math.max(Number(action.steps) || 12, 2), 60),
+        ...extras,
       }, { timeoutMs });
     }
     if (type === 'scroll') {
       return requestJson('POST', '/mouse/scroll', {
         state_id: stateId,
-        target: targetRef || { point: { x: Math.round(Number(action.x || 0)), y: Math.round(Number(action.y || 0)) } },
+        target: targetRef || {
+          point: {
+            space: action.space || 'desktop_px',
+            x: Math.round(Number(action.x || 0)),
+            y: Math.round(Number(action.y || 0)),
+          },
+        },
         direction: action.direction || 'down',
         amount: Math.min(Math.max(Number(action.amount) || 3, 1), 20),
+        ...extras,
       }, { timeoutMs });
     }
     if (type === 'type') {
@@ -525,6 +675,7 @@ function createNocaDesktopController({
         target: targetRef || focusedTarget,
         text: String(action.text || ''),
         replace: Boolean(action.replace),
+        ...extras,
       }, { timeoutMs });
     }
     if (type === 'key') {
@@ -533,6 +684,7 @@ function createNocaDesktopController({
         target: focusedTarget,
         key: String(action.key || ''),
         presses: Math.min(Math.max(Number(action.presses) || 1, 1), 10),
+        ...extras,
       }, { timeoutMs });
     }
     if (type === 'hotkey') {
@@ -544,9 +696,78 @@ function createNocaDesktopController({
         state_id: stateId,
         target: focusedTarget,
         keys,
+        ...extras,
       }, { timeoutMs });
     }
     throw new Error(`unsupported_noca_action:${type}`);
+  }
+
+  async function captureVerificationObservation({
+    rootId = null,
+    app = null,
+    includeSemantic = false,
+    requireSemantic = false,
+  } = {}) {
+    const winRes = await listWindows({ app });
+    const roots = Array.isArray(winRes?.roots) ? winRes.roots : [];
+    const matchedRoot = (rootId ? roots.find((r) => r.root_id === rootId) : null)
+      || roots.find((r) => r.focused)
+      || roots[0]
+      || null;
+    const observedRootId = matchedRoot?.root_id || rootId || null;
+
+    const shot = await screenshot({ rootId: observedRootId, app, includeBase64: false });
+    const effectiveRoot = shot?.root || matchedRoot;
+    const title = shot?.root?.title ?? matchedRoot?.title ?? null;
+    const screenshotSha256 = shot?.sha256 || null;
+    const screenshotStateId = shot?.stateId || null;
+
+    let nodeDigest = null;
+    let semanticStateId = null;
+    const supportsSemantic = !Array.isArray(effectiveRoot?.capabilities)
+      || effectiveRoot.capabilities.includes('semantic_observe');
+    if (includeSemantic && (requireSemantic || supportsSemantic)) {
+      const runSnapshot = async () => {
+        const snap = await snapshot({
+          rootId: shot?.root?.root_id || observedRootId,
+          app,
+          detail: 'controls_only',
+          maxNodes: 80,
+        });
+        semanticStateId = snap?.stateId || null;
+        const compactNodes = Array.isArray(snap?.nodes)
+          ? snap.nodes.slice(0, 80).map((n) => ({
+              ref: n.ref || null,
+              role: n.role || null,
+              name: n.name || null,
+              value: n.value ?? null,
+              states: Array.isArray(n.states) ? n.states : [],
+            }))
+          : [];
+        if (compactNodes.length > 0) {
+          nodeDigest = crypto.createHash('sha256').update(JSON.stringify(compactNodes), 'utf8').digest('hex');
+        }
+      };
+      if (requireSemantic) {
+        await runSnapshot();
+      } else {
+        try {
+          await runSnapshot();
+        } catch {
+          // Best-effort semantic observation when no semantic refs were used.
+        }
+      }
+    }
+
+    return {
+      rootId: shot?.root?.root_id || observedRootId,
+      title,
+      screenshotSha256,
+      screenshotStateId,
+      nodeDigest,
+      semanticStateId,
+      afterStateId: screenshotStateId || semanticStateId || null,
+    };
   }
 
   async function act({
@@ -555,8 +776,15 @@ function createNocaDesktopController({
     app = null,
     actions = [],
     clientId = null,
+    ownerApproved = false,
     stopOnError = true,
     timeoutMs = 15000,
+    idempotency_key = undefined,
+    idempotencyKey = undefined,
+    expect = undefined,
+    deadline_ms = undefined,
+    deadlineMs = undefined,
+    verifyAfter = false,
   } = {}) {
     if (!Array.isArray(actions) || actions.length === 0) {
       throw new Error('noca_actions_required');
@@ -564,56 +792,457 @@ function createNocaDesktopController({
     if (actions.length > 20) {
       throw new Error('noca_too_many_actions');
     }
-    const auth = assertActionAllowed({ app, clientId });
+
+    const rawIdemKey = idempotency_key !== undefined ? idempotency_key : idempotencyKey;
+    let normalizedIdemKey = null;
+    if (rawIdemKey !== undefined && rawIdemKey !== null) {
+      if (typeof rawIdemKey !== 'string' || rawIdemKey.trim().length === 0 || rawIdemKey.length > 128) {
+        throw new Error('invalid_idempotency_key');
+      }
+      normalizedIdemKey = rawIdemKey;
+    }
+
+    const hasTopExpect = expect !== undefined && expect !== null;
+    const hasStepExpect = actions.some((a) => a && typeof a === 'object' && a.expect !== undefined && a.expect !== null);
+    if (hasTopExpect && hasStepExpect) {
+      throw new Error('mixed_expectation_placement');
+    }
+    if (hasTopExpect && (typeof expect !== 'object' || Array.isArray(expect))) {
+      throw new Error('invalid_expectation');
+    }
+
+    const rawDeadline = deadline_ms !== undefined ? deadline_ms : deadlineMs;
+    let clampedDeadlineMs = null;
+    if (rawDeadline !== undefined && rawDeadline !== null) {
+      const numDeadline = Number(rawDeadline);
+      if (!Number.isFinite(numDeadline)) {
+        throw new Error('invalid_deadline_ms');
+      }
+      clampedDeadlineMs = Math.min(120000, Math.max(100, Math.floor(numDeadline)));
+    }
+
+    for (const action of actions) {
+      const type = String(action?.type || '').toLowerCase();
+      if (!SUPPORTED_ACTION_TYPES.has(type)) {
+        throw new Error(`unsupported_noca_action:${type}`);
+      }
+      if (type === 'hotkey') {
+        const keys = Array.isArray(action.keys)
+          ? action.keys.map((k) => String(k).trim().toLowerCase()).filter(Boolean)
+          : [];
+        if (!keys.length) throw new Error('hotkey_keys_required');
+      }
+    }
+
+    const auth = assertActionAllowed({ app, clientId, ownerApproved });
     if (!auth.allowed) {
-      return { ok: false, status: 'DENIED', reason: auth.reason, completed: 0, total: actions.length, results: [] };
+      return {
+        ok: false,
+        backend: 'noca',
+        status: 'DENIED',
+        reason: auth.reason,
+        errorCode: auth.reason,
+        nocaErrorCode: null,
+        completed: 0,
+        total: actions.length,
+        stateId: stateId || null,
+        successorStateId: null,
+        replayedResult: false,
+        staleObservation: false,
+        cleanupUnknown: false,
+        cleanupStatus: 'not_needed',
+        results: [],
+      };
     }
     await ensureReady();
 
+    const wantVerifyAfter = verifyAfter === true;
+    const hasSemanticRef = actions.some((a) => typeof a?.ref === 'string');
+    const includeSemanticObs = Boolean(hasSemanticRef || rootId);
+    let preObs = null;
+    if (wantVerifyAfter) {
+      try {
+        preObs = await captureVerificationObservation({
+          rootId,
+          app,
+          includeSemantic: includeSemanticObs,
+          requireSemantic: hasSemanticRef,
+        });
+      } catch (err) {
+        if (err?.message === 'blocked_interactive_app') {
+          return {
+            ok: false,
+            backend: 'noca',
+            status: 'DENIED',
+            reason: 'blocked_interactive_app',
+            errorCode: 'blocked_interactive_app',
+            nocaErrorCode: null,
+            completed: 0,
+            total: actions.length,
+            stateId: stateId || null,
+            successorStateId: null,
+            replayedResult: false,
+            staleObservation: false,
+            cleanupUnknown: false,
+            cleanupStatus: 'not_needed',
+            results: [],
+          };
+        }
+        return {
+          ok: false,
+          backend: 'noca',
+          status: 'VERIFICATION_FAILED',
+          reason: err?.message || 'post_action_observation_failed',
+          errorCode: 'post_action_observation_failed',
+          nocaErrorCode: null,
+          completed: 0,
+          total: actions.length,
+          stateId: stateId || null,
+          successorStateId: null,
+          replayedResult: false,
+          staleObservation: false,
+          cleanupUnknown: false,
+          cleanupStatus: 'not_needed',
+          verification: {
+            requested: true,
+            verified: false,
+            changed: false,
+            afterStateId: null,
+            titleChanged: false,
+            screenshotChanged: false,
+            semanticChanged: false,
+            beforeTitle: null,
+            afterTitle: null,
+            beforeScreenshotSha256: null,
+            afterScreenshotSha256: null,
+            summary: 'pre_action_observation_failed',
+          },
+          results: [],
+        };
+      }
+    }
+
     let currentStateId = stateId;
+    if (!currentStateId && preObs) {
+      currentStateId = hasSemanticRef ? preObs.semanticStateId : preObs.screenshotStateId;
+    }
     if (!currentStateId) {
-      const hasSemanticRef = actions.some((a) => typeof a?.ref === 'string');
-      if (hasSemanticRef) {
-        const snap = await snapshot({ rootId, app });
-        currentStateId = snap.stateId;
-      } else {
-        const shot = await screenshot({ rootId, app });
-        currentStateId = shot.stateId;
+      try {
+        if (hasSemanticRef) {
+          const snap = await snapshot({ rootId, app });
+          currentStateId = snap.stateId;
+        } else {
+          const shot = await screenshot({ rootId, app });
+          currentStateId = shot.stateId;
+        }
+      } catch (err) {
+        if (err?.message === 'blocked_interactive_app') {
+          return {
+            ok: false,
+            backend: 'noca',
+            status: 'DENIED',
+            reason: 'blocked_interactive_app',
+            errorCode: 'blocked_interactive_app',
+            nocaErrorCode: null,
+            completed: 0,
+            total: actions.length,
+            stateId: null,
+            successorStateId: null,
+            replayedResult: false,
+            staleObservation: false,
+            cleanupUnknown: false,
+            cleanupStatus: 'not_needed',
+            results: [],
+          };
+        }
+        throw err;
       }
     }
     if (!currentStateId) {
       throw new Error('noca_missing_state_id');
     }
 
+    const batchStartMs = Date.now();
     const results = [];
     let completed = 0;
-    for (const action of actions) {
-      const res = await executeSingleAction(action, currentStateId, timeoutMs);
-      const ok = Boolean(res.ok && res.data?.ok);
-      if (ok) {
-        completed += 1;
-        const nextStateId = res.data?.data?.successor_state?.header?.state_id
-          || res.data?.data?.state?.header?.state_id
-          || null;
-        if (nextStateId) currentStateId = nextStateId;
+    let lastSuccessorStateId = null;
+    let replayedResult = false;
+    let overallStaleObservation = false;
+    let overallCleanupUnknown = false;
+    let overallExecutionUnknown = false;
+    let overallCleanupStatus = 'not_needed';
+    let firstErrorCode = null;
+    let firstNocaErrorCode = null;
+    let firstRetryable = null;
+
+    for (let idx = 0; idx < actions.length; idx += 1) {
+      const action = actions[idx];
+      const stepIdemKey = normalizedIdemKey
+        ? (actions.length === 1
+            ? normalizedIdemKey
+            : (normalizedIdemKey.length <= 118
+                ? `${normalizedIdemKey}#${idx}`
+                : `${normalizedIdemKey.slice(0, 100)}#${crypto.createHash('sha256').update(normalizedIdemKey, 'utf8').digest('hex').slice(0, 16)}#${idx}`))
+        : null;
+      const stepExpect = hasTopExpect
+        ? (idx === actions.length - 1 ? expect : null)
+        : (action && typeof action === 'object' && action.expect ? action.expect : null);
+      const remainingDeadline = clampedDeadlineMs !== null
+        ? Math.max(100, clampedDeadlineMs - (Date.now() - batchStartMs))
+        : null;
+
+      let res;
+      try {
+        res = await executeSingleAction(action, currentStateId, timeoutMs, {
+          idempotencyKey: stepIdemKey,
+          expect: stepExpect,
+          deadlineMs: remainingDeadline,
+        });
+      } catch (err) {
+        const errMsg = err?.message || 'noca_dispatch_uncertain';
+        overallCleanupUnknown = true;
+        overallExecutionUnknown = true;
+        overallCleanupStatus = worstCleanupStatus(overallCleanupStatus, 'unknown');
+        if (!firstErrorCode) firstErrorCode = errMsg;
+        results.push({
+          index: idx,
+          type: action?.type || null,
+          ok: false,
+          httpStatus: 0,
+          admitted: null,
+          grounded: null,
+          dispatched: null,
+          executionStatus: 'unknown',
+          verificationStatus: null,
+          cleanupStatus: 'unknown',
+          cleanupUnknown: true,
+          successorStateId: null,
+          replayedResult: false,
+          staleObservation: false,
+          error: errMsg,
+          nocaErrorCode: null,
+          message: errMsg,
+        });
+        break;
       }
-      results.push({
-        type: action?.type || null,
-        ok,
-        status: res.status,
-        error: ok ? null : (res.data?.error?.code || `http_${res.status}`),
-        message: ok ? null : (res.data?.error?.message || null),
-      });
-      if (!ok && stopOnError) break;
+
+      if (res.ok && res.data?.ok) {
+        const txData = res.data.data || {};
+        const txResults = Array.isArray(txData.results) ? txData.results : [];
+        const stepTx = txResults.length > 0 ? txResults[txResults.length - 1] : null;
+        const stepReplayed = Boolean(txData.replayed_result);
+        if (stepReplayed) replayedResult = true;
+
+        const admitted = typeof stepTx?.admitted === 'boolean' ? stepTx.admitted : true;
+        const grounded = typeof stepTx?.grounded === 'boolean' ? stepTx.grounded : true;
+        const dispatched = typeof stepTx?.dispatched === 'boolean' ? stepTx.dispatched : true;
+        const executionStatus = stepTx?.execution?.status || 'dispatched';
+        const verificationStatus = txData.batch_verification?.status || stepTx?.verification?.status || 'not_requested';
+        const cleanupStatus = stepTx?.cleanup?.status || txData.cleanup?.status || 'not_needed';
+        const stepCleanupUnknown = cleanupStatus === 'unknown';
+        const stepExecUnknown = executionStatus === 'unknown';
+        const stepSuccessorId = txData.final_successor_state_id
+          || txData.final_successor?.state_id
+          || stepTx?.successor_state_id
+          || stepTx?.successor?.state_id
+          || txData.successor_state?.header?.state_id
+          || txData.state?.header?.state_id
+          || null;
+        const stepErrObj = stepTx?.error || null;
+        const stepNocaCode = stepErrObj?.code || null;
+        const stepStale = Boolean(stepNocaCode && STALE_OBSERVATION_CODES.has(stepNocaCode));
+
+        if (stepCleanupUnknown) overallCleanupUnknown = true;
+        if (stepExecUnknown) overallExecutionUnknown = true;
+        if (stepStale) overallStaleObservation = true;
+        overallCleanupStatus = worstCleanupStatus(overallCleanupStatus, cleanupStatus);
+
+        const executionOk = dispatched !== false
+          && !['not_dispatched', 'unknown', 'refused', 'failed', 'not_run'].includes(executionStatus);
+        const verificationOk = verificationStatus !== 'failed';
+        const cleanupOk = cleanupStatus === 'not_needed' || cleanupStatus === 'completed';
+        const stepOk = Boolean(executionOk && verificationOk && cleanupOk && !stepNocaCode);
+
+        if (stepSuccessorId) {
+          currentStateId = stepSuccessorId;
+          lastSuccessorStateId = stepSuccessorId;
+        }
+        if (stepOk) {
+          completed += 1;
+        } else {
+          const stepErr = stepStale
+            ? 'stale_observation'
+            : (stepNocaCode || (!cleanupOk ? `cleanup_${cleanupStatus}` : (!verificationOk ? 'verification_failed' : `execution_${executionStatus}`)));
+          if (!firstErrorCode) firstErrorCode = stepErr;
+          if (!firstNocaErrorCode && stepNocaCode) firstNocaErrorCode = stepNocaCode;
+          if (stepStale) firstRetryable = false;
+        }
+
+        results.push({
+          index: idx,
+          type: action?.type || null,
+          ok: stepOk,
+          httpStatus: res.status,
+          admitted,
+          grounded,
+          dispatched,
+          executionStatus,
+          verificationStatus,
+          cleanupStatus,
+          cleanupUnknown: stepCleanupUnknown,
+          successorStateId: stepSuccessorId,
+          replayedResult: stepReplayed,
+          staleObservation: stepStale,
+          error: stepOk ? null : (stepStale ? 'stale_observation' : (stepNocaCode || `cleanup_${cleanupStatus}`)),
+          nocaErrorCode: stepNocaCode,
+          message: stepErrObj?.message || null,
+        });
+        if (!stepOk && stopOnError) break;
+      } else {
+        const errObj = res.data?.error || null;
+        const nocaCode = errObj?.code || null;
+        const errCleanupStatus = res.data?.cleanup?.status || res.data?.data?.cleanup?.status || 'not_needed';
+        const stepCleanupUnknown = errCleanupStatus === 'unknown';
+        const isStale = Boolean(nocaCode && STALE_OBSERVATION_CODES.has(nocaCode));
+        const mappedError = isStale ? 'stale_observation' : (nocaCode || `http_${res.status}`);
+
+        if (stepCleanupUnknown) overallCleanupUnknown = true;
+        if (isStale) overallStaleObservation = true;
+        overallCleanupStatus = worstCleanupStatus(overallCleanupStatus, errCleanupStatus);
+        if (!firstErrorCode) firstErrorCode = mappedError;
+        if (!firstNocaErrorCode && nocaCode) firstNocaErrorCode = nocaCode;
+        if (isStale) firstRetryable = false;
+        else if (firstRetryable === null && typeof errObj?.retryable === 'boolean') firstRetryable = errObj.retryable;
+
+        results.push({
+          index: idx,
+          type: action?.type || null,
+          ok: false,
+          httpStatus: res.status,
+          admitted: false,
+          grounded: false,
+          dispatched: false,
+          executionStatus: 'refused',
+          verificationStatus: null,
+          cleanupStatus: errCleanupStatus,
+          cleanupUnknown: stepCleanupUnknown,
+          successorStateId: null,
+          replayedResult: false,
+          staleObservation: isStale,
+          error: mappedError,
+          nocaErrorCode: nocaCode,
+          message: errObj?.message || null,
+          ...(errObj?.details ? { details: errObj.details } : {}),
+        });
+        if (stopOnError) break;
+      }
+    }
+
+    const cleanupClean = overallCleanupStatus === 'not_needed' || overallCleanupStatus === 'completed';
+    let topStatus;
+    if (overallCleanupUnknown || overallExecutionUnknown) {
+      topStatus = 'UNKNOWN';
+    } else if (overallStaleObservation) {
+      topStatus = completed > 0 ? 'PARTIAL_FAILURE' : 'STALE_OBSERVATION';
+    } else if (completed === actions.length && cleanupClean) {
+      topStatus = 'COMPLETED';
+    } else if (completed > 0) {
+      topStatus = 'PARTIAL_FAILURE';
+    } else {
+      topStatus = 'FAILED';
+    }
+
+    const topOk = Boolean(
+      completed === actions.length
+      && !overallCleanupUnknown
+      && !overallExecutionUnknown
+      && !overallStaleObservation
+      && cleanupClean,
+    );
+
+    let verification = null;
+    let finalOk = topOk;
+    let finalStatus = topStatus;
+    let finalErrorCode = topOk ? null : (firstErrorCode || (!cleanupClean ? `cleanup_${overallCleanupStatus}` : 'noca_act_failed'));
+
+    if (wantVerifyAfter && topOk && preObs) {
+      try {
+        const postObs = await captureVerificationObservation({
+          rootId: preObs.rootId || rootId,
+          app,
+          includeSemantic: includeSemanticObs,
+          requireSemantic: hasSemanticRef,
+        });
+        const titleChanged = Boolean(
+          (preObs.title !== null || postObs.title !== null) && postObs.title !== preObs.title,
+        );
+        const screenshotChanged = Boolean(
+          preObs.screenshotSha256 && postObs.screenshotSha256 && preObs.screenshotSha256 !== postObs.screenshotSha256,
+        );
+        const semanticChanged = Boolean(
+          preObs.nodeDigest && postObs.nodeDigest && preObs.nodeDigest !== postObs.nodeDigest,
+        );
+        const changed = Boolean(titleChanged || screenshotChanged || semanticChanged);
+        const summaryParts = [];
+        if (titleChanged) summaryParts.push('title_changed');
+        if (screenshotChanged) summaryParts.push('screenshot_changed');
+        if (semanticChanged) summaryParts.push('semantic_changed');
+        verification = {
+          requested: true,
+          verified: changed,
+          changed,
+          afterStateId: postObs.afterStateId || null,
+          titleChanged,
+          screenshotChanged,
+          semanticChanged,
+          beforeTitle: preObs.title,
+          afterTitle: postObs.title,
+          beforeScreenshotSha256: preObs.screenshotSha256,
+          afterScreenshotSha256: postObs.screenshotSha256,
+          summary: changed ? summaryParts.join(',') : 'no_observable_change_detected',
+        };
+        if (!changed) {
+          finalOk = false;
+          finalStatus = 'VERIFICATION_FAILED';
+          finalErrorCode = 'post_action_verification_failed';
+        }
+      } catch {
+        verification = {
+          requested: true,
+          verified: false,
+          changed: false,
+          afterStateId: null,
+          titleChanged: false,
+          screenshotChanged: false,
+          semanticChanged: false,
+          beforeTitle: preObs.title,
+          afterTitle: null,
+          beforeScreenshotSha256: preObs.screenshotSha256,
+          afterScreenshotSha256: null,
+          summary: 'post_action_observation_failed',
+        };
+        finalOk = false;
+        finalStatus = 'VERIFICATION_FAILED';
+        finalErrorCode = 'post_action_observation_failed';
+      }
     }
 
     return {
-      ok: completed === actions.length,
+      ok: finalOk,
       backend: 'noca',
-      status: completed === actions.length ? 'COMPLETED' : 'PARTIAL_FAILURE',
+      status: finalStatus,
       completed,
       total: actions.length,
-      stateId: currentStateId,
+      stateId: lastSuccessorStateId || currentStateId,
+      successorStateId: lastSuccessorStateId,
+      replayedResult,
+      staleObservation: overallStaleObservation,
+      cleanupUnknown: overallCleanupUnknown,
+      cleanupStatus: overallCleanupStatus,
+      errorCode: finalErrorCode,
+      nocaErrorCode: finalOk ? null : firstNocaErrorCode,
+      ...(verification ? { verification } : {}),
+      ...(overallStaleObservation ? { retryable: false } : (firstRetryable !== null ? { retryable: firstRetryable } : {})),
       results,
     };
   }
@@ -627,6 +1256,8 @@ function createNocaDesktopController({
     screenshot,
     snapshot,
     act,
+    checkControlGrant,
+    getControlGrant,
   };
 }
 
