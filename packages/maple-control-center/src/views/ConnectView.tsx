@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ConfirmRequest } from '../components/ConfirmDialog';
 import { FreefallBridgePanel } from '../features/desktop/FreefallBridgePanel';
+import { NocaDesktopPanel } from '../features/desktop/NocaDesktopPanel';
 import { BrowserExtensionPanel } from '../features/mcp/BrowserExtensionPanel';
 import { ChatGptTunnelPanel } from '../features/mcp/ChatGptTunnelPanel';
 import { DevicesConnectivityPanel } from '../features/mcp/DevicesConnectivityPanel';
@@ -49,7 +50,7 @@ export function ConnectView({
           className={`subtab ${subTab === 'freefall' ? 'active' : ''}`}
           onClick={() => setSubTab('freefall')}
         >
-          Desktop (Freefall)
+          Desktop (NOCA)
         </button>
         <button
           type="button"
@@ -116,7 +117,10 @@ export function ConnectView({
       )}
 
       {subTab === 'freefall' && (
-        <FreefallBridgePanel onError={onError} onInfo={onInfo} requestConfirm={requestConfirm} />
+        <div className="section-stack">
+          <NocaDesktopPanel onError={onError} onInfo={onInfo} />
+          <FreefallBridgePanel onError={onError} onInfo={onInfo} requestConfirm={requestConfirm} />
+        </div>
       )}
 
       {subTab === 'models' && (

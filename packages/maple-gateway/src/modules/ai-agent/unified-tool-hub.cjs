@@ -136,6 +136,7 @@ function createUnifiedToolHub({
   outboundMcpManager = null,
   listDiscoveredRepos = null,
   freefallController = null,
+  nocaController = null,
   receiptStore = null,
   auditLogger = null
 } = {}) {
@@ -552,6 +553,99 @@ function createUnifiedToolHub({
       riskRank: 0,
       description: 'Check Freefall Windows Desktop Bridge status, session mode, bound app, frame count, and active controlGrant (apps: ["*"] or specific apps, allowMediaControl). Read-only.',
       inputSchema: { type: 'object', properties: {} }
+    },
+    {
+      name: 'maple_noca_status',
+      domain: 'desktop',
+      riskRank: 0,
+      description: 'Check NVIDIA NOCA Windows desktop controller health (visual SendInput, UIA semantic worker, modifier hotkeys, state-bound actions).',
+      inputSchema: { type: 'object', properties: {} }
+    },
+    {
+      name: 'maple_noca_windows',
+      domain: 'desktop',
+      riskRank: 1,
+      description: 'List visible Windows desktop roots via NOCA (with redacted titles and capability tags: visual_observe, visual_action, semantic_observe, semantic_action).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          app: { type: 'string', description: 'Optional executable stem filter (e.g. "firefox", "notepad").' }
+        }
+      }
+    },
+    {
+      name: 'maple_noca_screenshot',
+      domain: 'desktop',
+      riskRank: 1,
+      description: 'Capture a screenshot observation via NOCA and return a fresh stateId required for state-bound visual actions.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          rootId: { type: 'string', description: 'Optional root_id from maple_noca_windows.' },
+          app: { type: 'string', description: 'Optional app name (e.g. "firefox").' },
+          includeBase64: { type: 'boolean', description: 'Include image base64 payload (default false).' }
+        }
+      }
+    },
+    {
+      name: 'maple_noca_snapshot',
+      domain: 'desktop',
+      riskRank: 1,
+      description: 'Capture a Windows UI Automation semantic snapshot via NOCA and return element refs (@e1, @e2, ...) plus a fresh stateId.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          rootId: { type: 'string', description: 'Optional root_id from maple_noca_windows.' },
+          detail: { type: 'string', enum: ['controls_only', 'full'], description: 'Default controls_only.' },
+          maxNodes: { type: 'integer', minimum: 10, maximum: 400, description: 'Max nodes to return (default 150).' }
+        }
+      }
+    },
+    {
+      name: 'maple_noca_act',
+      domain: 'desktop',
+      riskRank: 3,
+      description: 'State-bound Windows desktop actions via NOCA SendInput & UIA. Supports click, move, drag, scroll, type, key, and real modifier hotkeys (e.g. {"type":"hotkey","keys":["ctrl","t"]}). Requires an active Rank 3 grant.',
+      inputSchema: {
+        type: 'object',
+        required: ['actions'],
+        properties: {
+          app: { type: 'string', description: 'Target Windows app name for Rank 3 grant check.' },
+          stateId: { type: 'string', description: 'Optional stateId from maple_noca_screenshot or maple_noca_snapshot (auto-captured if omitted).' },
+          rootId: { type: 'string', description: 'Optional root_id if auto-capturing stateId.' },
+          stopOnError: { type: 'boolean', description: 'Stop on first failed action (default true).' },
+          actions: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 20,
+            items: {
+              type: 'object',
+              required: ['type'],
+              properties: {
+                type: { type: 'string', enum: ['click', 'move', 'drag', 'scroll', 'type', 'key', 'hotkey'] },
+                x: { type: 'number' },
+                y: { type: 'number' },
+                fromX: { type: 'number' },
+                fromY: { type: 'number' },
+                toX: { type: 'number' },
+                toY: { type: 'number' },
+                ref: { type: 'string', description: 'Semantic element ref like "@e1".' },
+                button: { type: 'string', enum: ['left', 'right', 'middle'] },
+                count: { type: 'integer', minimum: 1, maximum: 3 },
+                direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
+                amount: { type: 'integer', minimum: 1, maximum: 20 },
+                text: { type: 'string' },
+                replace: { type: 'boolean' },
+                key: { type: 'string' },
+                presses: { type: 'integer', minimum: 1, maximum: 10 },
+                keys: { type: 'array', items: { type: 'string' }, description: 'Modifier combo like ["ctrl","t"].' },
+                duration_ms: { type: 'integer' },
+                steps: { type: 'integer' }
+              }
+            }
+          }
+        }
+      }
     },
     {
       name: 'maple_freefall_inspect',
@@ -1287,6 +1381,65 @@ function createUnifiedToolHub({
         data = freefallController
           ? freefallController.getStatus()
           : { listening: false, connected: false, url: null, reason: 'freefall_controller_unavailable' };
+      } else if (name === 'maple_noca_status') {
+        if (!nocaController) {
+          status = 'UNAVAILABLE';
+          error = 'noca_controller_unavailable';
+          data = { status: 'UNAVAILABLE', reason: 'noca_controller_unavailable' };
+        } else {
+          data = await nocaController.getStatus();
+        }
+      } else if (name === 'maple_noca_windows') {
+        if (!nocaController) {
+          status = 'UNAVAILABLE';
+          error = 'noca_controller_unavailable';
+          data = { status: 'UNAVAILABLE', reason: 'noca_controller_unavailable' };
+        } else {
+          data = await nocaController.listWindows({
+            app: typeof safeArgs.app === 'string' && safeArgs.app.trim() ? safeArgs.app.trim() : null
+          });
+        }
+      } else if (name === 'maple_noca_screenshot') {
+        if (!nocaController) {
+          status = 'UNAVAILABLE';
+          error = 'noca_controller_unavailable';
+          data = { status: 'UNAVAILABLE', reason: 'noca_controller_unavailable' };
+        } else {
+          data = await nocaController.screenshot({
+            rootId: typeof safeArgs.rootId === 'string' ? safeArgs.rootId : null,
+            app: typeof safeArgs.app === 'string' && safeArgs.app.trim() ? safeArgs.app.trim() : null,
+            includeBase64: safeArgs.includeBase64 === true
+          });
+        }
+      } else if (name === 'maple_noca_snapshot') {
+        if (!nocaController) {
+          status = 'UNAVAILABLE';
+          error = 'noca_controller_unavailable';
+          data = { status: 'UNAVAILABLE', reason: 'noca_controller_unavailable' };
+        } else {
+          data = await nocaController.snapshot({
+            rootId: typeof safeArgs.rootId === 'string' ? safeArgs.rootId : null,
+            detail: safeArgs.detail === 'full' ? 'full' : 'controls_only',
+            maxNodes: safeArgs.maxNodes
+          });
+        }
+      } else if (name === 'maple_noca_act') {
+        if (!nocaController) {
+          status = 'UNAVAILABLE';
+          error = 'noca_controller_unavailable';
+          data = { status: 'UNAVAILABLE', reason: 'noca_controller_unavailable' };
+        } else {
+          const res = await nocaController.act({
+            app: typeof safeArgs.app === 'string' && safeArgs.app.trim() ? safeArgs.app.trim() : null,
+            stateId: typeof safeArgs.stateId === 'string' && safeArgs.stateId.trim() ? safeArgs.stateId.trim() : null,
+            rootId: typeof safeArgs.rootId === 'string' ? safeArgs.rootId : null,
+            actions: Array.isArray(safeArgs.actions) ? safeArgs.actions : [],
+            stopOnError: safeArgs.stopOnError !== false
+          });
+          if (!res.ok) status = res.status === 'DENIED' ? 'BLOCKED' : 'FAILED';
+          receiptSummary = `maple_noca_act (${res.completed || 0}/${res.total || 0})`;
+          data = res;
+        }
       } else if (name === 'maple_freefall_inspect') {
         if (!freefallController) {
           status = 'UNAVAILABLE';

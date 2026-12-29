@@ -898,6 +898,57 @@ export class ControlApiClient {
     );
   }
 
+  // NVIDIA NOCA Windows desktop controller (loopback HTTPS, SendInput + UIA, state-bound actions).
+  nocaStatus() {
+    return this.request<{
+      ok: boolean;
+      backend: 'noca';
+      platform: string;
+      host: string;
+      port: number;
+      running: boolean;
+      pid: number | null;
+      ready: boolean;
+      startedAt: string | null;
+      serviceInstanceId: string | null;
+      components: Array<{ name: string; status: string }>;
+      lastError: string | null;
+      capabilities: string[];
+    }>('GET', '/api/v1/noca/status');
+  }
+
+  nocaStart(payload: { port?: number } = {}) {
+    return this.request<Awaited<ReturnType<typeof this.nocaStatus>>>(
+      'POST',
+      '/api/v1/noca/start',
+      payload
+    );
+  }
+
+  nocaStop() {
+    return this.request<{ ok: boolean; stopped: boolean; wasRunning: boolean }>(
+      'POST',
+      '/api/v1/noca/stop',
+      {}
+    );
+  }
+
+  nocaWindows(payload: { app?: string } = {}) {
+    return this.request<{
+      ok: boolean;
+      backend: 'noca';
+      count: number;
+      roots: Array<{
+        root_id: string | null;
+        app: string | null;
+        title: string;
+        focused: boolean;
+        capabilities: string[];
+        blocked: boolean;
+      }>;
+    }>('POST', '/api/v1/noca/windows', payload);
+  }
+
   // Read-only authorization profiles (shared by UI and CLI).
   listProfiles() {
     return this.request<ProfilesResponse>('GET', '/api/v1/security/profiles');

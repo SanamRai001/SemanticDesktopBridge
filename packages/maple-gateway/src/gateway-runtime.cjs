@@ -1764,6 +1764,7 @@ function createGatewayRuntime({
         const HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS = new Set([
           'maple_freefall_act',
           'maple_freefall_open_app',
+          'maple_noca_act',
           'maple_media_control',
           'maple_personal_set_today',
           'maple_personal_upsert_task',

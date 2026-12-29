@@ -262,6 +262,7 @@ function createControlApiServer({
   runtimeRegistry = null,
   workspaceGrantDispatcher = null,
   freefallController = null,
+  nocaController = null,
   configStore = null,
   tunnelCredentialStore = null,
   outboundMcpManager = null,
@@ -2569,6 +2570,161 @@ function createControlApiServer({
         return;
       }
       sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET, POST, DELETE' });
+      return;
+    }
+
+    // 7d. NVIDIA NOCA Windows Desktop Controller (loopback HTTPS, state-bound SendInput + UIA).
+    if (p === '/api/v1/noca/status') {
+      if (method !== 'GET') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET' });
+        return;
+      }
+      if (!nocaController) {
+        sendJson(res, 503, { ok: false, error: 'noca_controller_unavailable' });
+        return;
+      }
+      const st = await nocaController.getStatus();
+      sendJson(res, 200, { ok: true, ...st });
+      return;
+    }
+
+    if (p === '/api/v1/noca/start') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+      if (!nocaController) {
+        sendJson(res, 503, { ok: false, error: 'noca_controller_unavailable' });
+        return;
+      }
+      let body = {};
+      try { body = await readBoundedJson(req, maxBodyBytes); } catch { body = {}; }
+      try {
+        const st = await nocaController.start({ targetPort: body.port });
+        recordControlAudit({ action: 'control_noca_start', decision: 'ALLOW', reason: `port=${st.port}` });
+        sendJson(res, 200, { ok: true, ...st });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err?.message || 'noca_start_failed' });
+      }
+      return;
+    }
+
+    if (p === '/api/v1/noca/stop') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+      if (!nocaController) {
+        sendJson(res, 503, { ok: false, error: 'noca_controller_unavailable' });
+        return;
+      }
+      const stopped = await nocaController.stop();
+      recordControlAudit({ action: 'control_noca_stop', decision: 'ALLOW', reason: 'owner_stopped' });
+      sendJson(res, 200, { ok: true, ...stopped });
+      return;
+    }
+
+    if (p === '/api/v1/noca/windows') {
+      if (method !== 'POST' && method !== 'GET') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET, POST' });
+        return;
+      }
+      if (!nocaController) {
+        sendJson(res, 503, { ok: false, error: 'noca_controller_unavailable' });
+        return;
+      }
+      let body = {};
+      if (method === 'POST') {
+        try { body = await readBoundedJson(req, maxBodyBytes); } catch { body = {}; }
+      }
+      try {
+        const wins = await nocaController.listWindows({ app: body.app || null });
+        sendJson(res, 200, { ok: true, ...wins });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err?.message || 'noca_windows_failed' });
+      }
+      return;
+    }
+
+    if (p === '/api/v1/noca/screenshot') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+      if (!nocaController) {
+        sendJson(res, 503, { ok: false, error: 'noca_controller_unavailable' });
+        return;
+      }
+      let body = {};
+      try { body = await readBoundedJson(req, maxBodyBytes); } catch { body = {}; }
+      try {
+        const shot = await nocaController.screenshot({
+          rootId: body.rootId || null,
+          app: body.app || null,
+          includeBase64: body.includeBase64 === true,
+        });
+        sendJson(res, 200, { ok: true, ...shot });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err?.message || 'noca_screenshot_failed' });
+      }
+      return;
+    }
+
+    if (p === '/api/v1/noca/snapshot') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+      if (!nocaController) {
+        sendJson(res, 503, { ok: false, error: 'noca_controller_unavailable' });
+        return;
+      }
+      let body = {};
+      try { body = await readBoundedJson(req, maxBodyBytes); } catch { body = {}; }
+      try {
+        const snap = await nocaController.snapshot({
+          rootId: body.rootId || null,
+          detail: body.detail === 'full' ? 'full' : 'controls_only',
+          maxNodes: body.maxNodes,
+        });
+        sendJson(res, 200, { ok: true, ...snap });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err?.message || 'noca_snapshot_failed' });
+      }
+      return;
+    }
+
+    if (p === '/api/v1/noca/act') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+      if (!nocaController) {
+        sendJson(res, 503, { ok: false, error: 'noca_controller_unavailable' });
+        return;
+      }
+      let body = {};
+      try { body = await readBoundedJson(req, maxBodyBytes); } catch (err) {
+        sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
+        return;
+      }
+      try {
+        const result = await nocaController.act({
+          app: body.app || null,
+          stateId: body.stateId || null,
+          rootId: body.rootId || null,
+          actions: Array.isArray(body.actions) ? body.actions : [],
+          stopOnError: body.stopOnError !== false,
+        });
+        recordControlAudit({
+          action: 'control_noca_act',
+          decision: result.status === 'DENIED' ? 'DENY' : 'ALLOW',
+          reason: `app=${body.app || 'active'} ${result.completed}/${result.total}`,
+        });
+        sendJson(res, result.status === 'DENIED' ? 403 : 200, result);
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err?.message || 'noca_act_failed' });
+      }
       return;
     }
 

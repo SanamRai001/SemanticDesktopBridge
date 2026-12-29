@@ -43,6 +43,7 @@ const { createCapabilityPackageManager } = require('./modules/f8/capability-pack
 const { createEvolutionCapabilities } = require('./modules/f8/evolution-capabilities.cjs');
 const { createUnifiedToolHub } = require('./modules/ai-agent/unified-tool-hub.cjs');
 const { createFreefallController } = require('./adapters/freefall-bridge.cjs');
+const { createNocaDesktopController } = require('./adapters/noca-desktop-bridge.cjs');
 const { createMapleCodingAgent } = require('./modules/ai-agent/maple-coding-agent.cjs');
 const {
   createHubTokenStore,
@@ -320,6 +321,9 @@ async function main() {
   let oauthAddr = null;
   let controlApi = null;
   const freefallController = createFreefallController();
+  const nocaController = createNocaDesktopController({
+    controlGrantProvider: ({ app, clientId }) => freefallController.checkControlGrant({ app, clientId }),
+  });
   let controlAddr = null;
   let controlBootstrapFile = null;
   let bootstrapFileWritten = false;
@@ -390,6 +394,7 @@ async function main() {
         try { await controlApi.close(); } catch {}
       }
       try { await freefallController.close(); } catch {}
+      try { await nocaController.close(); } catch {}
       if (oauthGateway) {
         try { await oauthGateway.close(); } catch {}
       }
@@ -595,6 +600,7 @@ async function main() {
         capabilityPackageManager,
         outboundMcpManager,
         freefallController,
+        nocaController,
         listDiscoveredRepos: () => {
           try {
             const inv = runtime.listDiscoveredRepos();
@@ -674,6 +680,7 @@ async function main() {
         runtimeRegistry,
         workspaceGrantDispatcher: runtime.rankDispatcher,
         freefallController,
+        nocaController,
         configStore,
         tunnelCredentialStore: createTunnelCredentialStore(),
         outboundMcpManager,

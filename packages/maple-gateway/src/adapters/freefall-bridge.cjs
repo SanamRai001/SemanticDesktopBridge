@@ -1353,6 +1353,7 @@ module.exports = {
   createFreefallController,
   encodeWsFrame,
   parseMediaFrame,
+  normalizeAppStem,
   isBlockedPasswordApp,
   isBlockedInteractiveApp,
   redactSensitiveText,
