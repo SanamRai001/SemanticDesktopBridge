@@ -1,5 +1,5 @@
 'use strict';
-const {parseGitStatus}=require('./maple-git-status.cjs');
+const {parseGitStatus}=require('../packages/maple-gateway/src/scripts/maple-git-status.cjs');
 const OID='a'.repeat(40);
 const header=(head='feature/v1.2',oid=OID)=>`# branch.oid ${oid}\0# branch.head ${head}\0`;
 const changed='1 .M N... 100644 100644 100644 '+OID+' '+OID+' src/index.js';

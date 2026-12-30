@@ -42,6 +42,7 @@ const { createDeviceRegistry } = require('./modules/connectivity/device-registry
 const { createCapabilityPackageManager } = require('./modules/f8/capability-packages.cjs');
 const { createEvolutionCapabilities } = require('./modules/f8/evolution-capabilities.cjs');
 const { createUnifiedToolHub } = require('./modules/ai-agent/unified-tool-hub.cjs');
+const { createRank3ControlGrant } = require('./rank3-control-grant.cjs');
 const { createFreefallController } = require('./adapters/freefall-bridge.cjs');
 const { createNocaDesktopController } = require('./adapters/noca-desktop-bridge.cjs');
 const { createNocaBrowserController } = require('./adapters/noca-browser-bridge.cjs');
@@ -321,29 +322,10 @@ async function main() {
   let oauthGateway = null;
   let oauthAddr = null;
   let controlApi = null;
-  const freefallController = createFreefallController();
-  const nocaController = createNocaDesktopController({
-    controlGrantProvider: ({ app, clientId }) => freefallController.checkControlGrant({ app, clientId }),
-    controlGrantReader: () => freefallController.getControlGrant(),
-  });
-  const nocaBrowserController = createNocaBrowserController({
-    controlGrantProvider: ({ app, clientId }) => {
-      const candidates = [];
-      for (const c of [app, 'browser', 'chromium', 'chrome', 'msedge']) {
-        if (typeof c === 'string' && c.trim()) {
-          const norm = c.trim().toLowerCase();
-          if (!candidates.includes(norm)) candidates.push(norm);
-        }
-      }
-      let firstDenied = null;
-      for (const candidate of candidates) {
-        const chk = freefallController.checkControlGrant({ app: candidate, clientId });
-        if (chk && chk.allowed === true) return chk;
-        if (!firstDenied && chk) firstDenied = chk;
-      }
-      return firstDenied || freefallController.checkControlGrant({ app: candidates[0] || 'browser', clientId });
-    },
-  });
+  const rank3ControlGrant = createRank3ControlGrant();
+  const freefallController = createFreefallController({ controlGrant: rank3ControlGrant });
+  const nocaController = createNocaDesktopController({ controlGrant: rank3ControlGrant });
+  const nocaBrowserController = createNocaBrowserController({ controlGrant: rank3ControlGrant });
   let controlAddr = null;
   let controlBootstrapFile = null;
   let bootstrapFileWritten = false;
@@ -545,8 +527,8 @@ async function main() {
       });
       const skillfulTools = createSkillfulToolDispatcher({ catalogStore, hybridSearch, pluginsHub });
       const terminalAgent = createTerminalAgent({ workspaceRoot: process.cwd() });
-      const browserAgent = createBrowserAgent({ gatewayRuntime: runtime });
-      const desktopAgent = createDesktopAgent({ gatewayRuntime: runtime });
+      const browserAgent = createBrowserAgent({ gatewayRuntime: runtime, nocaBrowserController });
+      const desktopAgent = createDesktopAgent({ gatewayRuntime: runtime, nocaController });
       const agentOrchestrator = createAgentOrchestrator({
         terminalAgent,
         browserAgent,
@@ -620,6 +602,7 @@ async function main() {
         deviceRegistry,
         capabilityPackageManager,
         outboundMcpManager,
+        rank3ControlGrant,
         freefallController,
         nocaController,
         nocaBrowserController,
@@ -644,6 +627,7 @@ async function main() {
         coordinationDir,
         unifiedToolHub,
         providerRouter,
+        configStore,
         workspaceRoot: process.cwd()
       });
       const taskStore = createTaskStore({ coordinationDir });
@@ -701,6 +685,7 @@ async function main() {
         agentLoop,
         runtimeRegistry,
         workspaceGrantDispatcher: runtime.rankDispatcher,
+        rank3ControlGrant,
         freefallController,
         nocaController,
         nocaBrowserController,

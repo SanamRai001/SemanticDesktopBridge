@@ -300,8 +300,8 @@ function normalizeToolCall(rawToolName, rawArgs = {}) {
     case 'maple_window_inspect':
       return ok(canonical, 'desktop.observe', RISK_RANK.LOW, { targetKind: 'desktop_window', reusableGrantAllowed: false });
     case 'maple_read_project_file':
-      if (typeof args.path !== 'string' || !args.path) return fail('invalid_arguments');
-      return ok(canonical, 'source.read', RISK_RANK.LOW, { targetKind: 'repository', targetSpec: { path: args.path }, reusableGrantAllowed: false });
+      if (typeof args.file !== 'string' || !args.file) return fail('invalid_arguments');
+      return ok(canonical, 'source.read', RISK_RANK.LOW, { targetKind: 'repository', targetSpec: { file: args.file }, reusableGrantAllowed: false });
     case 'maple_visual_fixture':
       return ok(canonical, 'fixture.visual', RISK_RANK.LOW, { targetKind: 'host', reusableGrantAllowed: false, httpAvailability: 'always' });
     case 'maple_browser_fixture':

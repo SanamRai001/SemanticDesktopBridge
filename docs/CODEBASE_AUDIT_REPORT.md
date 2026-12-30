@@ -1,8 +1,11 @@
 # Maple Codebase Audit Report
 
-> **Target Repository:** `E:\Projects\SemanticDesktopBridge-main` · **Branch:** `main` · **Commit:** `48cc2b0`  
-> **Audit Date:** 2026-12-30 · **Mode:** Read-only code inspection + documentation-only deliverables (`AGENTS.md` and `docs/*.md`)  
+> **Target Repository:** `E:\Projects\SemanticDesktopBridge-main` · **Branch:** `main` · **Baseline Commit:** `48cc2b0` (S1–S5 remediation applied 2026-12-30 — see note below)  
+> **Audit Date:** 2026-12-30 · **Mode:** Audit baseline followed by S1–S5 stabilization pass  
 > **Authoritative Companion Docs:** [`AGENTS.md`](../AGENTS.md) · [`ARCHITECTURE.md`](./ARCHITECTURE.md) · [`PACKAGES.md`](./PACKAGES.md) · [`BRIDGES_AND_TOOLS.md`](./BRIDGES_AND_TOOLS.md) · [`MAPLE_FEATURE_MAP.md`](./MAPLE_FEATURE_MAP.md)
+
+> [!IMPORTANT]
+> **Post-Audit Remediation (S1–S5, 2026-12-30):** Resolved S1 (`rank3-control-grant.cjs`, `desktop-agent.cjs`, `browser-agent.cjs`), S2 (isolated loopback test ports across 8 gateway test files + fixed all 7 intrinsic gateway/script failures, `durable-job-command.test.cjs` **6/6 PASS**, and `navigation.test.mts` **26/26 PASS**), S3 (`adapter-registry.cjs`, `qualification-runner.cjs` `"5-tab"` + fail-closed `coreTestResults`, `qualify-release.cjs`), S4 (`sidepanel.js`, `authz-catalog.cjs` `maple_read_project_file`, `README.md` & `maple-landing` `52`/`72` HTTP tools, `maple-coding-agent.cjs` `MAPLE_GEMINI_MODEL`, removed `/test` & `/test-browser` from `maple-noca-browser`), and S5 (deleted 3 verbatim-duplicated root `scripts/*.cjs` files and relocated `maple-noca-desktop` logs to `%LOCALAPPDATA%\Maple\noca\logs\`). Targeted post-fix checks: `0` gateway deps/devDeps, `durable-job-command.test.cjs` `6/6`, Control Center `26/26` + build (`518` modules), Landing build (`452` modules), gateway batch `61/61`, port-isolated/OAuth/startup batch `129/130` (`noca-verify-after.test.cjs:551` requires interactive foreground focus for Edge kiosk). The original `48cc2b0` baseline audit findings remain below for historical traceability.
 
 ---
 

@@ -122,14 +122,16 @@ async function dispatch(middleware, spec, waitMs = 25) {
   return { res, nextCalled, json: res.body ? JSON.parse(res.body) : null };
 }
 
-test('allowed routes are exactly the six supported lifecycle routes', () => {
+test('allowed routes are exactly the eight supported lifecycle routes', () => {
   assert.deepEqual(ALLOWED_ROUTES.map(route => `${route.method} ${route.path}`), [
     'GET /supervisor/lifecycle/status',
     'POST /supervisor/lifecycle/start',
     'POST /supervisor/lifecycle/stop',
     'POST /supervisor/lifecycle/restart',
     'POST /supervisor/lifecycle/full-restart',
-    'POST /supervisor/lifecycle/shutdown'
+    'POST /supervisor/lifecycle/shutdown',
+    'POST /supervisor/lifecycle/tunnel-start',
+    'POST /supervisor/lifecycle/tunnel-stop'
   ]);
 });
 

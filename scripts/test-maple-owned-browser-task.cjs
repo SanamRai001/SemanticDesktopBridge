@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const {spawnSync}=require('node:child_process');
 const path=require('node:path');
 const {classifyInput,allowPageRequest}=require('./maple-owned-browser-task.cjs');
-const {createOwnedFixture}=require('./maple-owned-browser-fixture.cjs');
+const {createOwnedFixture}=require('../packages/maple-gateway/src/scripts/maple-owned-browser-fixture.cjs');
 const cli=path.join(__dirname,'maple-owned-browser-task.cjs');
 let passed=0;
 function check(condition,name){assert.ok(condition,name);passed++;console.log('PASS '+name);}

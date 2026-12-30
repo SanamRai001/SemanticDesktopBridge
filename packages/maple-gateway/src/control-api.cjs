@@ -261,6 +261,7 @@ function createControlApiServer({
   agentLoop = null,
   runtimeRegistry = null,
   workspaceGrantDispatcher = null,
+  rank3ControlGrant = null,
   freefallController = null,
   nocaController = null,
   nocaBrowserController = null,
@@ -582,7 +583,8 @@ function createControlApiServer({
   let boundPort = port;
   let closed = false;
   const ownsFreefallController = !freefallController;
-  const effectiveFreefall = freefallController || createFreefallController();
+  const effectiveFreefall = freefallController || createFreefallController({ controlGrant: rank3ControlGrant });
+  const effectiveControlGrant = rank3ControlGrant || effectiveFreefall;
 
   function closeSseClientsForSession(sidHash) {
     for (const client of [...sseClients]) {
@@ -3093,11 +3095,11 @@ function createControlApiServer({
 
     if (p === '/api/v1/freefall/control-grant') {
       if (method === 'GET') {
-        sendJson(res, 200, { ok: true, controlGrant: effectiveFreefall.getControlGrant() });
+        sendJson(res, 200, { ok: true, controlGrant: effectiveControlGrant.getControlGrant() });
         return;
       }
       if (method === 'DELETE') {
-        effectiveFreefall.revokeControl();
+        effectiveControlGrant.revokeControl();
         recordControlAudit({ action: 'control_freefall_revoke', decision: 'ALLOW', reason: 'owner_revoked' });
         sendJson(res, 200, { ok: true, controlGrant: null });
         return;
@@ -3123,7 +3125,7 @@ function createControlApiServer({
       }
       const ttlMs = Math.floor(rawMinutes * 60 * 1000);
       try {
-        const grant = effectiveFreefall.grantControl({
+        const grant = effectiveControlGrant.grantControl({
           clientId: typeof body.clientId === 'string' && body.clientId.trim() ? body.clientId.trim() : 'chatgpt-tunnel',
           apps: body.apps,
           ttlMs,

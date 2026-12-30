@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {spawnSync} = require('node:child_process');
 const {createHash} = require('node:crypto');
-const {parseGitStatus} = require('../../../scripts/maple-git-status.cjs');
+const {parseGitStatus} = require('../../../packages/maple-gateway/src/scripts/maple-git-status.cjs');
 
 const REGISTERED = Object.freeze([
   Object.freeze({checkout:'dineos-food-card',root:'E:/MIHDineOS-food-card-ui-20261103'}),

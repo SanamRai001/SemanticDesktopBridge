@@ -445,7 +445,7 @@ test('Phase 2 Control API: loopback-only auth, Host/Origin/CSRF defense, expiry/
       assert.ok(String(uiRoot.headers['content-type'] || '').includes('text/html'));
       assert.equal(uiRoot.headers['x-frame-options'], 'DENY');
       assert.ok(String(uiRoot.headers['content-security-policy'] || '').includes("default-src 'self'"));
-      assert.ok(uiRoot.body.includes('Maple') && uiRoot.body.includes('Security Center'), 'Control Center page title should identify Maple Security Center');
+      assert.ok(uiRoot.body.includes('Maple') && (uiRoot.body.includes('Control Center') || uiRoot.body.includes('Security Center')), 'Control Center page title should identify Maple Control Center');
 
       const traversal = await httpReq(ctlAddr.port, { method: 'GET', urlPath: '/%2e%2e/package.json' });
       assert.equal(traversal.statusCode, 400, 'encoded path traversal must be blocked');

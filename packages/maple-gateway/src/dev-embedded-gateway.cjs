@@ -179,6 +179,7 @@ async function ensureEmbeddedDevGateway({
     coordinationDir: baseDir,
     unifiedToolHub,
     providerRouter,
+    configStore,
     workspaceRoot
   });
   const workspaceGrantDispatcher = createDevRankDispatcher({

@@ -28,7 +28,7 @@ const CRAFT_ITEMS = [
     id: 'tools',
     title: 'Self-describing MCP',
     problem: 'AI clients chose dead-end legacy tools or unsupported ctrl+t shortcuts in Windows background mode.',
-    solution: 'Added concise initialize instructions with working examples and trimmed HTTP tools/list to 63 clean tools.',
+    solution: 'Added concise initialize instructions with working examples and trimmed HTTP tools/list to 52 clean tools (72 with dev writes).',
   },
 ];
 

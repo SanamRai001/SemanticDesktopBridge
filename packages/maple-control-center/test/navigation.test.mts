@@ -2,15 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PRIMARY_NAV_ITEMS, normalizeTabId } from '../src/navigation.ts';
 
-test('Control Center navigation is consolidated to 4 primary tabs', () => {
+test('Control Center navigation is consolidated to 5 primary tabs', () => {
   assert.deepEqual(
     PRIMARY_NAV_ITEMS.map(item => item.id),
-    ['agent', 'permissions', 'connect', 'system']
+    ['home', 'connect', 'permissions', 'agent', 'system']
   );
-  assert.equal(PRIMARY_NAV_ITEMS[0].label, 'Agent');
+  assert.equal(PRIMARY_NAV_ITEMS[0].label, 'Home');
 });
 
-test('normalizeTabId maps legacy tab IDs cleanly to the 4-tab architecture', () => {
+test('normalizeTabId maps legacy tab IDs cleanly to the 5-tab architecture', () => {
+  assert.equal(normalizeTabId(''), 'home');
+  assert.equal(normalizeTabId('home'), 'home');
   assert.equal(normalizeTabId('agent'), 'agent');
   assert.equal(normalizeTabId('permissions'), 'permissions');
   assert.equal(normalizeTabId('activity'), 'permissions');

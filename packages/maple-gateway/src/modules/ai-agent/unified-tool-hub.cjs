@@ -127,6 +127,7 @@ function createUnifiedToolHub({
   capabilityPackageManager = null,
   outboundMcpManager = null,
   listDiscoveredRepos = null,
+  rank3ControlGrant = null,
   freefallController = null,
   nocaController = null,
   nocaBrowserController = null,
@@ -2222,7 +2223,8 @@ function createUnifiedToolHub({
     if (explicit) return explicit;
     const sessionTarget = freefallController?.getStatus?.()?.session?.target_app;
     if (typeof sessionTarget === 'string' && sessionTarget.trim()) return sessionTarget.trim();
-    const grant = typeof freefallController?.getControlGrant === 'function' ? freefallController.getControlGrant() : null;
+    const grant = (typeof freefallController?.getControlGrant === 'function' ? freefallController.getControlGrant() : null)
+      || (typeof rank3ControlGrant?.getControlGrant === 'function' ? rank3ControlGrant.getControlGrant() : null);
     if (grant && Array.isArray(grant.apps) && grant.apps.length === 1 && grant.apps[0] !== '*') return grant.apps[0];
     return null;
   }
@@ -2231,6 +2233,7 @@ function createUnifiedToolHub({
     const explicit = typeof args?.app === 'string' && args.app.trim() ? args.app.trim() : null;
     if (explicit) return explicit;
     const grant = (typeof nocaController?.getControlGrant === 'function' ? nocaController.getControlGrant() : null)
+      || (typeof rank3ControlGrant?.getControlGrant === 'function' ? rank3ControlGrant.getControlGrant() : null)
       || (typeof freefallController?.getControlGrant === 'function' ? freefallController.getControlGrant() : null);
     if (grant && Array.isArray(grant.apps) && grant.apps.length === 1 && grant.apps[0] !== '*') return grant.apps[0];
     return null;
@@ -2263,6 +2266,9 @@ function createUnifiedToolHub({
       if (nocaController && typeof nocaController.checkControlGrant === 'function') {
         return nocaController.checkControlGrant({ clientId, app: targetApp });
       }
+      if (rank3ControlGrant && typeof rank3ControlGrant.checkControlGrant === 'function') {
+        return rank3ControlGrant.checkControlGrant({ clientId, app: targetApp });
+      }
       if (freefallController && typeof freefallController.checkControlGrant === 'function') {
         return freefallController.checkControlGrant({ clientId, app: targetApp });
       }
@@ -2282,10 +2288,13 @@ function createUnifiedToolHub({
       return freefallController.checkControlGrant({ clientId, app: args?.app });
     }
     if (toolName === 'maple_media_control') {
-      if (!freefallController || typeof freefallController.checkMediaControlGrant !== 'function') {
-        return { allowed: false, reason: 'freefall_controller_unavailable' };
+      if (rank3ControlGrant && typeof rank3ControlGrant.checkMediaControlGrant === 'function') {
+        return rank3ControlGrant.checkMediaControlGrant({ clientId });
       }
-      return freefallController.checkMediaControlGrant({ clientId });
+      if (freefallController && typeof freefallController.checkMediaControlGrant === 'function') {
+        return freefallController.checkMediaControlGrant({ clientId });
+      }
+      return { allowed: false, reason: 'rank3_control_grant_unavailable' };
     }
     if (
       toolName === 'maple_personal_set_today' ||

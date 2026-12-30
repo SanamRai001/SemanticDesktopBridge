@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const https = require('node:https');
+const net = require('node:net');
 const { spawn, spawnSync } = require('node:child_process');
 
 const { parseToolReply, createAgentLoop } = require('../src/agent-loop.cjs');
@@ -18,6 +19,18 @@ const { createUnifiedToolHub } = require('../src/modules/ai-agent/unified-tool-h
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
 }
 
 async function generateTlsMaterial(runtimeDir) {
@@ -492,9 +505,10 @@ test('M3 Live: verifyAfter: true succeeds on real Firefox Ctrl+T and fails expli
   const freefallController = createFreefallController();
   freefallController.grantControl({ clientId: 'chatgpt-tunnel', apps: ['firefox', 'msedge'], ttlMs: 5 * 60 * 1000 });
 
+  const port = await freePort();
   const nocaController = createNocaDesktopController({
     runtimeDir: nocaRuntimeDir,
-    defaultPort: 18000,
+    defaultPort: port,
     controlGrantProvider: ({ app, clientId }) => freefallController.checkControlGrant({ app, clientId }),
     controlGrantReader: () => freefallController.getControlGrant(),
   });
@@ -510,7 +524,7 @@ test('M3 Live: verifyAfter: true succeeds on real Firefox Ctrl+T and fails expli
   let edgePid = null;
   let edgeProc = null;
   try {
-    const started = await nocaController.start({ targetPort: 18000 });
+    const started = await nocaController.start({ targetPort: port });
     assert.equal(started.ready, true);
 
     // 1. Static unmodified Edge kiosk window (no rounded-corner/taskbar bleed) + 'shift' press -> VERIFICATION_FAILED

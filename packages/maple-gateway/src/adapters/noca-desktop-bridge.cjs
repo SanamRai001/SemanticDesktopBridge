@@ -9,10 +9,10 @@ const { spawn, execFileSync } = require('node:child_process');
 
 const {
   normalizeAppStem,
-  redactSensitiveText,
   isBlockedPasswordApp,
   isBlockedInteractiveApp,
-} = require('./freefall-bridge.cjs');
+} = require('../rank3-control-grant.cjs');
+const { redactSensitiveText } = require('./freefall-bridge.cjs');
 
 const DEFAULT_NOCA_PORT = 18000;
 const LOOPBACK_HOST = '127.0.0.1';
@@ -194,6 +194,7 @@ function createNocaDesktopController({
   packageDir = resolveNocaPackageDir(),
   runtimeDir = resolveRuntimeDir(),
   defaultPort = Number(process.env.MAPLE_NOCA_PORT) || DEFAULT_NOCA_PORT,
+  controlGrant = null,
   controlGrantProvider = null,
   controlGrantReader = null,
 } = {}) {
@@ -329,6 +330,7 @@ function createNocaDesktopController({
             ...process.env,
             COMPUTER_INTERACTION_HOST: LOOPBACK_HOST,
             COMPUTER_INTERACTION_PORT: String(port),
+            NOCA_LOG_DIR: runtimeDir,
             NOCA_SERVICE_TLS_CERT_FILE: c.certFile,
             NOCA_SERVICE_TLS_KEY_FILE: c.keyFile,
             NOCA_SERVICE_AUTH_TOKEN_FILE: c.tokenFile,
@@ -559,6 +561,9 @@ function createNocaDesktopController({
   }
 
   function getControlGrant() {
+    if (controlGrant && typeof controlGrant.getControlGrant === 'function') {
+      return controlGrant.getControlGrant();
+    }
     if (typeof controlGrantReader === 'function') {
       return controlGrantReader();
     }
@@ -569,6 +574,9 @@ function createNocaDesktopController({
     const stem = normalizeAppStem(app || '');
     if (stem && (isBlockedPasswordApp(stem) || isBlockedInteractiveApp(stem))) {
       return { allowed: false, reason: 'blocked_interactive_app' };
+    }
+    if (controlGrant && typeof controlGrant.checkControlGrant === 'function') {
+      return controlGrant.checkControlGrant({ clientId, app: stem || app });
     }
     if (typeof controlGrantProvider !== 'function') {
       return { allowed: false, reason: 'noca_rank3_grant_required' };

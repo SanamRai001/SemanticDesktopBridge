@@ -1,6 +1,7 @@
 'use strict';
 // Cross-platform Release Qualification Scorecard Runner for Maple.
-// Evaluates 6 deterministic gates covering Rank 2 Git & protected branches,
+// Evaluates 6 deterministic gates (plus a 7th core-test-suites gate when coreTestResults
+// is provided) covering Rank 2 Git & protected branches,
 // fail-closed action receipts & atomic JSON/Markdown memory, Desktop UIA &
 // Signed-in Browser contracts, Outbound MCP & zero-secret client configs,
 // honest Adapter Registry status, and host platform readiness.
@@ -235,11 +236,40 @@ function runGateAdapterHonesty({ adapterRegistry = null } = {}) {
   const checks = [];
   const reg = adapterRegistry || createAdapterRegistry();
   const summary = reg.getSummary();
+  const byId = Object.fromEntries(summary.adapters.map(a => [a.id, a]));
   const deferredIds = summary.adapters.filter(a => a.status === 'deferred').map(a => a.id);
-  const honestDeferred = ['media-playback', 'creative-apps', 'android-voice'].every(id => deferredIds.includes(id));
+
+  const mediaAdapter = byId['media-playback'];
+  const creativeAdapter = byId['creative-apps'];
+  const androidVoiceAdapter = byId['android-voice'];
+
+  const mediaCreativeReady = Boolean(
+    mediaAdapter &&
+    mediaAdapter.status !== 'deferred' &&
+    Array.isArray(mediaAdapter.capabilities) &&
+    mediaAdapter.capabilities.length > 0 &&
+    creativeAdapter &&
+    creativeAdapter.status !== 'deferred' &&
+    Array.isArray(creativeAdapter.capabilities) &&
+    creativeAdapter.capabilities.length > 0
+  );
+  checks.push({
+    name: 'media_and_creative_adapters_active',
+    pass: mediaCreativeReady,
+    detail: `media-playback=${mediaAdapter?.status || 'missing'}(${(mediaAdapter?.capabilities || []).length}), creative-apps=${creativeAdapter?.status || 'missing'}(${(creativeAdapter?.capabilities || []).length})`
+  });
+
+  const honestDeferred = Boolean(
+    androidVoiceAdapter &&
+    androidVoiceAdapter.status === 'deferred' &&
+    deferredIds.includes('android-voice') &&
+    !deferredIds.includes('media-playback') &&
+    !deferredIds.includes('creative-apps') &&
+    summary.deferred >= 1
+  );
   checks.push({
     name: 'deferred_domains_honestly_labeled',
-    pass: honestDeferred && summary.deferred >= 3,
+    pass: honestDeferred,
     detail: `deferred=[${deferredIds.join(', ')}]`
   });
   checks.push({
@@ -254,7 +284,39 @@ function runGateAdapterHonesty({ adapterRegistry = null } = {}) {
     name: 'Adapter Registry & Deferred Honesty',
     domain: 'platform',
     status: passed ? 'PASS' : 'FAIL',
-    detail: passed ? 'Adapter registry accurately distinguishes ready, unavailable, and deferred domains.' : 'Adapter registry honesty check failed.',
+    detail: passed ? 'Adapter registry accurately distinguishes active media/creative, unavailable, and deferred domains.' : 'Adapter registry honesty check failed.',
+    checks
+  };
+}
+
+function runGateCoreTestSuites(coreTestResults) {
+  const checks = [];
+  if (coreTestResults.length === 0) {
+    checks.push({
+      name: 'core_test_suites_non_empty',
+      pass: false,
+      detail: 'coreTestResults was empty; at least one verified test suite result is required.'
+    });
+  } else {
+    for (const r of coreTestResults) {
+      const name = r && typeof r.name === 'string' && r.name.trim() ? r.name.trim() : 'unnamed_suite';
+      const pass = Boolean(r && r.passed === true);
+      const detail = r && typeof r.detail === 'string' && r.detail.trim()
+        ? r.detail.trim()
+        : (pass ? 'passed' : 'failed');
+      checks.push({ name, pass, detail });
+    }
+  }
+  const passed = coreTestResults.length > 0 && coreTestResults.every(r => Boolean(r && r.passed === true));
+  const passedCount = checks.filter(c => c.pass).length;
+  return {
+    id: 'core-test-suites',
+    name: 'Core Gateway & Control Center Test Suites',
+    domain: 'verification',
+    status: passed ? 'PASS' : 'FAIL',
+    detail: passed
+      ? `All ${coreTestResults.length} core test suites passed.`
+      : `Core test suite verification failed (${passedCount}/${coreTestResults.length} passed).`,
     checks
   };
 }
@@ -342,7 +404,7 @@ function runMasterAcceptanceGates(coreGates) {
       name: 'Control Center & Mission Control',
       status: controlCenterPresent && gatePass('core-authz') ? 'PASS' : 'FAIL',
       verificationLevel: 'TEST VERIFIED',
-      detail: '6-tab Control Center shell, dual Light/Dark theme, AuthGate, and preview session resilience verified.'
+      detail: '5-tab Control Center shell, dual Light/Dark theme, AuthGate, and preview session resilience verified.'
     },
     {
       code: 'B',
@@ -429,14 +491,18 @@ function buildLiveVerificationChecklist() {
 }
 
 function runQualificationChecks(opts = {}) {
+  const { adapterRegistry = null, coreTestResults = null } = opts || {};
   const gates = [
     runGateCoreAuthz(),
     runGateReceiptsAndMemory(),
     runGateDesktopBrowserContracts(),
     runGateMcpAndClientConfigs(),
-    runGateAdapterHonesty(opts),
+    runGateAdapterHonesty({ adapterRegistry }),
     runGateHostPlatformReadiness()
   ];
+  if (coreTestResults !== null && coreTestResults !== undefined) {
+    gates.push(runGateCoreTestSuites(Array.isArray(coreTestResults) ? coreTestResults : []));
+  }
   const acceptanceGates = runMasterAcceptanceGates(gates);
   const liveVerificationChecklist = buildLiveVerificationChecklist();
 

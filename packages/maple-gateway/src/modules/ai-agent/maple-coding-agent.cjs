@@ -23,7 +23,7 @@ const { writeAtomicProtectedFile } = require('../../hub-tokens.cjs');
 const { scrubSecrets } = require('../../provider-credential-store.cjs');
 
 const SESSIONS_SCHEMA = 'maple.coding-agent-sessions/1';
-const GEMINI_MODEL = 'gemini-4-hydrogen';
+const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 const MAX_SESSIONS = 40;
 const MAX_MESSAGES_PER_SESSION = 160;
 const MAX_TOOL_TURNS_PER_MESSAGE = 10;
@@ -139,11 +139,22 @@ function parseLocalModelTurn(rawText) {
   return { action: 'final', answer: txt || 'No response generated.' };
 }
 
+function cleanOptionalModel(val) {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.length > 128 || trimmed.includes('\0') || /[\r\n]/.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
 function createMapleCodingAgent({
   coordinationDir = null,
   rootDir = null,
   unifiedToolHub,
   providerRouter = null,
+  configStore = null,
+  geminiModel = null,
   workspaceRoot = process.cwd(),
   geminiClientFactory = null,
   now = () => Date.now(),
@@ -152,6 +163,20 @@ function createMapleCodingAgent({
 } = {}) {
   if (!unifiedToolHub || typeof unifiedToolHub.executeTool !== 'function') {
     throw new TypeError('unified_tool_hub_required');
+  }
+
+  function resolveGeminiModel() {
+    const explicit = cleanOptionalModel(geminiModel);
+    if (explicit) return explicit;
+    const fromEnv = cleanOptionalModel(process.env.MAPLE_GEMINI_MODEL);
+    if (fromEnv) return fromEnv;
+    if (configStore && typeof configStore.getAi === 'function') {
+      try {
+        const fromConfig = cleanOptionalModel(configStore.getAi()?.geminiModel);
+        if (fromConfig) return fromConfig;
+      } catch {}
+    }
+    return DEFAULT_GEMINI_MODEL;
   }
 
   const baseDir = rootDir || (coordinationDir ? path.join(coordinationDir, 'agent-sessions') : defaultSessionsRoot());
@@ -336,7 +361,7 @@ function createMapleCodingAgent({
     const localConfigured = Boolean(providerRouter && typeof providerRouter.executeCompletion === 'function');
     return {
       geminiConfigured,
-      geminiModel: GEMINI_MODEL,
+      geminiModel: resolveGeminiModel(),
       localFallbackAvailable: localConfigured,
       defaultMode: geminiConfigured ? 'auto' : 'local',
       toolCount: unifiedToolHub.listTools({ scope: 'all' }).length
@@ -344,6 +369,7 @@ function createMapleCodingAgent({
   }
 
   async function runGeminiLoop(sessionId, initialInputSteps) {
+    const activeModel = resolveGeminiModel();
     let ai = null;
     try {
       ai = await getGeminiClient();
@@ -382,7 +408,7 @@ function createMapleCodingAgent({
       let interaction;
       try {
         interaction = await ai.interactions.create({
-          model: GEMINI_MODEL,
+          model: activeModel,
           input: historySteps,
           system_instruction: systemInstruction,
           tools: geminiTools,
@@ -404,7 +430,7 @@ function createMapleCodingAgent({
         const finalText = cleanStr(interaction?.output_text || '', 24000).trim() ||
           'Completed inspection. See tool execution results above for observed Maple data.';
         updateSessionLocked(sessionId, s => {
-          s.activeEngine = `gemini:${GEMINI_MODEL}`;
+          s.activeEngine = `gemini:${activeModel}`;
           s.status = 'completed';
           s.pendingApproval = null;
           s.lastError = null;
@@ -414,7 +440,7 @@ function createMapleCodingAgent({
             role: 'assistant',
             text: finalText,
             thought: thoughtSummary || null,
-            engine: `gemini:${GEMINI_MODEL}`,
+            engine: `gemini:${activeModel}`,
             createdAt: new Date(now()).toISOString()
           });
         });
@@ -437,7 +463,7 @@ function createMapleCodingAgent({
             arguments: isPlainObject(c.arguments) ? c.arguments : {}
           }));
           updateSessionLocked(sessionId, s => {
-            s.activeEngine = `gemini:${GEMINI_MODEL}`;
+            s.activeEngine = `gemini:${activeModel}`;
             s.status = 'awaiting_approval';
             s.lastError = null;
             s.geminiHistory = [...historySteps, ...resultSteps].slice(-60);
@@ -478,7 +504,7 @@ function createMapleCodingAgent({
         });
 
         updateSessionLocked(sessionId, s => {
-          s.activeEngine = `gemini:${GEMINI_MODEL}`;
+          s.activeEngine = `gemini:${activeModel}`;
           s.messages.push({
             id: `msg_${crypto.randomBytes(5).toString('hex')}`,
             role: 'tool',
@@ -513,7 +539,7 @@ function createMapleCodingAgent({
         id: `msg_${crypto.randomBytes(5).toString('hex')}`,
         role: 'assistant',
         text: 'Reached the bounded tool-step limit for this turn. Review the executed tool cards above or send a follow-up prompt to continue.',
-        engine: `gemini:${GEMINI_MODEL}`,
+        engine: `gemini:${activeModel}`,
         createdAt: new Date(now()).toISOString()
       });
     });
@@ -915,6 +941,7 @@ function createMapleCodingAgent({
 }
 
 module.exports = {
-  GEMINI_MODEL,
+  GEMINI_MODEL: DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_MODEL,
   createMapleCodingAgent
 };

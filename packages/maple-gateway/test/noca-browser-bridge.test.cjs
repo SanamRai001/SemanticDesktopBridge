@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const https = require('node:https');
+const net = require('node:net');
 
 const { createFreefallController } = require('../src/adapters/freefall-bridge.cjs');
 const { createNocaBrowserController, validateBrowserUrl } = require('../src/adapters/noca-browser-bridge.cjs');
@@ -22,6 +23,18 @@ const volumePolicy = require('../src/volume-policy.cjs');
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
 }
 
 function httpJson(port, { method = 'GET', urlPath = '/', headers = {}, body = null } = {}) {
@@ -444,7 +457,7 @@ test('M2: Rank 3 gating, blocked URL schemes, read-only tabs (riskRank 1), and C
   }
 });
 
-test('M2 Live: NOCA Browser Controller on 127.0.0.1:8001 over CA-verified HTTPS + bearer auth opens https://example.com and stops cleanly', { timeout: 90000 }, async (t) => {
+test('M2 Live: NOCA Browser Controller on dynamic loopback port over CA-verified HTTPS + bearer auth opens https://example.com and stops cleanly', { timeout: 90000 }, async (t) => {
   const pkgDir = path.resolve(__dirname, '..', '..', 'maple-noca-browser');
   const pythonExe = path.join(pkgDir, '.venv', 'Scripts', 'python.exe');
   if (!fs.existsSync(pythonExe) || !fs.existsSync(path.join(pkgDir, 'run_server.py'))) {
@@ -454,17 +467,18 @@ test('M2 Live: NOCA Browser Controller on 127.0.0.1:8001 over CA-verified HTTPS 
 
   const dir = makeTempDir('maple-noca-m2-live-');
   const browserRuntimeDir = path.join(dir, 'noca-browser-live');
+  const port = await freePort();
   const controller = createNocaBrowserController({
     runtimeDir: browserRuntimeDir,
-    defaultPort: 8001,
+    defaultPort: port,
   });
 
   let spawnedPid = null;
   try {
-    const started = await controller.start({ targetPort: 8001, headless: true });
+    const started = await controller.start({ targetPort: port, headless: true });
     spawnedPid = started.pid;
     assert.equal(started.host, '127.0.0.1');
-    assert.equal(started.port, 8001);
+    assert.equal(started.port, port);
     assert.equal(started.running, true);
     assert.equal(started.ready, true);
     assert.ok(spawnedPid > 0);
@@ -472,9 +486,9 @@ test('M2 Live: NOCA Browser Controller on 127.0.0.1:8001 over CA-verified HTTPS 
     // CA-verified HTTPS + bearer auth check
     const caPem = fs.readFileSync(path.join(browserRuntimeDir, 'cert.pem'));
     const token = fs.readFileSync(path.join(browserRuntimeDir, 'token.txt'), 'utf8').trim();
-    const unauth = await httpsRaw({ port: 8001, urlPath: '/health/ready', caPem });
+    const unauth = await httpsRaw({ port, urlPath: '/health/ready', caPem });
     assert.equal(unauth.statusCode, 401);
-    const authed = await httpsRaw({ port: 8001, urlPath: '/health/ready', caPem, token });
+    const authed = await httpsRaw({ port, urlPath: '/health/ready', caPem, token });
     assert.equal(authed.statusCode, 200);
     assert.equal(authed.body?.ready, true);
 

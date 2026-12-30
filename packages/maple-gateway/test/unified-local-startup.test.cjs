@@ -113,10 +113,10 @@ test('Phase U1: Hub startup, graceful IPC shutdown, native-child cleanup (no orp
     assert.ok(initReply.result?.protocolVersion);
 
     const listReply = await sendRpc({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
-    assert.equal(listReply.result.tools.length, 21, 'stdio-to-HTTP proxy must expose the canonical default HTTP-safe catalog plus maple_agent_task when Control API agent bridge is active');
+    assert.equal(listReply.result.tools.length, 52, 'stdio-to-HTTP proxy must expose the canonical default HTTP-safe catalog (52 tools) when Control API unified tool hub and agent bridge are active');
     const proxyToolNames = new Set(listReply.result.tools.map(tool => tool.name));
     assert.ok(proxyToolNames.has('maple_agent_task'), 'HTTP proxy must expose maple_agent_task when Control API agent bridge is active');
-    for (const name of ['maple_repo_status', 'maple_windows_diagnostic', 'maple_media_status', 'maple_playwright_preflight']) {
+    for (const name of ['maple_agent_list', 'maple_noca_windows', 'maple_personal_get_today', 'maple_repo_status', 'maple_windows_diagnostic', 'maple_media_status', 'maple_playwright_preflight']) {
       assert.ok(proxyToolNames.has(name), `HTTP proxy missing newly supported safe tool: ${name}`);
     }
     assert.ok(!proxyToolNames.has('maple_host_command'));
@@ -1142,6 +1142,7 @@ test('Vite-proxied owner auth: CLI origin validation, default empty allowlist, s
       hubPort: 0,
       oauthPort: 0,
       controlPort: 0,
+      lifecycleControlPort: 0,
       uiPort: freeUiPort,
       enableUi: true,
       enableTunnel: false,
@@ -1179,6 +1180,7 @@ test('Vite-proxied owner auth: CLI origin validation, default empty allowlist, s
       hubPort: 0,
       oauthPort: 0,
       controlPort: 0,
+      lifecycleControlPort: 0,
       uiPort: 5173,
       enableUi: false,
       enableTunnel: false,
@@ -1213,6 +1215,9 @@ test('Vite-proxied owner auth: CLI origin validation, default empty allowlist, s
     });
     assert.equal(transpiled.diagnostics?.length || 0, 0);
 
+    const viteConfigUrl = JSON.stringify(require('node:url').pathToFileURL(viteConfigPath).href);
+    const cjsViteConfig = transpiled.outputText.replace(/\bimport\.meta\.url\b/g, viteConfigUrl);
+
     const evalViteConfig = (envOverride) => {
       const mod = { exports: {} };
       const sandbox = {
@@ -1225,7 +1230,7 @@ test('Vite-proxied owner auth: CLI origin validation, default empty allowlist, s
           throw new Error(`unexpected_require:${id}`);
         }
       };
-      vm.runInNewContext(transpiled.outputText, sandbox);
+      vm.runInNewContext(cjsViteConfig, sandbox);
       return mod.exports.default;
     };
 
@@ -1399,7 +1404,7 @@ test('Developer Access UX: Control API Rank 2 grant creation, balanced tests.run
       method: 'POST',
       urlPath: '/api/v1/security/grants',
       headers: authed,
-      body: { clientId: 'chatgpt-tunnel', repoId: 'sample-repo', capability: 'git.commit' }
+      body: { clientId: 'chatgpt-tunnel', repoId: 'sample-repo', capability: 'command.exec' }
     });
     assert.equal(badCap.statusCode, 400);
     assert.equal(JSON.parse(badCap.body).error, 'unsupported_grant_capability');
@@ -1597,6 +1602,7 @@ test('Runtime registry path: supervisor forwards its state dir so the Hub report
       hubPort: 0,
       oauthPort: 0,
       controlPort: 0,
+      lifecycleControlPort: 0,
       enableUi: false,
       enableTunnel: false,
       openBrowser: false,

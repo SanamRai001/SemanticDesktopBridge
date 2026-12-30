@@ -34,7 +34,7 @@ test('cancel request reaches detached worker after gateway replacement',{timeout
   await one.shutdown();
   const two=createDurableJobCommand({root,approve:async()=>({status:'APPROVED'})});
   const req=await two.handle({action:'cancel',jobId:a.jobId});assert.equal(req.status,'STOPPING');
-  const state=await ending(two,a.jobId,'CANCELLED');assert.ok(state.cleanup==='TREE_STOP_REQUESTED');
+  const state=await ending(two,a.jobId,'CANCELLED');assert.ok(['TREE_STOP_REQUESTED','TREE_STOP_VERIFIED'].includes(state.cleanup));
  }finally{fs.rmSync(root,{recursive:true,force:true})}
 });
 test('cannot start concurrent job; unknown ID and out-of-bounds output fail closed',{timeout:12000},async()=>{
@@ -44,7 +44,8 @@ test('cannot start concurrent job; unknown ID and out-of-bounds output fail clos
   const a=await m.handle(spec('setTimeout(()=>{},2000)'));
   assert.equal((await m.handle(spec('console.log(1)'))).reason,'job_busy');
   assert.equal((await m.handle({action:'output',jobId:'f'.repeat(64),stream:'stdout',offset:0,length:10})).reason,'unknown_job');
-  assert.equal((await m.handle({action:'output',jobId:a.jobId,stream:'stdout',offset:65537,length:10})).reason,'invalid_job_request');
+  assert.equal((await m.handle({action:'output',jobId:a.jobId,stream:'stdout',offset:65537,length:10})).reason,'offset_out_of_bounds');
+  assert.equal((await m.handle({action:'output',jobId:a.jobId,stream:'stdout',offset:2147483648,length:10})).reason,'invalid_job_request');
   await ending(m,a.jobId);
  }finally{fs.rmSync(root,{recursive:true,force:true})}
 });

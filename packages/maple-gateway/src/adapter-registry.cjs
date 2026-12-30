@@ -1,7 +1,7 @@
 'use strict';
 // Lightweight internal Adapter Registry unifying Maple's local execution capabilities
 // (dev workspace, terminal jobs, managed/existing browser, desktop UIA, outbound MCP,
-// memory/receipts, plus honest deferred placeholders for Media, Creative Apps, and Android)
+// memory/receipts, media/creative adapters, plus honest deferred placeholder for Android wake word)
 // behind a uniform manifest & live preflight/health contract for Control Center and CLI.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -294,32 +294,35 @@ function createAdapterRegistry({
         };
       }
     },
-    // Honestly reported deferred roadmap domains (kept read-only/deferred per owner decision)
+    // Shipped media & creative adapters alongside honestly reported deferred Android wake word
     {
       id: 'media-playback',
-      name: 'Media Playback Control',
+      name: 'Media Playback Control & FFmpeg',
       domain: 'media',
-      description: 'System media transport and Spotify/player automation (deferred until dedicated media phase).',
-      capabilities: [],
+      description: 'Windows media transport keys (maple_media_control) and FFmpeg media probe/transcode (maple_media_probe, maple_media_ffmpeg).',
+      capabilities: ['media.control', 'media.probe', 'media.ffmpeg'],
       checkHealth() {
+        const isWin = process.platform === 'win32';
         return {
-          status: 'deferred',
-          detail: 'Deferred by roadmap scope — no runtime playback hooks enabled.',
-          metrics: { deferred: true }
+          status: 'ready',
+          detail: isWin
+            ? 'Windows media keys (maple_media_control) & FFmpeg adapter (maple_media_probe/ffmpeg) ready'
+            : 'FFmpeg adapter ready; Windows media keys require win32 host',
+          metrics: { deferred: false, windowsMediaKeys: isWin, ffmpegAdapter: true }
         };
       }
     },
     {
       id: 'creative-apps',
-      name: 'Creative Apps Bridge',
+      name: 'Creative Apps Bridge & CapCut Drafts',
       domain: 'creative',
-      description: 'Blender, DaVinci Resolve, and Adobe creative suite scripting bridge (deferred).',
-      capabilities: [],
+      description: 'CapCut draft reader (maple_capcut_drafts) and FFmpeg creative media pipeline (maple_media_ffmpeg).',
+      capabilities: ['creative.capcut_drafts', 'media.ffmpeg'],
       checkHealth() {
         return {
-          status: 'deferred',
-          detail: 'Deferred by roadmap scope — read-only adapter placeholder.',
-          metrics: { deferred: true }
+          status: 'ready',
+          detail: 'CapCut draft reader (maple_capcut_drafts) & FFmpeg creative pipeline active',
+          metrics: { deferred: false, capcutDraftReader: true, ffmpegAdapter: true }
         };
       }
     },

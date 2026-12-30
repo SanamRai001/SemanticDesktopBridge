@@ -2,7 +2,7 @@
 // Real fixed-root Git status equivalence. No repository filenames, diffs, or file writes.
 const {spawnSync}=require('node:child_process');
 const path=require('node:path');
-const {parseGitStatus}=require('./maple-git-status.cjs');
+const {parseGitStatus}=require('../packages/maple-gateway/src/scripts/maple-git-status.cjs');
 const root=path.resolve(__dirname,'..');
 const git=(args)=>spawnSync('git',['-C',root,...args],{
  cwd:root,encoding:'utf8',windowsHide:true,shell:false,timeout:5000,maxBuffer:65536

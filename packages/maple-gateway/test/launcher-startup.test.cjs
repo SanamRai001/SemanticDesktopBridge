@@ -55,7 +55,7 @@ function probeStub(routes) {
 function baseOptions(overrides = {}) {
   return {
     stateDir: makeTempDir('maple-launcher-state-'),
-    ports: { ...DEFAULT_PORTS, hub: 49121, control: 49123, ui: 49127 },
+    ports: { ...DEFAULT_PORTS, hub: 49121, oauth: 0, control: 49123, ui: 49127, lifecycle: 0 },
     nodeVersion: '22.11.0',
     viteBin: makeViteStub(),
     stdout: () => {},
@@ -100,7 +100,7 @@ test('healthy instance is reused: no spawn, browser opens', async () => {
   const opened = [];
   let spawned = false;
   const result = await runLauncher(baseOptions({
-    ports: { hub: 49121, control: 49123, ui: 49127 },
+    ports: { hub: 49121, oauth: 0, control: 49123, ui: 49127, lifecycle: 0 },
     probe: probeStub({
       '49121/health': { reachable: true, status: 200, body: '{"status":"ok"}' },
       '49127/': { reachable: true, status: 200, body: '<html></html>' }
@@ -176,7 +176,7 @@ test('spawned supervisor arguments are local-only, detached and never contain a 
   const logPath = path.join(stateDir, 'logs', 'supervisor-test.log');
   const result = spawnSupervisorDetached({
     stateDir,
-    ports: { hub: 49221, control: 49223, ui: 49227 },
+    ports: { hub: 49221, oauth: 0, control: 49223, ui: 49227, lifecycle: 0 },
     logPath,
     spawnImpl: (command, args, options) => {
       captured.push({ command, args, options });

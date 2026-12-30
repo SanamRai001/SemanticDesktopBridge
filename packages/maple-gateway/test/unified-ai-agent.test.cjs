@@ -7,7 +7,12 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { createUnifiedToolHub } = require('../src/modules/ai-agent/unified-tool-hub.cjs');
-const { createMapleCodingAgent } = require('../src/modules/ai-agent/maple-coding-agent.cjs');
+const {
+  createMapleCodingAgent,
+  GEMINI_MODEL,
+  DEFAULT_GEMINI_MODEL
+} = require('../src/modules/ai-agent/maple-coding-agent.cjs');
+const { createConfigStore } = require('../src/config-store.cjs');
 const { createPersonalWorkspaceStore } = require('../src/modules/workspace/personal-workspace.cjs');
 const { createAgentOrchestrator } = require('../src/modules/agents/agent-orchestrator.cjs');
 const { createTerminalAgent } = require('../src/modules/agents/terminal-agent.cjs');
@@ -486,6 +491,75 @@ test('Mobile Unified Agent API (/api/v1/mobile/agent/*) and maple-cli (tools + a
     assert.ok(JSON.parse(sessionsOut.stdout).sessions.length >= 1);
   } finally {
     if (server && typeof server.close === 'function') await server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('MapleCodingAgent resolves Gemini model via explicit override -> MAPLE_GEMINI_MODEL -> configStore -> DEFAULT_GEMINI_MODEL', async () => {
+  const { dir, repoDir, coordDir } = makeTempEnv();
+  const prevEnvModel = process.env.MAPLE_GEMINI_MODEL;
+  delete process.env.MAPLE_GEMINI_MODEL;
+  try {
+    assert.equal(DEFAULT_GEMINI_MODEL, 'gemini-4-hydrogen');
+    assert.equal(GEMINI_MODEL, DEFAULT_GEMINI_MODEL);
+
+    const hub = createUnifiedToolHub({ workspaceRoot: repoDir });
+    const configStore = createConfigStore({ coordinationDir: coordDir });
+    assert.equal(configStore.getAi().geminiModel, null);
+
+    const seenModels = [];
+    const mockGeminiClient = {
+      interactions: {
+        create: async req => {
+          seenModels.push(req.model);
+          return { output_text: 'ok', steps: [] };
+        }
+      }
+    };
+
+    // 1. Default fallback
+    const defaultAgent = createMapleCodingAgent({
+      coordinationDir: coordDir,
+      unifiedToolHub: hub,
+      configStore,
+      workspaceRoot: repoDir,
+      geminiClientFactory: () => mockGeminiClient
+    });
+    assert.equal(defaultAgent.getEngineStatus().geminiModel, DEFAULT_GEMINI_MODEL);
+
+    // 2. configStore.updateAi({ geminiModel })
+    const updatedAi = configStore.updateAi({ geminiModel: 'gemini-custom-config' });
+    assert.equal(updatedAi.geminiModel, 'gemini-custom-config');
+    assert.equal(defaultAgent.getEngineStatus().geminiModel, 'gemini-custom-config');
+
+    const cfgSession = await defaultAgent.sendMessage({ text: 'Check model from config', engineMode: 'gemini' });
+    assert.equal(cfgSession.status, 'completed');
+    assert.equal(cfgSession.activeEngine, 'gemini:gemini-custom-config');
+    assert.equal(seenModels.at(-1), 'gemini-custom-config');
+
+    // 3. MAPLE_GEMINI_MODEL overrides configStore
+    process.env.MAPLE_GEMINI_MODEL = 'gemini-custom-env';
+    assert.equal(defaultAgent.getEngineStatus().geminiModel, 'gemini-custom-env');
+    const envSession = await defaultAgent.sendMessage({ text: 'Check model from env', engineMode: 'gemini' });
+    assert.equal(envSession.activeEngine, 'gemini:gemini-custom-env');
+    assert.equal(seenModels.at(-1), 'gemini-custom-env');
+
+    // 4. Explicit constructor option overrides env and configStore
+    const explicitAgent = createMapleCodingAgent({
+      coordinationDir: coordDir,
+      unifiedToolHub: hub,
+      configStore,
+      geminiModel: 'gemini-explicit-override',
+      workspaceRoot: repoDir,
+      geminiClientFactory: () => mockGeminiClient
+    });
+    assert.equal(explicitAgent.getEngineStatus().geminiModel, 'gemini-explicit-override');
+    const expSession = await explicitAgent.sendMessage({ text: 'Check explicit model', engineMode: 'gemini' });
+    assert.equal(expSession.activeEngine, 'gemini:gemini-explicit-override');
+    assert.equal(seenModels.at(-1), 'gemini-explicit-override');
+  } finally {
+    if (prevEnvModel === undefined) delete process.env.MAPLE_GEMINI_MODEL;
+    else process.env.MAPLE_GEMINI_MODEL = prevEnvModel;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

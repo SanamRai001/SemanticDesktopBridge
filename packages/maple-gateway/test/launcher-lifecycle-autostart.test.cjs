@@ -91,7 +91,7 @@ test('startGatewayThroughSupervisor interprets lifecycle responses without leaki
   const dir = makeTempDir('maple-launcher-start-');
   try {
     writeProtectedToken(dir);
-    const ports = { ...DEFAULT_PORTS, hub: 49121, control: 49123, ui: 49127, lifecycle: 49128 };
+    const ports = { ...DEFAULT_PORTS, hub: 49121, oauth: 0, control: 49123, ui: 49127, lifecycle: 49128 };
     const posts = [];
     const post = async (port, pathname, options) => {
       posts.push({ port, pathname, options });
@@ -157,7 +157,7 @@ function stoppedGatewayOptions(overrides = {}) {
   writeRegistry(stateDir);
   return {
     stateDir,
-    ports: { ...DEFAULT_PORTS, hub: 49791, control: 49792, ui: 49793, lifecycle: 49794 },
+    ports: { ...DEFAULT_PORTS, hub: 49791, oauth: 0, control: 49792, ui: 49793, lifecycle: 49794 },
     nodeVersion: '22.11.0',
     viteBin: makeViteStub(),
     probe: async () => ({ reachable: false, status: 0, body: '' }),
@@ -264,7 +264,7 @@ test('F10.1: a lifecycle timeout is distinct from an unreachable supervisor', as
   const dir = makeTempDir('maple-launcher-timeout-');
   try {
     writeProtectedToken(dir);
-    const ports = { ...DEFAULT_PORTS, hub: 49321, control: 49323, ui: 49327, lifecycle: 49328 };
+    const ports = { ...DEFAULT_PORTS, hub: 49321, oauth: 0, control: 49323, ui: 49327, lifecycle: 49328 };
     const timedOut = await startGatewayThroughSupervisor({
       stateDir: dir,
       ports,

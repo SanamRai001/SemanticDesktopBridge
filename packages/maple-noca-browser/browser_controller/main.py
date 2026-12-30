@@ -75,17 +75,3 @@ def health():
         "message": "Browser Use API is running",
         "version": "1.0.0",
     }
-
-
-# Test endpoint for debugging
-@app.get("/test")
-def test():
-    """Simple test endpoint to verify server is working."""
-    return {"status": "ok", "message": "Server is running"}
-
-
-# Test browser endpoint for debugging
-@app.post("/test-browser")
-def test_browser():
-    """Simple test endpoint for browser operations."""
-    return {"status": "ok", "message": "Browser test endpoint reached"}

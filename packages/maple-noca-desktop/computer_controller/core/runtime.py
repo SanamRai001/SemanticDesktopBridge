@@ -126,8 +126,19 @@ def server_settings(config: RuntimeConfig | None = None) -> ServerSettings:
     )
 
 
+def _default_log_base_dir() -> Path:
+    env_dir = os.getenv("NOCA_LOG_DIR") or os.getenv("COMPUTER_INTERACTION_LOG_DIR")
+    if env_dir and env_dir.strip():
+        return Path(env_dir.strip())
+    if platform.system() == "Windows":
+        local_app_data = os.getenv("LOCALAPPDATA")
+        if local_app_data and local_app_data.strip():
+            return Path(local_app_data.strip()) / "Maple" / "noca"
+    return Path.home() / ".maple" / "noca"
+
+
 def configure_logging(base_dir: Path | None = None) -> Path:
-    root = Path(base_dir or Path.cwd())
+    root = Path(base_dir) if base_dir is not None else _default_log_base_dir()
     log_file = root / "logs" / "computer_controller.log"
     log_file.parent.mkdir(parents=True, exist_ok=True)
     level_name = os.getenv("COMPUTER_INTERACTION_LOG_LEVEL", "INFO").upper()

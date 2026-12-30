@@ -70,7 +70,52 @@ test('Phase 6 Acceptance Qualification Runner evaluates all 8 Master Brief Gates
   assert.equal(report.acceptanceGates.length, 8);
   assert.equal(report.acceptanceSummary.failed, 0);
   assert.deepEqual(report.acceptanceGates.map(g => g.code), ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']);
+  assert.ok(report.acceptanceGates[0].detail.includes('5-tab Control Center shell'));
   assert.ok(Array.isArray(report.liveVerificationChecklist) && report.liveVerificationChecklist.length >= 4);
+});
+
+test('Phase 6 Acceptance Qualification Runner fails closed on failing or empty coreTestResults', () => {
+  const adapterRegistry = createAdapterRegistry();
+
+  // 1. Failing suite forces overall === 'FAIL'
+  const failedReport = runQualificationChecks({
+    adapterRegistry,
+    coreTestResults: [
+      { name: 'maple-gateway-test-serial', passed: true, detail: 'ok' },
+      { name: 'maple-control-center-test', passed: false, detail: 'exit=1' }
+    ]
+  });
+  assert.equal(failedReport.overall, 'FAIL');
+  assert.equal(failedReport.gates.length, 7);
+  const failedCoreGate = failedReport.gates.find(g => g.id === 'core-test-suites');
+  assert.ok(failedCoreGate);
+  assert.equal(failedCoreGate.status, 'FAIL');
+  assert.equal(failedReport.summary.failed, 1);
+
+  // 2. Empty coreTestResults array also fails closed
+  const emptyReport = runQualificationChecks({
+    adapterRegistry,
+    coreTestResults: []
+  });
+  assert.equal(emptyReport.overall, 'FAIL');
+  const emptyCoreGate = emptyReport.gates.find(g => g.id === 'core-test-suites');
+  assert.ok(emptyCoreGate);
+  assert.equal(emptyCoreGate.status, 'FAIL');
+
+  // 3. All passing coreTestResults passes core-test-suites gate
+  const passingReport = runQualificationChecks({
+    adapterRegistry,
+    coreTestResults: [
+      { name: 'maple-gateway-test-serial', passed: true, detail: 'ok' },
+      { name: 'maple-gateway-durable-job', passed: true, detail: 'ok' },
+      { name: 'maple-control-center-test', passed: true, detail: 'ok' }
+    ]
+  });
+  assert.notEqual(passingReport.overall, 'FAIL');
+  const passCoreGate = passingReport.gates.find(g => g.id === 'core-test-suites');
+  assert.ok(passCoreGate);
+  assert.equal(passCoreGate.status, 'PASS');
+  assert.equal(passingReport.summary.failed, 0);
 });
 
 test('Phase 6 F8 Capability Packages: secret-scrubbed export, permission-diff preview, and audited starter pack import', () => {

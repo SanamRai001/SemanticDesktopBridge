@@ -248,7 +248,9 @@ test('local-only startup never reads the tunnel credential store', async () => {
   const supervisor = createUnifiedSupervisor({
     stateDir,
     hubPort: 0,
+    oauthPort: 0,
     controlPort: 0,
+    lifecycleControlPort: 0,
     enableUi: false,
     enableTunnel: false,
     openBrowser: false,

@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const {spawnSync}=require('node:child_process');
-const {parseGitStatus}=require('./maple-git-status.cjs');
+const {parseGitStatus}=require('../packages/maple-gateway/src/scripts/maple-git-status.cjs');
 let dir=null,checks=[],errors=[],cleaned=false;
 const check=(name,ok)=>{checks.push(name);if(!ok)errors.push(name);};
 function git(args){

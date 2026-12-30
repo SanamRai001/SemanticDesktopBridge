@@ -4,10 +4,10 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const {performance}=require('node:perf_hooks');
-const {createOwnedFixture}=require('./maple-owned-browser-fixture.cjs');
+const {createOwnedFixture}=require('../packages/maple-gateway/src/scripts/maple-owned-browser-fixture.cjs');
 const {createManagedBrowserReader}=require('./maple-managed-browser-reader.cjs');
 const {resolveSession}=require('./maple-session-core.cjs');
-const {createBrowserOperations}=require('./maple-browser-operations.cjs');
+const {createBrowserOperations}=require('../packages/maple-gateway/src/scripts/maple-browser-operations.cjs');
 const root=path.resolve(__dirname,'..');
 const pkg=path.join(root,'tools/browser/node_modules/playwright/package.json');
 const allowedCases=new Set(['normal','renamed','ambiguous','stale']);

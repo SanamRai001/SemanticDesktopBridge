@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const https = require('node:https');
+const net = require('node:net');
 const { spawn, spawnSync } = require('node:child_process');
 
 const { createFreefallController } = require('../src/adapters/freefall-bridge.cjs');
@@ -23,6 +24,18 @@ const volumePolicy = require('../src/volume-policy.cjs');
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
 }
 
 function httpJson(port, { method = 'GET', urlPath = '/', headers = {}, body = null } = {}) {
@@ -670,7 +683,7 @@ test('M1: Idempotency replay/conflict, multi-step batch #idx/deadline, stale sta
   }
 });
 
-test('M1 Live: Firefox Ctrl+T / Ctrl+W round-trip on 127.0.0.1:18000 over CA-verified HTTPS + bearer auth', { timeout: 60000 }, async (t) => {
+test('M1 Live: Firefox Ctrl+T / Ctrl+W round-trip on dynamic loopback port over CA-verified HTTPS + bearer auth', { timeout: 60000 }, async (t) => {
   const firefoxExe = findFirefoxExe();
   if (!firefoxExe || process.platform !== 'win32') {
     t.skip('Firefox desktop binary or Windows host unavailable');
@@ -680,24 +693,25 @@ test('M1 Live: Firefox Ctrl+T / Ctrl+W round-trip on 127.0.0.1:18000 over CA-ver
   const dir = makeTempDir('maple-noca-m1-live-');
   const nocaRuntimeDir = path.join(dir, 'noca-runtime');
   fs.mkdirSync(nocaRuntimeDir, { recursive: true });
+  const port = await freePort();
   const nocaController = createNocaDesktopController({
     runtimeDir: nocaRuntimeDir,
-    defaultPort: 18000,
+    defaultPort: port,
   });
 
   let openedDedicatedWindow = false;
   try {
-    const started = await nocaController.start({ targetPort: 18000 });
+    const started = await nocaController.start({ targetPort: port });
     assert.equal(started.host, '127.0.0.1');
-    assert.equal(started.port, 18000);
+    assert.equal(started.port, port);
     assert.equal(started.running, true);
     assert.equal(started.ready, true);
 
     const caPem = fs.readFileSync(path.join(nocaRuntimeDir, 'cert.pem'));
     const token = fs.readFileSync(path.join(nocaRuntimeDir, 'token.txt'), 'utf8').trim();
-    const unauth = await httpsRaw({ port: 18000, urlPath: '/health/ready', caPem });
+    const unauth = await httpsRaw({ port, urlPath: '/health/ready', caPem });
     assert.equal(unauth.statusCode, 401);
-    const authed = await httpsRaw({ port: 18000, urlPath: '/health/ready', caPem, token });
+    const authed = await httpsRaw({ port, urlPath: '/health/ready', caPem, token });
     assert.equal(authed.statusCode, 200);
     assert.equal(authed.body?.data?.ready, true);
 

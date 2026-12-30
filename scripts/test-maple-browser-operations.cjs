@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {createBrowserOperations,BrowserOperationError}=require('./maple-browser-operations.cjs');
+const {createBrowserOperations,BrowserOperationError}=require('../packages/maple-gateway/src/scripts/maple-browser-operations.cjs');
 function harness({count=1,type='text',visible=true,enabled=true,initial='',readback}={}){
  let value=initial,clicks=0,reads=0,checks=0;
  const locator={

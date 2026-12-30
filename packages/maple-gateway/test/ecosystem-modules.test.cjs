@@ -266,15 +266,30 @@ test('Modular Specialist Agents (Terminal, Browser, Desktop) & Orchestrator enfo
   assert.equal(escapeRes.status, 'FAILED');
   assert.match(escapeRes.reason, /path_outside_workspace_boundary/);
 
-  // Browser Agent: strict URL scheme validation
+  // Browser Agent: strict URL scheme validation & contract-tracked fallback
   assert.throws(() => validateNavigableUrl('javascript:alert(1)'), /unsupported_browser_url_scheme/);
+  assert.equal(browserAgent.getStatus().nocaBrowserAttached, false);
   const brwOpen = await orchestrator.dispatch({ agentId: 'browser', action: 'open_session', args: { url: 'https://example.com' } });
   assert.equal(brwOpen.status, 'COMPLETED');
+  assert.equal(brwOpen.session.mode, 'contract-tracked');
 
   // Desktop Agent: honest cross-platform block on non-Windows host
+  assert.equal(desktopAgent.getStatus().nocaAttached, false);
   const deskWin = await orchestrator.dispatch({ agentId: 'desktop', action: 'list_windows' });
   assert.equal(deskWin.status, 'BLOCKED');
   assert.equal(deskWin.reason, 'windows_host_required_for_desktop_uia');
+
+  // Windows Desktop Agent + NOCA Desktop / Browser dispatch paths
+  const nocaDesktop = createDesktopAgent({
+    platform: 'win32',
+    nocaController: {
+      listWindows: async () => ({ backend: 'noca', count: 1, roots: [{ root_id: 'r1', app: 'notepad', title: 'Notes' }] }),
+      snapshot: async ({ rootId }) => ({ backend: 'noca', stateId: 's1', scope: { root_id: rootId }, nodes: [] })
+    }
+  });
+  assert.equal(nocaDesktop.getStatus().nocaAttached, true);
+  assert.equal((await nocaDesktop.executeAction('list_windows', {})).backend, 'noca');
+  assert.equal((await nocaDesktop.executeAction('observe_window', { rootId: 'r1' })).backend, 'noca');
 
   // Orchestrator authorization gate blocks unauthorized Rank 2 step
   const blocked = await orchestrator.dispatch({

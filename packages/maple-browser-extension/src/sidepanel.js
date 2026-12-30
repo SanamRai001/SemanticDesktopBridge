@@ -24,7 +24,11 @@
     'maple_devices_status',
     'maple_receipts_recent',
     'maple_browser_status',
-    'maple_desktop_list',
+    'maple_desktop_status',
+    'maple_desktop_inspect',
+    'maple_noca_status',
+    'maple_noca_windows',
+    'maple_freefall_status',
     'maple_terminal_bg_output'
   ]);
   const state = {

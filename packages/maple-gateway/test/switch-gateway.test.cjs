@@ -36,7 +36,7 @@ test('switch-gateway.ps1 -Action Preview verifies staged manifest and returns RE
     assert.equal(payload.status, 'READY_FOR_OWNER_HANDOVER');
     assert.equal(payload.targetRelease, relName);
     assert.equal(payload.toolCount, 50);
-    assert.equal(payload.manifestSchema, 'maple.gateway-release/1');
+    assert.equal(payload.manifestSchema, 'maple.gateway-release/2');
     assert.equal(payload.feedbackEnabled, true);
     assert.equal(payload.feedbackReadEnabled, true);
     assert.equal(payload.liveTunnelTouched, false);

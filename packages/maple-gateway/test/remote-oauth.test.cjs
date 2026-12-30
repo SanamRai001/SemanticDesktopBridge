@@ -978,7 +978,7 @@ test('End-to-end OAuth 2.1 gateway + isolated Maple Hub: Gemini flow, concurrent
     const rCommit = await mcpPost({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'maple_dev_git_commit', arguments: { paths: ['a.js'], message: 'x', expectedBranch: 'b', expectedHead: '0'.repeat(40) } } }, sid1);
     const commitResult = JSON.parse(JSON.parse(rCommit.body).result.content[0].text);
     assert.equal(commitResult.status, 'BLOCKED');
-    assert.equal(commitResult.decisionOutcome, 'TRANSPORT_UNAVAILABLE');
+    assert.equal(commitResult.decisionOutcome, 'BLOCKED');
 
     // 7. Gemini-style session churn WITHOUT DELETE /mcp (maxSessions=2 -> 3rd initialize evicts oldest idle session cleanly!)
     const rInit2 = await mcpPost({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } });

@@ -15,6 +15,15 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
+const {
+  BLOCKED_PASSWORD_APPS,
+  BLOCKED_INTERACTIVE_APPS,
+  APP_NAME_RE,
+  normalizeAppStem,
+  isBlockedPasswordApp,
+  isBlockedInteractiveApp,
+  createRank3ControlGrant
+} = require('../rank3-control-grant.cjs');
 
 const WS_MAGIC = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
@@ -24,33 +33,6 @@ const WS_CLOSE_POLICY = 1008; // RFC 6455 CloseCode::Policy expected by Freefall
 const MAX_FRAME_BYTES = 4 * 1024 * 1024; // 4 MiB hard cap per frame
 const MEDIA_HEADER_BYTES = 13; // >BdI: uint8 kind, float64 ts, uint32 seq
 const MEDIA_KIND_SCREEN_FRAME = 1;
-
-// Password-manager executable stems (inspired by Freefall's PasswordManagers.swift).
-const BLOCKED_PASSWORD_APPS = new Set([
-  '1password',
-  '1password7',
-  '1password8',
-  'bitwarden',
-  'keepass',
-  'keepassxc',
-  'dashlane',
-  'lastpass',
-  'enpass',
-  'nordpass',
-  'protonpass',
-  'proton pass',
-  'authy',
-  'roboform',
-  'keeper',
-  'keychain',
-  'credentialuibroker'
-]);
-
-function normalizeAppStem(name) {
-  if (typeof name !== 'string') return '';
-  const base = path.win32.basename(name.trim()).replace(/\.exe$/i, '');
-  return path.posix.basename(base).trim().toLowerCase();
-}
 
 const SENSITIVE_TEXT_RE = /(?:\.(?:token|env|dpapi|pem|key|pfx|p12)\b|\b(?:id_rsa|id_ed25519|bootstrap|credentials?|secrets?|passwords?|api[_-]?key|bearer\s+[a-z0-9._-]{8,})\b)/i;
 
@@ -112,36 +94,6 @@ function sanitizeAxWindows(windows) {
     if (typeof copy.title === 'string') copy.title = redactSensitiveText(copy.title);
     return copy;
   });
-}
-
-const BLOCKED_INTERACTIVE_APPS = new Set([
-  'windowsterminal',
-  'wt',
-  'cmd',
-  'powershell',
-  'pwsh',
-  'conhost',
-  'regedit',
-  'mmc',
-  'taskmgr',
-  'secpol',
-  'gpedit'
-]);
-
-const MAX_CONTROL_TTL_MS = 30 * 60 * 1000;
-const MIN_CONTROL_TTL_MS = 60 * 1000;
-const GRANT_CLIENT_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
-
-function isBlockedPasswordApp(name) {
-  const stem = normalizeAppStem(name);
-  if (!stem) return false;
-  return BLOCKED_PASSWORD_APPS.has(stem);
-}
-
-function isBlockedInteractiveApp(name) {
-  const stem = normalizeAppStem(name);
-  if (!stem) return false;
-  return BLOCKED_PASSWORD_APPS.has(stem) || BLOCKED_INTERACTIVE_APPS.has(stem);
 }
 
 function validateLoopbackHost(host) {
@@ -890,38 +842,15 @@ function listOpenWindowsWindows() {
   });
 }
 
-function createFreefallController() {
+function createFreefallController({ controlGrant = null } = {}) {
   let instance = null;
   let startingPromise = null;
   let clientChild = null;
   let clientInfo = { running: false, pid: null, app: null, mode: null, lastLine: null, exitCode: null, failed: false };
   const ALLOWED_MODES = new Set(['dry-run', 'background', 'guide']);
-  const APP_NAME_RE = /^[a-zA-Z0-9_.\- ]{1,64}$/;
-  let controlGrant = null;
-
-  function activeGrant() {
-    if (!controlGrant) return null;
-    if (Date.now() >= controlGrant.expiresAt) {
-      controlGrant = null;
-      return null;
-    }
-    return controlGrant;
-  }
-
-  function getControlGrant() {
-    const g = activeGrant();
-    if (!g) return null;
-    return {
-      active: true,
-      grantId: g.grantId,
-      clientId: g.clientId,
-      apps: [...g.apps],
-      allowMediaControl: g.allowMediaControl,
-      grantedAt: g.grantedAt,
-      expiresAt: g.expiresAt,
-      remainingMs: Math.max(0, g.expiresAt - Date.now())
-    };
-  }
+  const ownsControlGrant = !controlGrant;
+  const grantStore = controlGrant || createRank3ControlGrant({ reasonPrefix: 'freefall' });
+  const getControlGrant = () => grantStore.getControlGrant();
 
   const emptyStatus = () => ({
     listening: false,
@@ -975,66 +904,10 @@ function createFreefallController() {
   const apiObj = Object.freeze({
     getStatus: () => (instance ? { ...instance.getStatus(), clientProc: { ...clientInfo }, controlGrant: getControlGrant() } : emptyStatus()),
     getControlGrant,
-    grantControl: ({ clientId = 'chatgpt-tunnel', apps = [], ttlMs = 15 * 60 * 1000, allowMediaControl = true } = {}) => {
-      const cleanClient = typeof clientId === 'string' ? clientId.trim() : '';
-      if (!GRANT_CLIENT_RE.test(cleanClient)) throw new Error('invalid_grant_client_id');
-      if (!Array.isArray(apps) || apps.length === 0 || apps.length > 10) {
-        throw new Error('invalid_grant_apps');
-      }
-      const hasWildcard = apps.some(rawApp => typeof rawApp === 'string' && rawApp.trim() === '*');
-      const seen = new Set();
-      let normalizedApps = [];
-      if (hasWildcard) {
-        normalizedApps = ['*'];
-      } else {
-        for (const rawApp of apps) {
-          const clean = typeof rawApp === 'string' ? rawApp.trim() : '';
-          if (!clean || !APP_NAME_RE.test(clean)) throw new Error('invalid_app_name');
-          const stem = normalizeAppStem(clean);
-          if (!stem) throw new Error('invalid_app_name');
-          if (isBlockedInteractiveApp(stem)) throw new Error(`blocked_interactive_app:${stem}`);
-          if (!seen.has(stem)) {
-            seen.add(stem);
-            normalizedApps.push(stem);
-          }
-        }
-      }
-      if (normalizedApps.length === 0) throw new Error('invalid_grant_apps');
-      const numTtl = Number(ttlMs);
-      if (!Number.isFinite(numTtl)) throw new Error('invalid_grant_ttl');
-      const clampedTtl = Math.max(MIN_CONTROL_TTL_MS, Math.min(MAX_CONTROL_TTL_MS, Math.floor(numTtl)));
-      const now = Date.now();
-      controlGrant = {
-        grantId: `ffg_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`,
-        clientId: cleanClient,
-        apps: normalizedApps,
-        allowMediaControl: allowMediaControl !== false,
-        grantedAt: new Date(now).toISOString(),
-        expiresAt: now + clampedTtl
-      };
-      return getControlGrant();
-    },
-    revokeControl: () => {
-      controlGrant = null;
-      return null;
-    },
-    checkControlGrant: ({ clientId, app } = {}) => {
-      const g = activeGrant();
-      if (!g) return { allowed: false, reason: 'freefall_rank3_grant_required' };
-      if (!clientId || g.clientId !== clientId) return { allowed: false, reason: 'freefall_grant_client_mismatch' };
-      const stem = normalizeAppStem(app || '');
-      if (!stem) return { allowed: false, reason: 'freefall_target_app_required' };
-      if (isBlockedInteractiveApp(stem)) return { allowed: false, reason: 'blocked_interactive_app' };
-      if (!g.apps.includes('*') && !g.apps.includes(stem)) return { allowed: false, reason: 'freefall_grant_app_not_allowed' };
-      return { allowed: true, reason: 'freefall_rank3_grant_active', grant: getControlGrant(), app: stem };
-    },
-    checkMediaControlGrant: ({ clientId } = {}) => {
-      const g = activeGrant();
-      if (!g) return { allowed: false, reason: 'freefall_rank3_grant_required' };
-      if (!clientId || g.clientId !== clientId) return { allowed: false, reason: 'freefall_grant_client_mismatch' };
-      if (!g.allowMediaControl) return { allowed: false, reason: 'media_control_not_enabled_in_grant' };
-      return { allowed: true, reason: 'media_control_grant_active', grant: getControlGrant() };
-    },
+    grantControl: opts => grantStore.grantControl(opts),
+    revokeControl: () => grantStore.revokeControl(),
+    checkControlGrant: opts => grantStore.checkControlGrant(opts),
+    checkMediaControlGrant: opts => grantStore.checkMediaControlGrant(opts),
     start: async ({ port = 8765 } = {}) => {
       const { alreadyRunning, status } = await ensureListening(port);
       return { ...(alreadyRunning ? { alreadyRunning: true } : {}), ...status, clientProc: { ...clientInfo }, controlGrant: getControlGrant() };
@@ -1129,12 +1002,12 @@ function createFreefallController() {
       return { ...instance.getStatus(), clientProc: { ...clientInfo } };
     },
     stopClient: async () => {
-      controlGrant = null;
+      if (ownsControlGrant) grantStore.revokeControl();
       stopClientProc();
       return instance ? { ...instance.getStatus(), clientProc: { ...clientInfo }, controlGrant: getControlGrant() } : emptyStatus();
     },
     stop: async () => {
-      controlGrant = null;
+      if (ownsControlGrant) grantStore.revokeControl();
       stopClientProc();
       if (instance) {
         const old = instance;
@@ -1336,7 +1209,7 @@ function createFreefallController() {
       });
     },
     close: async () => {
-      controlGrant = null;
+      if (ownsControlGrant) grantStore.revokeControl();
       stopClientProc();
       if (instance) {
         const old = instance;

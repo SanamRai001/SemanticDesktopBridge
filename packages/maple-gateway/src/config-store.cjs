@@ -117,7 +117,8 @@ function defaultConfig(nowMs = Date.now()) {
     activeWorkspaceId: null,
     ai: {
       defaultProviderId: null,
-      allowPaidFallback: false
+      allowPaidFallback: false,
+      geminiModel: null
     }
   };
 }
@@ -257,7 +258,7 @@ function createConfigStore({
   function updateAi(patch) {
     if (!isPlainObject(patch)) throw new Error('invalid_ai_patch');
     for (const k of Object.keys(patch)) {
-      if (k !== 'defaultProviderId' && k !== 'allowPaidFallback') {
+      if (k !== 'defaultProviderId' && k !== 'allowPaidFallback' && k !== 'geminiModel') {
         throw new Error(`unknown_field:${k}`);
       }
     }
@@ -268,6 +269,9 @@ function createConfigStore({
       if (Object.hasOwn(patch, 'allowPaidFallback')) {
         if (typeof patch.allowPaidFallback !== 'boolean') throw new Error('invalid_allowPaidFallback');
         cfg.ai.allowPaidFallback = patch.allowPaidFallback;
+      }
+      if (Object.hasOwn(patch, 'geminiModel')) {
+        cfg.ai.geminiModel = validateOptionalString(patch.geminiModel, 128);
       }
       return clone(cfg.ai);
     }).result;

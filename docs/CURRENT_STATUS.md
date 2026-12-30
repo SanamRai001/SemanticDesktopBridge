@@ -1,9 +1,12 @@
 # Maple — Current Status (Single Source of Truth)
 
-> **Last reconciled:** 2026-12-30
-> **Target Checkout / Branch / HEAD:** `E:\Projects\SemanticDesktopBridge-main` · `main` at `48cc2b0`
+> **Last reconciled:** 2026-12-30 (post-stabilization S1–S5)
+> **Target Checkout / Branch:** `E:\Projects\SemanticDesktopBridge-main` · `main`
 > **Roadmap:** [`docs/ROADMAP.md`](./ROADMAP.md) · **Audit Report:** [`docs/CODEBASE_AUDIT_REPORT.md`](./CODEBASE_AUDIT_REPORT.md)
 > Historical milestone logs, dated proposals, and superseded catalogs are preserved in [`docs/archive/`](./archive/).
+
+> [!NOTE]
+> **Stabilization S1–S5 Verified (2026-12-30):** Decoupled Rank 3 grants into `src/rank3-control-grant.cjs`; fixed `desktop-agent.cjs` & `browser-agent.cjs` dispatch; isolated loopback ports across 8 gateway test files; fixed all 7 intrinsic gateway test/script failures, `durable-job-command.test.cjs` (**6/6 PASS**), and Control Center `navigation.test.mts` (**26/26 PASS**); updated `adapter-registry.cjs`, `qualification-runner.cjs` (`"5-tab"`, honest media/creative adapters, fail-closed `coreTestResults`), `sidepanel.js`, `maple-coding-agent.cjs` (`MAPLE_GEMINI_MODEL`), `README.md` (`52` / `72` HTTP tools), `maple-landing` (`52` / `72` HTTP tools), removed `/test` & `/test-browser` from `maple-noca-browser`, relocated `maple-noca-desktop` logs to `%LOCALAPPDATA%\Maple\noca\logs\`, and removed the 3 duplicate root `scripts/*.cjs` files. Targeted verification passed **61/61** (`task-8798`), **129/130** (`task-8807`; `noca-verify-after.test.cjs:551` requires interactive unlocked foreground focus for the Edge kiosk window), **26/26** Control Center tests, **6/6** `durable-job-command.test.cjs`, and both Vite builds (`maple-control-center` `518` modules, `maple-landing` `452` modules).
 
 ---
 

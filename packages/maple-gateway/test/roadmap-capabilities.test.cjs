@@ -337,10 +337,15 @@ test('Outbound MCP tool classification, Zero-Secret Client Configs, Adapter Hone
 
   const reg = createAdapterRegistry();
   const summary = reg.getSummary();
-  assert.ok(summary.deferred >= 3);
+  assert.ok(summary.deferred >= 1);
+  const byId = Object.fromEntries(summary.adapters.map(a => [a.id, a]));
+  assert.equal(byId['media-playback'].status, 'ready');
+  assert.deepEqual(byId['media-playback'].capabilities, ['media.control', 'media.probe', 'media.ffmpeg']);
+  assert.equal(byId['creative-apps'].status, 'ready');
+  assert.deepEqual(byId['creative-apps'].capabilities, ['creative.capcut_drafts', 'media.ffmpeg']);
   const deferredIds = summary.adapters.filter(a => a.status === 'deferred').map(a => a.id);
-  assert.ok(deferredIds.includes('media-playback'));
-  assert.ok(deferredIds.includes('creative-apps'));
+  assert.ok(!deferredIds.includes('media-playback'));
+  assert.ok(!deferredIds.includes('creative-apps'));
   assert.ok(deferredIds.includes('android-voice'));
 
   const qual = runQualificationChecks({ adapterRegistry: reg });

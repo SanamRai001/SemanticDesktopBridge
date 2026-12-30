@@ -1,6 +1,6 @@
 # AGENTS.md — Maple AI Coding Agent Entry Point
 
-> **Repo:** `E:\Projects\SemanticDesktopBridge-main` (`maple` v`0.3.1` · branch `main` at `48cc2b0`)
+> **Repo:** `E:\Projects\SemanticDesktopBridge-main` (`maple` v`0.3.1` · branch `main`)
 > **What Maple Is:** A local-first Windows AI execution shell, authorization broker, and personal workspace (`My Maple` + `Control Center`) connecting external AIs (ChatGPT, Claude, Gemini, DeepSeek, local Ollama/LM Studio) to scoped repo/Git, terminal, browser, desktop, media, and personal tools under Rank 0–4 policy enforcement and Action Receipts.
 
 ---
@@ -64,17 +64,18 @@ Runtime secrets, certificates, tokens, grants, and logs live outside the repo un
   - `src/authz-catalog.cjs`: **50** `DEFAULT_REGISTERED_TOOL_NAMES` (+ optional `maple_terminal` + Hub `maple_agent_task`). HTTP filtering exposes **20** base tools (`httpDevWritesEnabled=false`) or **30** (`httpDevWritesEnabled=true`).
   - `src/modules/ai-agent/unified-tool-hub.cjs`: **53** `STATIC_TOOLS` (**30** read-only `riskRank < 2` [23 R0 + 7 R1] + **23** write/control [16 R2 + 7 R3]), plus **5** `AgentOrchestrator` tools + dynamic Skillful/MCP plugin tools.
   - **HTTP `/mcp` `tools/list`** (`gateway-runtime.cjs`): **52** tools when `httpDevWritesEnabled=false` (`20` base + `1` `maple_agent_task` + `30` unified read-only + `1` `maple_agent_list`), or **72** tools when `httpDevWritesEnabled=true` (`+10` base + `+10` `HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS`). *(Landing `App.tsx` still displays stale `63`; `README.md` says `59`.)*
-- **Control Center IA (`navigation.ts`):** **5** tabs (`home`, `connect`, `permissions`, `agent`, `system`) + default `my-maple` workspace. Note: `packages/maple-control-center/test/navigation.test.mts` still expects the older 4-tab order and currently fails; `qualification-runner.cjs` has a stale `"6-tab"` comment.
+- **Control Center IA (`navigation.ts`):** **5** tabs (`home`, `connect`, `permissions`, `agent`, `system`) + default `my-maple` workspace (`test/navigation.test.mts` updated and passing `26/26`; `qualification-runner.cjs` synced to `"5-tab"`).
 - **Desktop & Browser Bridge Overlaps:**
-  - Desktop layers: **NOCA Desktop** (`:18000`, primary SendInput+UIA+hotkeys+`stateId`) -> **Freefall** (`:8765`, `maple_freefall_open_app` + fallback, no modifier hotkeys) -> **Legacy WinApp** (`maple_desktop`) -> **`desktop-agent.cjs`** (**broken**: dispatches `maple_desktop_observe`, which is unregistered).
-  - Browser layers: **NOCA Browser** (`:8001`, primary `browser-use`/CDP, `http(s)`-only) -> **Isolated Playwright** (`maple_browser`) -> **Paired Existing Browser** (`existing_*`) -> **`browser-agent.cjs`** (**schema mismatch**: sends `verify_dom`/`read`/`navigate` instead of `open`/`step`/`status`/`close`) + **MV3 Extension** (`extension-bridge.cjs`).
-  - **Shared Rank 3 Grant Coupling:** `hub-server.cjs` wires `nocaController` and `nocaBrowserController` to `freefallController.checkControlGrant`.
-- **Known Drift, Parity & Duplication:**
-  - `src/adapters/ffmpeg-adapter.cjs` (`maple_media_ffmpeg`, Rank 2) is omitted from `HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS` (blocked over HTTP MCP; works in Control Center / Coding Agent).
-  - `src/adapter-registry.cjs` and `src/qualification-runner.cjs` still mark `media-playback` and `creative-apps` as `deferred` despite implemented `windows-media-keys.cjs`, `ffmpeg-adapter.cjs`, and `capcut-draft-reader.cjs`.
-  - **DC Parity vs Legacy DC:** Native DC parity modules (`smart-edit.cjs`, `document-reader.cjs`, `search-sessions.cjs`, `terminal-agent.cjs`) live in `src/modules/` alongside legacy read-only `src/dc-native-bridge.cjs` (`maple_dc_*`).
-  - `maple-coding-agent.cjs` hardcodes `GEMINI_MODEL = 'gemini-4-hydrogen'` (with Ollama/LM Studio fallback).
-  - **Duplication:** All 7 `tools/maple-mcp/lib/*.cjs` files are duplicated in `src/child/lib/`; 3 root `scripts/*.cjs` files (`maple-browser-operations.cjs`, `maple-git-status.cjs`, `maple-owned-browser-fixture.cjs`) are duplicated in `src/scripts/`.
+  - Desktop layers: **NOCA Desktop** (`:18000`, primary SendInput+UIA+hotkeys+`stateId`) -> **Freefall** (`:8765`, `maple_freefall_open_app` + fallback, no modifier hotkeys) -> **Legacy WinApp** (`maple_desktop`) -> **`desktop-agent.cjs`** (fixed: routes cleanly to `maple_noca_*` / strict `maple_desktop` schema without unregistered `maple_desktop_observe`).
+  - Browser layers: **NOCA Browser** (`:8001`, primary `browser-use`/CDP, `http(s)`-only) -> **Isolated Playwright** (`maple_browser`) -> **Paired Existing Browser** (`existing_*`) -> **`browser-agent.cjs`** (fixed: routes cleanly to NOCA Browser, strict `maple_browser` schema, and contract-tracked mode) + **MV3 Extension** (`extension-bridge.cjs`).
+  - **Neutral Rank 3 Grant Module:** `src/rank3-control-grant.cjs` owns `createRank3ControlGrant` (`grantControl` / `checkControlGrant` / `checkMediaControlGrant`), shared by NOCA Desktop, NOCA Browser, Media Control, and Freefall.
+- **Resolved Stabilization Items (S1–S5):**
+  - `src/adapter-registry.cjs` and `src/qualification-runner.cjs` now honestly report shipped `media-playback` and `creative-apps` adapters (not `deferred`), `"5-tab"` Control Center, and fail-closed `coreTestResults` checks in `qualify-release.cjs`.
+  - `maple-coding-agent.cjs` resolves Gemini model via explicit override -> `MAPLE_GEMINI_MODEL` -> `config-store.cjs` -> default.
+  - `packages/maple-noca-browser/browser_controller/main.py` removed `/test` and `/test-browser` debug routes; `packages/maple-noca-desktop/computer_controller/core/runtime.py` defaults logs to `%LOCALAPPDATA%\Maple\noca\logs\`.
+  - Removed the 3 verbatim-duplicated root `scripts/` files (`maple-browser-operations.cjs`, `maple-git-status.cjs`, `maple-owned-browser-fixture.cjs`) and updated callers to `packages/maple-gateway/src/scripts/`.
+  - `packages/maple-browser-extension/src/sidepanel.js` replaced stale `maple_desktop_list` with `maple_desktop_status`, `maple_desktop_inspect`, `maple_noca_status`, `maple_noca_windows`, and `maple_freefall_status`.
+  - **Remaining Known Items:** `src/adapters/ffmpeg-adapter.cjs` (`maple_media_ffmpeg`, Rank 2) is omitted from `HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS` (Control Center / Coding Agent only); native DC parity modules (`smart-edit.cjs`, `document-reader.cjs`, `search-sessions.cjs`, `terminal-agent.cjs`) coexist with legacy read-only `src/dc-native-bridge.cjs`; all 7 `tools/maple-mcp/lib/*.cjs` files remain diverged from `src/child/lib/`.
 
 ---
 

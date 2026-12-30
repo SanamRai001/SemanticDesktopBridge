@@ -7,7 +7,7 @@ const https = require('node:https');
 const crypto = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
 
-const { normalizeAppStem } = require('./freefall-bridge.cjs');
+const { normalizeAppStem, isBlockedInteractiveApp } = require('../rank3-control-grant.cjs');
 
 const DEFAULT_NOCA_BROWSER_PORT = 8001;
 const LOOPBACK_HOST = '127.0.0.1';
@@ -217,6 +217,7 @@ function createNocaBrowserController({
   packageDir = resolveNocaBrowserPackageDir(),
   runtimeDir = resolveRuntimeDir(),
   defaultPort = Number(process.env.MAPLE_NOCA_BROWSER_PORT) || DEFAULT_NOCA_BROWSER_PORT,
+  controlGrant = null,
   controlGrantProvider = null,
 } = {}) {
   let proc = null;
@@ -521,11 +522,17 @@ function createNocaBrowserController({
   }
 
   function checkControlGrant({ clientId = null, app = null } = {}) {
+    if (controlGrant && typeof controlGrant.checkBrowserControlGrant === 'function') {
+      return controlGrant.checkBrowserControlGrant({ clientId, app, executablePath });
+    }
     if (typeof controlGrantProvider !== 'function') {
       return { allowed: false, reason: 'control_grant_provider_missing' };
     }
     const exeStem = executablePath ? normalizeAppStem(executablePath) : '';
     const appStem = app ? (normalizeAppStem(app) || String(app).trim().toLowerCase()) : '';
+    if ((appStem && isBlockedInteractiveApp(appStem)) || (exeStem && isBlockedInteractiveApp(exeStem))) {
+      return { allowed: false, reason: 'blocked_interactive_app' };
+    }
     const candidates = [];
     for (const candidate of [appStem, 'browser', 'chromium', 'chrome', 'msedge', exeStem]) {
       if (candidate && !candidates.includes(candidate)) {

@@ -581,7 +581,13 @@ test('HTTP tools/list filters unsupported tools and narrows action schemas to th
     assert.ok(byName.has('maple_media_status'));
     assert.ok(byName.has('maple_playwright_preflight'));
     assert.ok(!byName.has('maple_foreground_app_status'));
-    assert.ok(!byName.has('maple_read_project_file'), 'the legacy file/path schema mismatch must be resolved before exposure');
+    assert.ok(!byName.has('maple_read_project_file'), 'maple_read_project_file remains unavailable over HTTP by transport policy');
+    const readProjectFileValid = normalizeToolCall('maple_read_project_file', { file: 'README.md' });
+    assert.equal(readProjectFileValid.ok, true);
+    assert.equal(readProjectFileValid.capability, 'source.read');
+    assert.deepEqual(readProjectFileValid.targetSpec, { file: 'README.md' });
+    assert.equal(normalizeToolCall('maple_read_project_file', { path: 'README.md' }).ok, false);
+    assert.equal(getHttpToolExposure('maple_read_project_file').available, false);
     assert.ok(!byName.has('maple_dev_git_commit'));
     assert.ok(!byName.has('maple_terminal'));
     assert.ok(!byName.has('maple_feedback'), 'feedback actions are not exposed over HTTP without an explicit shared-feedback transport policy');

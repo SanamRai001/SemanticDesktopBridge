@@ -136,7 +136,7 @@ export default function App() {
                 <span className="eyebrow-dark">01 · Connect Once</span>
                 <h2>Every AI client speaks to one local core.</h2>
                 <p>
-                  Loopback OAuth (<code>127.0.0.1:47821</code>) with concise self-describing instructions and 63 clean HTTP tools. No dead legacy endpoints.
+                  Loopback OAuth (<code>127.0.0.1:47821</code>) with concise self-describing instructions and 52 clean HTTP tools (72 with dev writes). No dead legacy endpoints.
                 </p>
               </SceneBeat>
 

@@ -88,6 +88,7 @@ test('normal supervisor startup enables the Remote OAuth Gateway in the Hub spaw
     hubPort: 0,
     oauthPort,
     controlPort: 0,
+    lifecycleControlPort: 0,
     enableUi: false,
     enableTunnel: false,
     openBrowser: false,
@@ -125,6 +126,7 @@ test('an occupied Remote OAuth port fails startup before any Hub process is spaw
     hubPort: 0,
     oauthPort,
     controlPort: 0,
+    lifecycleControlPort: 0,
     enableUi: false,
     enableTunnel: false,
     openBrowser: false,
@@ -225,7 +227,9 @@ test('tunnel-enabled startup without a credential fails with an accurate message
     const supervisor = createUnifiedSupervisor({
       stateDir,
       hubPort,
+      oauthPort: 0,
       controlPort,
+      lifecycleControlPort: 0,
       enableUi: false,
       enableTunnel: true,
       openBrowser: false,
@@ -273,7 +277,9 @@ function runCliAgainstOccupiedHubPort(flag) {
         '--no-browser',
         '--state-dir', stateDir,
         '--hub-port', String(hubPort),
+        '--oauth-port', '0',
         '--control-port', String(controlPort),
+        '--lifecycle-port', '0',
         '--tunnel-bin', path.join(stateDir, 'missing-tunnel.exe')
       ], { env, encoding: 'utf8', timeout: 30000, windowsHide: true });
       server.close(() => resolve(res));

@@ -56,7 +56,7 @@ function Verify-ReleaseManifest([string]$Dir) {
     $manifestPath = Join-Path $Dir 'release-manifest.json'
     if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
         $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-        if ($manifest.schema -ne 'maple.gateway-release/1') {
+        if ([string]$manifest.schema -notin @('maple.gateway-release/1', 'maple.gateway-release/2')) {
             throw "unsupported_manifest_schema:$($manifest.schema)"
         }
         foreach ($prop in $manifest.files.PSObject.Properties) {
@@ -70,7 +70,7 @@ function Verify-ReleaseManifest([string]$Dir) {
             }
         }
         return [pscustomobject]@{
-            kind = 'maple.gateway-release/1'
+            kind = [string]$manifest.schema
             fileCount = [int]$manifest.fileCount
             toolCount = [int]$manifest.toolCount
         }

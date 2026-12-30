@@ -3,7 +3,7 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const {spawnSync}=require('node:child_process');
-const {parseGitStatus}=require('./maple-git-status.cjs');
+const {parseGitStatus}=require('../packages/maple-gateway/src/scripts/maple-git-status.cjs');
 const {parseWorktrees,selectWorktree}=require('./maple-target-selector.cjs');
 const {reviewedDigest}=require('./maple-reviewed-source-digest.cjs');
 const ROOT='D:\\Projects\\FMS';
