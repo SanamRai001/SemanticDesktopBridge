@@ -604,14 +604,33 @@ function createNocaBrowserController({
     };
   }
 
+  function isStaleSessionError(err) {
+    const msg = String(err?.message || err || '');
+    return /no close frame|connection closed|target closed|browser has been closed|session.*closed|websocket/i.test(msg);
+  }
+
   async function listTabs({ sessionId = null } = {}) {
-    const sid = await ensureSession({ sessionId });
+    let sid = await ensureSession({ sessionId });
+    let recoveredFromStaleSession = false;
+    let state;
+    try {
+      ({ state } = await fetchCurrentState(sid));
+    } catch (err) {
+      if (sessionId || !isStaleSessionError(err)) throw err;
+      try {
+        await requestJson('POST', '/session/cleanup', { session_id: sid }, { timeoutMs: 10000 });
+      } catch {}
+      if (activeSessionId === sid) activeSessionId = null;
+      sid = await ensureSession({});
+      ({ state } = await fetchCurrentState(sid));
+      recoveredFromStaleSession = true;
+    }
     const listRes = await requestJson('GET', '/session/list', null, { timeoutMs: 5000 });
-    const { state } = await fetchCurrentState(sid);
     return {
       ok: true,
       backend: 'noca-browser',
       sessionId: sid,
+      ...(recoveredFromStaleSession ? { recoveredFromStaleSession: true } : {}),
       sessions: Array.isArray(listRes.data?.sessions) ? listRes.data.sessions : [],
       currentTab: {
         url: state.url || null,
