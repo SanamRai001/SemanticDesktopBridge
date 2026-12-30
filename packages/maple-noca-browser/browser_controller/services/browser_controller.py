@@ -835,6 +835,71 @@ class BrowserUseUtil(BaseModel):
             except Exception as e:
                 return BrowserOpsResult(error=str(e))
 
+    async def send_key(self, key: str) -> BrowserOpsResult:
+        allowed_keys = {
+            "enter": ("Enter", "Enter", 13, "\r"),
+            "return": ("Enter", "Enter", 13, "\r"),
+            "tab": ("Tab", "Tab", 9, None),
+            "escape": ("Escape", "Escape", 27, None),
+            "esc": ("Escape", "Escape", 27, None),
+            "backspace": ("Backspace", "Backspace", 8, None),
+            "delete": ("Delete", "Delete", 46, None),
+            "space": (" ", "Space", 32, " "),
+            "arrowup": ("ArrowUp", "ArrowUp", 38, None),
+            "arrowdown": ("ArrowDown", "ArrowDown", 40, None),
+            "arrowleft": ("ArrowLeft", "ArrowLeft", 37, None),
+            "arrowright": ("ArrowRight", "ArrowRight", 39, None),
+            "home": ("Home", "Home", 36, None),
+            "end": ("End", "End", 35, None),
+        }
+        norm = str(key or "").strip().lower()
+        spec = allowed_keys.get(norm)
+        if spec is None:
+            return BrowserOpsResult(
+                status_code=400,
+                error=f"Unsupported key: {key}. Allowed: Enter, Tab, Escape, Backspace, Delete, Space, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End",
+            )
+        cdp_key, code, vk, text_char = spec
+        async with self.lock:
+            try:
+                browser = await self._ensure_browser()
+                focus = getattr(browser, "agent_focus", None)
+                if focus is None and hasattr(browser, "get_or_create_cdp_session"):
+                    focus = await browser.get_or_create_cdp_session()
+                if not focus or not hasattr(focus, "cdp_client"):
+                    raise RuntimeError("CDP client not available for send_key")
+                client, session_id = focus.cdp_client, getattr(focus, "session_id", None)
+                await client.send.Page.bringToFront(session_id=session_id)
+                down_params = {
+                    "type": "rawKeyDown",
+                    "key": cdp_key,
+                    "code": code,
+                    "windowsVirtualKeyCode": vk,
+                    "nativeVirtualKeyCode": vk,
+                }
+                if text_char is not None:
+                    down_params["text"] = text_char
+                    down_params["unmodifiedText"] = text_char
+                await client.send.Input.dispatchKeyEvent(params=down_params, session_id=session_id)
+                if text_char is not None:
+                    await client.send.Input.dispatchKeyEvent(
+                        params={"type": "char", "text": text_char, "unmodifiedText": text_char},
+                        session_id=session_id,
+                    )
+                await client.send.Input.dispatchKeyEvent(
+                    params={
+                        "type": "keyUp",
+                        "key": cdp_key,
+                        "code": code,
+                        "windowsVirtualKeyCode": vk,
+                        "nativeVirtualKeyCode": vk,
+                    },
+                    session_id=session_id,
+                )
+                return BrowserOpsResult(output=f"Pressed key {cdp_key}")
+            except Exception as e:
+                return BrowserOpsResult(error=str(e))
+
     async def _clipboard_evaluate(self, browser, expression):
         """Focus the owned tab and propagate JavaScript clipboard failures."""
         # browser-use 0.9 exposes the focused tab's session as agent_focus;

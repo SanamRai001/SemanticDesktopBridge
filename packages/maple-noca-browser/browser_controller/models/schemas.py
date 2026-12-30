@@ -31,6 +31,11 @@ class InputTextRequest(BaseModel):
     text: str
 
 
+class SendKeyRequest(BaseModel):
+    session_id: str
+    key: str
+
+
 class ScrollRequest(BaseModel):
     session_id: str
     x: Optional[int] = 0

@@ -11,6 +11,7 @@ from models.schemas import (
     InputTextRequest,
     ScrollRequest,
     SelectDropdownOptionRequest,
+    SendKeyRequest,
 )
 
 logger = logging.getLogger(__name__)
@@ -60,6 +61,27 @@ async def input_text(request: InputTextRequest):
     except Exception as e:
         logger.error(f"Error inputting text: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to input text: {str(e)}")
+
+
+@router.post("/send_keys")
+async def send_keys(request: SendKeyRequest):
+    """Press an allowlisted keyboard key (e.g. Enter, Tab, Escape) on the active page."""
+    try:
+        browser_use = get_session(request.session_id)
+        if not browser_use:
+            raise HTTPException(status_code=404, detail="Session not found")
+
+        result = await browser_use.send_key(request.key)
+        if result.error:
+            raise HTTPException(status_code=result.status_code, detail=result.error)
+
+        return {"result": result.output}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error sending key: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to send key: {str(e)}")
 
 
 @router.post("/scroll")

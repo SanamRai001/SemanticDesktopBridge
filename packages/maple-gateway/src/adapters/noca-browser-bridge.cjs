@@ -202,6 +202,7 @@ const READ_ACTIONS = new Set([
 const MUTATING_ACTIONS = new Set([
   'click',
   'type',
+  'press_key',
   'scroll',
   'scroll_to_text',
   'back',
@@ -817,6 +818,8 @@ function createNocaBrowserController({
     sessionId = null,
     index = null,
     text = null,
+    key = null,
+    pressEnter = false,
     x = null,
     y = null,
     optionIndex = null,
@@ -914,6 +917,10 @@ function createNocaBrowserController({
       if (!Number.isInteger(Number(index))) throw new Error('noca_browser_element_index_required');
       route = '/interaction/input_text';
       payload = { session_id: sid, index: Number(index), text: String(text ?? '') };
+    } else if (actName === 'press_key') {
+      if (typeof key !== 'string' || !key.trim()) throw new Error('noca_browser_key_required');
+      route = '/interaction/send_keys';
+      payload = { session_id: sid, key: key.trim() };
     } else if (actName === 'scroll') {
       route = '/interaction/scroll';
       payload = { session_id: sid, x: Number(x) || 0, y: y === null || y === undefined ? 500 : Number(y) };
@@ -958,6 +965,22 @@ function createNocaBrowserController({
         message: res.data?.detail || res.raw,
         state: null,
       };
+    }
+
+    if (actName === 'type' && pressEnter === true) {
+      const enterRes = await requestJson('POST', '/interaction/send_keys', { session_id: sid, key: 'Enter' }, { timeoutMs: 15000 });
+      if (!enterRes.ok) {
+        return {
+          ok: false,
+          backend: 'noca-browser',
+          status: 'FAILED',
+          action: actName,
+          sessionId: sid,
+          errorCode: `enter_http_${enterRes.status}`,
+          message: enterRes.data?.detail || enterRes.raw,
+          state: null,
+        };
+      }
     }
 
     let stateOut = null;
