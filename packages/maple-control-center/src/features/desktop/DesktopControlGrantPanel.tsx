@@ -103,7 +103,7 @@ export function DesktopControlGrantPanel({
         `ChatGPT (chatgpt-tunnel) will be allowed to click, type, scroll, and press keys inside: ${scopeText} ` +
         `for ${effectiveMinutes} minute${effectiveMinutes === 1 ? '' : 's'}${grantAllowMedia ? ' plus media playback keys' : ''}. ` +
         (grantAllowRemoteTerminal
-          ? 'HIGH RISK: Remote background terminal (maple_terminal_bg_start/input/stop) will also be enabled (capped at 15 min max). '
+          ? 'HIGH RISK: Remote background terminal (maple_terminal_bg_start/input/stop) will also be enabled (capped at 15 min max). Password managers remain permanently blocked. '
           : 'Password managers and shells (cmd, PowerShell, WindowsTerminal) remain permanently blocked. ') +
         'This grant stays in memory only and stops immediately when revoked or disconnected.',
       confirmLabel: grantAllowRemoteTerminal ? 'Enable Control + Terminal' : 'Enable App Control',
@@ -177,7 +177,7 @@ export function DesktopControlGrantPanel({
             >
               <option value={5}>5 min</option>
               <option value={15}>15 min</option>
-              <option value={30}>30 min</option>
+              <option value={30} disabled={grantAllowRemoteTerminal}>30 min</option>
             </select>
           </label>
           <label className="row" style={{ gap: 6, alignItems: 'center', fontSize: 13, paddingBottom: 8 }}>

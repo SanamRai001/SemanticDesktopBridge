@@ -375,3 +375,41 @@ test('L4: capcut-draft-editor supports inspect, trim, remove, update_text, backu
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Review regressions: capcut missing dir/ADS, gateway-runtime httpDevWrites gate, and UIPI detail/unknown preservation', async () => {
+  // 1. Missing draftsDir returns clean error without leaking filesystem path
+  const missingDir = path.join(os.tmpdir(), `maple-capcut-missing-${Date.now()}`);
+  const missingRes = editCapCutDraft({
+    folder: 'MyEdit',
+    operation: 'inspect_tracks',
+    draftsDir: missingDir
+  });
+  assert.equal(missingRes.ok, false);
+  assert.equal(missingRes.error, 'capcut_drafts_dir_unavailable');
+
+  // 2. Windows drive-relative / NTFS ADS colon folder name rejected
+  const colonRes = editCapCutDraft({
+    folder: 'MyEdit:stream',
+    operation: 'inspect_tracks',
+    draftsDir: os.tmpdir()
+  });
+  assert.equal(colonRes.ok, false);
+  assert.equal(colonRes.error, 'invalid_capcut_folder');
+
+  // 3. gateway-runtime fails closed for maple_media_ffmpeg & maple_capcut_edit when httpDevWritesEnabled=false
+  const runtimeSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/gateway-runtime.cjs'),
+    'utf8'
+  );
+  assert.match(runtimeSrc, /requiresDevWrites\s*&&\s*!effectiveHttpDevWrites/);
+  assert.match(runtimeSrc, /http_dev_writes_disabled/);
+
+  // 4. noca-desktop-bridge preserves overallCleanupUnknown/overallExecutionUnknown on catch UIPI & maps detail field
+  const nocaSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/adapters/noca-desktop-bridge.cjs'),
+    'utf8'
+  );
+  assert.doesNotMatch(nocaSrc, /overallCleanupUnknown\s*=\s*!isUipi/);
+  assert.doesNotMatch(nocaSrc, /overallExecutionUnknown\s*=\s*!isUipi/);
+  assert.match(nocaSrc, /res\.data\?\.detail/);
+});

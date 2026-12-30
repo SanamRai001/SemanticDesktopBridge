@@ -31,7 +31,7 @@ function validateFolderName(folder) {
   if (trimmed === '.' || trimmed === '..' || trimmed.startsWith('.')) {
     throw new Error('invalid_capcut_folder');
   }
-  if (trimmed.includes('..') || trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('\0')) {
+  if (trimmed.includes('..') || trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('\0') || trimmed.includes(':')) {
     throw new Error('invalid_capcut_folder');
   }
   if (path.isAbsolute(trimmed)) throw new Error('invalid_capcut_folder');
@@ -43,7 +43,12 @@ function resolveDraftPaths(folder, draftsDir) {
     throw new Error('capcut_drafts_dir_unavailable');
   }
   const cleanFolder = validateFolderName(folder);
-  const rootStat = fs.lstatSync(draftsDir);
+  let rootStat;
+  try {
+    rootStat = fs.lstatSync(draftsDir);
+  } catch {
+    throw new Error('capcut_drafts_dir_unavailable');
+  }
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
     throw new Error('capcut_drafts_dir_invalid');
   }

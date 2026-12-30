@@ -1114,11 +1114,14 @@ function createGatewayRuntime({
         }
         let httpOwnerApproved = false;
         if (unifiedDesc.requiresApproval) {
-          const httpGrant = !HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS.has(unifiedDesc.name)
-            ? { allowed: false, reason: 'http_unified_write_requires_canonical_grant_tool' }
-            : (typeof unifiedToolHub.checkHttpUnifiedApproval === 'function'
-              ? unifiedToolHub.checkHttpUnifiedApproval({ toolName: rawName, clientId: ctx.clientId, args: rawArgs })
-              : { allowed: false, reason: 'http_unified_write_requires_canonical_grant_tool' });
+          const requiresDevWrites = unifiedDesc.name === 'maple_media_ffmpeg' || unifiedDesc.name === 'maple_capcut_edit';
+          const httpGrant = (requiresDevWrites && !effectiveHttpDevWrites)
+            ? { allowed: false, reason: 'http_dev_writes_disabled' }
+            : (!HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS.has(unifiedDesc.name)
+              ? { allowed: false, reason: 'http_unified_write_requires_canonical_grant_tool' }
+              : (typeof unifiedToolHub.checkHttpUnifiedApproval === 'function'
+                ? unifiedToolHub.checkHttpUnifiedApproval({ toolName: rawName, clientId: ctx.clientId, args: rawArgs })
+                : { allowed: false, reason: 'http_unified_write_requires_canonical_grant_tool' }));
           if (!httpGrant || httpGrant.allowed !== true) {
             return respondJson({
               status: 'BLOCKED',
