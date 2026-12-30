@@ -22,6 +22,7 @@ const { probeMedia, runFfmpegOperation } = require('../../adapters/ffmpeg-adapte
 const { listCapCutDrafts } = require('../../adapters/capcut-draft-reader.cjs');
 const { editCapCutDraft } = require('../../adapters/capcut-draft-editor.cjs');
 const { sendWindowsMediaKey, MEDIA_ACTIONS } = require('../../adapters/windows-media-keys.cjs');
+const { openWindowsApp } = require('../../adapters/windows-app-launcher.cjs');
 const { spawn } = require('node:child_process');
 const { scrubSecrets } = require('../../provider-credential-store.cjs');
 const { applySmartEdit } = require('./smart-edit.cjs');
@@ -753,6 +754,19 @@ function createUnifiedToolHub({
           },
           stopOnError: { type: 'boolean', description: 'Stop immediately on first failed step (default true).' },
           includeFrame: { type: 'boolean', description: 'Return the latest frame summary after the batch completes (default false).' }
+        }
+      }
+    },
+    {
+      name: 'maple_noca_open_app',
+      domain: 'desktop',
+      riskRank: 3,
+      description: 'Open/launch a Windows app by name (e.g. {"app":"notepad"} or {"app":"firefox"}) without Freefall. Shells and password managers are permanently blocked. Requires an active Rank 3 grant.',
+      inputSchema: {
+        type: 'object',
+        required: ['app'],
+        properties: {
+          app: { type: 'string', description: 'Windows app executable stem (e.g. notepad, firefox, capcut, spotify).' }
         }
       }
     },
@@ -1994,6 +2008,20 @@ function createUnifiedToolHub({
             }
           }
         }
+      } else if (name === 'maple_noca_open_app') {
+        if (ownerApproved !== true) {
+          status = 'BLOCKED';
+          error = 'noca_open_app_owner_approval_required';
+          data = { status: 'BLOCKED', reason: error };
+        } else {
+          const openRes = await openWindowsApp({ app: safeArgs.app });
+          if (!openRes.ok) {
+            status = openRes.status === 'UNAVAILABLE' ? 'UNAVAILABLE' : 'FAILED';
+            error = openRes.reason || 'app_launch_failed';
+          }
+          receiptSummary = `maple_noca_open_app app=${String(safeArgs.app || '')} -> ${status}`;
+          data = openRes;
+        }
       } else if (name === 'maple_freefall_open_app') {
         if (!freefallController || typeof freefallController.openApp !== 'function') {
           status = 'UNAVAILABLE';
@@ -2314,6 +2342,15 @@ function createUnifiedToolHub({
         return freefallController.checkControlGrant({ clientId, app: targetApp });
       }
       return { allowed: false, reason: 'noca_controller_unavailable' };
+    }
+    if (toolName === 'maple_noca_open_app') {
+      if (rank3ControlGrant && typeof rank3ControlGrant.checkControlGrant === 'function') {
+        return rank3ControlGrant.checkControlGrant({ clientId, app: args?.app });
+      }
+      if (freefallController && typeof freefallController.checkControlGrant === 'function') {
+        return freefallController.checkControlGrant({ clientId, app: args?.app });
+      }
+      return { allowed: false, reason: 'rank3_control_grant_unavailable' };
     }
     if (toolName === 'maple_freefall_act') {
       if (!freefallController || typeof freefallController.checkControlGrant !== 'function') {

@@ -113,8 +113,11 @@ test('Phase U1: Hub startup, graceful IPC shutdown, native-child cleanup (no orp
     assert.ok(initReply.result?.protocolVersion);
 
     const listReply = await sendRpc({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
-    assert.equal(listReply.result.tools.length, 52, 'stdio-to-HTTP proxy must expose the canonical default HTTP-safe catalog (52 tools) when Control API unified tool hub and agent bridge are active');
+    assert.equal(listReply.result.tools.length, 50, 'stdio-to-HTTP proxy must expose the canonical default HTTP-safe catalog (50 tools, Freefall removed) when Control API unified tool hub and agent bridge are active');
     const proxyToolNames = new Set(listReply.result.tools.map(tool => tool.name));
+    assert.ok(!proxyToolNames.has('maple_freefall_status'));
+    assert.ok(!proxyToolNames.has('maple_freefall_inspect'));
+    assert.ok(!proxyToolNames.has('maple_freefall_act'));
     assert.ok(proxyToolNames.has('maple_agent_task'), 'HTTP proxy must expose maple_agent_task when Control API agent bridge is active');
     for (const name of ['maple_agent_list', 'maple_noca_windows', 'maple_personal_get_today', 'maple_repo_status', 'maple_windows_diagnostic', 'maple_media_status', 'maple_playwright_preflight']) {
       assert.ok(proxyToolNames.has(name), `HTTP proxy missing newly supported safe tool: ${name}`);

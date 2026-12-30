@@ -54,9 +54,8 @@ const HTTP_REPO_EXEC_TOOLS = new Set([
 // additionally gated on rank3ControlGrant.checkRemoteTerminalGrant({ clientId })
 // (OFF by default, max 15 min, in-memory only).
 const HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS = new Set([
-  'maple_freefall_act',
-  'maple_freefall_open_app',
   'maple_noca_act',
+  'maple_noca_open_app',
   'maple_noca_browser_navigate',
   'maple_noca_browser_act',
   'maple_media_control',
@@ -1794,6 +1793,7 @@ function createGatewayRuntime({
           try {
             for (const u of unifiedToolHub.listTools({ scope: 'all' })) {
               if (!u || typeof u.name !== 'string' || seen.has(u.name)) continue;
+              if (u.name.startsWith('maple_freefall_')) continue;
               if (u.requiresApproval && !effectiveHttpDevWrites) continue;
               if (u.requiresApproval && !HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS.has(u.name)) continue;
               seen.add(u.name);

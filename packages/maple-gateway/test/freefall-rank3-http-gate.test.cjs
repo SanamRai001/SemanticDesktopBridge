@@ -172,7 +172,9 @@ test('checkHttpUnifiedApproval gates maple_freefall_act and maple_media_control 
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } }) + '\n');
     });
     assert.equal(typeof initReply?.result?.instructions, 'string');
-    assert.ok(initReply.result.instructions.includes('maple_freefall_act'));
+    assert.ok(initReply.result.instructions.includes('maple_noca_act'));
+    assert.ok(initReply.result.instructions.includes('maple_noca_open_app'));
+    assert.ok(!initReply.result.instructions.includes('maple_freefall_act'));
     assert.ok(initReply.result.instructions.includes('maple_media_control'));
     assert.ok(initReply.result.instructions.includes('maple_personal_upsert_task'));
 
