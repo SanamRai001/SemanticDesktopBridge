@@ -1300,3 +1300,63 @@ test('Instructions 7b: server.cjs MCP initialize and maple-coding-agent.cjs Rule
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('NOCA desktop resolveRoot never falls back to Program Manager when app or rootId is missing', async () => {
+  await withMockNocaDesktop(
+    ({ req, res }) => {
+      if (req.method === 'GET' && req.url === '/accessibility/windows') {
+        return sendJson(res, 200, {
+          ok: true,
+          data: {
+            roots: [
+              {
+                root_id: 'root_pm_1',
+                owner: 'explorer.exe',
+                app_name: 'explorer',
+                title: 'Program Manager',
+                focused: true,
+                active: true,
+                capabilities: ['visual_observe', 'visual_action'],
+              },
+              {
+                root_id: 'root_calc_exact',
+                owner: 'calculator.exe',
+                app_name: 'calculator',
+                title: 'Calculator',
+                focused: false,
+                active: false,
+                capabilities: ['visual_observe', 'visual_action'],
+              },
+            ],
+          },
+        });
+      }
+      if (req.method === 'GET' && req.url.startsWith('/screenshot/')) {
+        const u = new URL(req.url, 'https://127.0.0.1');
+        const rid = u.searchParams.get('root_id');
+        return sendJson(res, 200, {
+          ok: true,
+          data: {
+            state: {
+              header: { state_id: `st_${rid}` },
+              image: { sha256: 'abc', media_type: 'image/png' },
+            },
+          },
+        });
+      }
+      return sendJson(res, 404, { ok: false, error: { code: 'not_found' } });
+    },
+    async ({ nocaController }) => {
+      await assert.rejects(
+        () => nocaController.screenshot({ app: 'notepad' }),
+        /target_not_found:notepad/,
+      );
+      await assert.rejects(
+        () => nocaController.screenshot({ rootId: 'root_missing_99' }),
+        /target_root_not_found:root_missing_99/,
+      );
+      const exact = await nocaController.screenshot({ app: 'calculator' });
+      assert.equal(exact.root.root_id, 'root_calc_exact');
+    },
+  );
+});

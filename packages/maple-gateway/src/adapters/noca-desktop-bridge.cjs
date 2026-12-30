@@ -530,14 +530,22 @@ function createNocaDesktopController({
     const { roots } = await listWindows();
     if (rootId) {
       const found = roots.find((r) => r.root_id === rootId);
-      if (found) return found;
+      if (!found) throw new Error(`target_root_not_found:${rootId}`);
+      if (!found.capabilities.includes(needCap)) throw new Error(`target_missing_capability:${needCap}`);
+      return found;
     }
     if (app) {
       const want = normalizeAppStem(app);
-      const match = roots.find(
+      if (!want) throw new Error('invalid_app_name');
+      const exact = roots.find(
+        (r) => r.app && r.app === want && r.capabilities.includes(needCap),
+      );
+      if (exact) return exact;
+      const partial = roots.find(
         (r) => r.app && r.app.includes(want) && r.capabilities.includes(needCap),
       );
-      if (match) return match;
+      if (partial) return partial;
+      throw new Error(`target_not_found:${want}`);
     }
     const focused = roots.find((r) => r.focused && r.capabilities.includes(needCap));
     if (focused) return focused;
