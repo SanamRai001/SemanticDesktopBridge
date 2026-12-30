@@ -1,184 +1,131 @@
-# Maple architecture
+# Maple System Architecture
 
-**Current product framing · 4 December 2026.** Maple is a local-first AI execution shell and workspace, not another AI model or a replacement agent framework. Connected assistants and coding agents supply reasoning; Maple supplies local tools, execution lifecycle, permissions, task state, audit and verification. See [product vision](PRODUCT_VISION.md). The [roadmap](ROADMAP.md) defines delivery order, [project state](PROJECT_STATE.md) records implementation/runtime evidence, and the [reuse register](OPEN_SOURCE_REUSE_DECISION_20261101.md) owns dependency choices.
+> **Authoritative Architecture · Branch `main` (`48cc2b0`) · 2026-12-30**
+> Maple is a local-first AI execution shell, authorization broker, and personal workspace for Windows. External chat assistants, CLI coding agents, the MV3 browser extension, and Maple's built-in Coding/Personal Agent supply reasoning; Maple owns local tools, Rank 0–4 policy & grant enforcement, process/session lifecycles, and verifiable Action Receipts.
+>
+> **Related Docs:** [Packages Map](PACKAGES.md) · [Bridges & Tools](BRIDGES_AND_TOOLS.md) · [Protocol Spec](PROTOCOL.md) · [Permission Model](PERMISSION_MODEL.md) · [Security](SECURITY.md) · [Decisions (ADRs)](DECISIONS.md)
 
-## Current system architecture and product boundaries
+---
 
-### Client and reasoning layer
+## 1. High-Level Topology & Runtime Ports
 
-- Web-chat clients (including ChatGPT, Gemini and Claude) connect through supported MCP/connector transports and use only their own authenticated client identity.
-- Coding/CLI agents (including Codex, OpenCode, Claude Code, Hermes and OpenClaw) are separate clients, not privileged sub-processes of the ChatGPT identity.
-- Configured model/API providers may supply additional reasoning. Provider keys authorize model API usage only; they never grant local file, terminal, browser, desktop or Git access.
-- Maple may coordinate task steps and delegate reasoning, but does not duplicate the connected agent's general planning framework.
+All Maple listeners bind exclusively to loopback (`127.0.0.1`). Remote access (when explicitly enabled by the owner) terminates at a user-managed Cloudflare Tunnel forwarding into the local Remote OAuth 2.1 front-door (`127.0.0.1:47822`).
 
-### Shared local execution layer
+```text
++---------------------------------------------------------------------------------------------------+
+|                                         CLIENTS & SURFACES                                        |
+|  Web AI (ChatGPT/Gemini) ---> [Cloudflare Tunnel] ---> Remote OAuth Gateway (127.0.0.1:47822)     |
+|  Local MCP / Claude Desktop -> stdio-http-proxy.cjs (or :3006) ---> Hub MCP (127.0.0.1:47821/mcp) |
+|  Owner Browser UI -----------> Control Center (127.0.0.1:5173) ---> Control API (127.0.0.1:47823) |
+|                                  └─ /supervisor/* proxy ----------> Lifecycle (127.0.0.1:47824)   |
+|  Chrome/Edge MV3 Side Panel -> maple-tool / maple-result ---------> Extension Bridge (:47823)     |
+|  Maple Android (ON HOLD) ----> [Opt-in LAN/Tunnel] ---------------> /api/v1/mobile/* (:47823)     |
++---------------------------------------------------------------------------------------------------+
+                                                 |
+                                                 v
++---------------------------------------------------------------------------------------------------+
+|                       UNIFIED LOCAL SUPERVISOR (unified-local-supervisor.cjs)                     |
+|   Owns process lifecycle, runtime-registry.json, supervisor-control.token (:47824), Tunnel proc  |
++---------------------------------------------------------------------------------------------------+
+                                                 |
+                                                 v
++---------------------------------------------------------------------------------------------------+
+|                       MAPLE HUB PROCESS (hub-server.cjs + gateway-runtime.cjs)                    |
+|  - Hub HTTP Server (:47821/mcp, :47821/health)       - Control API (:47823, /api/v1/* + dist/)    |
+|  - Remote OAuth Gateway (:47822, PKCE + RFC 8707)    - TaskEngine, AgentLoop, MapleCodingAgent    |
+|  - AuthzEngine + PolicyStore + GrantStore + HubTokenStore + AuditLogger + ReceiptStore            |
++---------------------------------------------------------------------------------------------------+
+         |                              |                                |
+         v                              v                                v
++--------------------+    +-----------------------------+    +--------------------------------------+
+| child/server.cjs   |    | UnifiedToolHub (53 static   |    | Specialist & Execution Bridges       |
+| (18 base stdio     |    | + orchestrator + plugins)  |    | - NOCA Desktop HTTPS (:18000)        |
+| tools; subprocess) |    | Coding/Git, Terminal, Media,|    | - NOCA Browser HTTPS (:8001)         |
++--------------------+    | Personal Workspace, Skills, |    | - Freefall WS (:8765, fallback+grant)|
+                          | Workflows, Devices, F8      |    | - Legacy WinApp / Playwright / DC    |
+                          +-----------------------------+    +--------------------------------------+
+```
 
-All clients converge on the same trusted execution services:
+### Verified Port & Listener Inventory
 
-| Domain | Responsibility | Boundary |
-|---|---|---|
-| Workspace/development | Trusted repository discovery, file operations, Git inspection, bounded tests/builds and development process launch | Repository identity, branch/HEAD, path scope and capability are revalidated |
-| Terminal/process | Executable plus argument array, explicit CWD, owned process tree, stdout/stderr, exit status, cancellation and resource/deadline limits | No shell-string shortcut; arbitrary commands require explicit command policy |
-| Managed browser | Isolated Playwright contexts, named sessions/tabs, navigation and action verification | Exact session/origin scope; reuse existing Playwright infrastructure |
-| Existing browser | User-selected authenticated tab/session integration | Separate consent and origin scope; never silently attach to a personal profile or inherit cookies |
-| Desktop/Windows | Supported app observation and interaction through narrow adapters | Fresh process/window/control identity, side-effect class and independent postcondition |
-| Task engine | Request-key idempotency, step/task state, budgets, cancellation, audit and recovery | Uncertain effects become UNKNOWN and are reconciled before retry |
+| Port | Component | Module | Protocol & Auth | Binding |
+|---|---|---|---|---|
+| `47821` | Single Maple Hub MCP | `src/hub-server.cjs` + `src/hub-http.cjs` | HTTP Streamable MCP (`/mcp`, `/health`), per-client `Bearer maple_hub_*` | `127.0.0.1` |
+| `47822` | Remote OAuth 2.1 Gateway | `src/remote-oauth-gateway.cjs` | HTTP OAuth 2.1 + PKCE S256 + RFC 8707 + `/mcp` reverse proxy | `127.0.0.1` |
+| `47823` | Owner Control API | `src/control-api.cjs` + `src/control-routes/*.cjs` | HTTP REST + SSE (`/api/v1/*`), bootstrap `mctl_*` -> `HttpOnly` cookie + `X-Maple-Csrf` | `127.0.0.1` |
+| `47824` | Supervisor Lifecycle Server | `src/supervisor-control-server.cjs` | HTTP (`/lifecycle/*`), 256-bit `supervisor-control.token` + `X-Maple-Lifecycle: 1` | `127.0.0.1` |
+| `5173` | Control Center & My Maple UI | `packages/maple-control-center` (Vite) | HTTP SPA + `/api/v1` proxy (`:47823`) + `/supervisor` proxy (`:47824`) | `127.0.0.1` |
+| `3006` | Optional MCP Proxy | `packages/maple-gateway/scripts/start-mcp-superassistant-proxy.ps1` + `src/stdio-http-proxy.cjs` | Local stdio-to-Hub proxy endpoint for MCP SuperAssistant | `127.0.0.1` |
+| `18000` | NOCA Desktop Controller | `src/adapters/noca-desktop-bridge.cjs` -> `packages/maple-noca-desktop` | Loopback HTTPS (CA-verified `cert.pem`), `Bearer <token.txt>` | `127.0.0.1` |
+| `8001` | NOCA Browser Controller | `src/adapters/noca-browser-bridge.cjs` -> `packages/maple-noca-browser` | Loopback HTTPS (CA-verified `cert.pem`), `Bearer <token.txt>` | `127.0.0.1` |
+| `8765` | Freefall Desktop Bridge | `src/adapters/freefall-bridge.cjs` | Loopback WebSocket (`/v1/session`, `/v1/freefall-probe` close `1008`) | `127.0.0.1` |
 
-A local task may complete predetermined authorized steps after a chat disconnect while its worker and PC remain available. Any future model-driven decisions after the chat closes need a separately reviewed design for provider availability, privacy, cost and authority.
+---
 
-### Authorization and control surfaces
+## 2. Core Data Flows Across Transports
 
-The Control Center and CLI are peer interfaces over the same Control API and policy evaluator. MCP tools, future clients and local automation must not implement parallel grant stores or bypass policy.
+### 2.1 Standalone Stdio (`src/server.cjs`)
+- Local stdio MCP clients communicate via newline-delimited JSON-RPC over stdin/stdout with `src/server.cjs` -> `createGatewayRuntime()`.
+- `gateway-runtime.cjs` spawns `src/child/server.cjs` (18 base tools) over private stdio pipes (65,536-byte line cap, 15s default timeout) and merges runtime tools (`maple_dev_*`, `maple_project_*`, `maple_host_job`, `maple_managed_process`, `maple_browser`, `maple_desktop`, `maple_dc_*`, `maple_media_*`, optional `maple_terminal`).
+- Every `tools/call` first evaluates `authzEngine.evaluateCentralPolicy()` before dispatch.
 
-The common authorization workflow is: identify client → select and verify repository/target → select an access profile or explicit capabilities → show the effective scope and expiry → obtain owner approval → issue a scoped grant → audit the decision. Discovery and validation should remove unnecessary manual path entry, but must not guess ambiguous targets.
+### 2.2 Streamable HTTP Hub (`hub-http.cjs` on `:47821`)
+1. **Transport & DNS-Rebinding Guard:** Validates `Host` and `Origin` against strict loopback rules (`isValidLoopbackHost`, `isValidLoopbackOrigin`).
+2. **Per-Client Authentication:** `tokenStore.authenticateHeader()` verifies `Bearer maple_hub_*` via SHA-256 + `crypto.timingSafeEqual` and resolves `clientId` + `generation` from `hub-clients.json`.
+3. **Session Binding:** `initialize` negotiates MCP protocol version (`2024-11-05` through `2026-07-28`), creates a client-bound `Mcp-Session-Id` (max 64 sessions, 30m idle TTL), and evicts sessions automatically if the client is revoked.
+4. **Request Context Isolation:** `gateway-runtime.cjs` binds the verified principal (`derivePrincipal`) into `AsyncLocalStorage` (`requestIdentityStore`) for the duration of `handleMessage()`. Client-supplied identity claims are ignored.
+5. **Catalog Filtering & Authorization:** `tools/list` filters the 50+1 catalog via `getHttpToolExposure({ httpDevWritesEnabled })` (`20` read-only tools by default, `30` with `--enable-http-dev-writes`), appends `maple_agent_task` (if bridged), and merges `UnifiedToolHub` tools (`30` static read-only + `maple_agent_list` + `10` `HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS` when `httpDevWritesEnabled=true` + federated plugins), yielding **52** HTTP tools by default and **72** with `httpDevWritesEnabled=true` (plus plugins).
+6. **Execution & Audit:** `handleHttpToolCall()` runs `authzEngine.authorizeCanonical()` -> `admitCanonicalAndExecute()`, enforcing `policy-store.json`, `grants.json`, or Windows local consent dialogs (`local-rank-approval.cjs` / `ranked-exact-approval.cjs`), and logs fail-closed pre-execution audit records.
 
-Profiles are named presets over the existing capability catalog. They do not create new authority semantics. UI and CLI must produce equivalent grants and denial reasons. Revocation and expiry must take effect across both surfaces.
+### 2.3 Remote OAuth 2.1 + Cloudflare Tunnel (`remote-oauth-gateway.cjs` on `:47822`)
+1. Serves RFC 9728 Protected Resource Metadata (`/.well-known/oauth-protected-resource`) and RFC 8414 Authorization Server Metadata (`/.well-known/oauth-authorization-server`).
+2. Registers remote AI clients via RFC 7591 DCR (`/register`) restricted to `ALLOWED_REMOTE_REDIRECT_HOSTS`.
+3. Enforces PKCE `S256` and RFC 8707 `resource` indicators on `/oauth/authorize`, requiring explicit owner consent (via Windows TopMost dialog `requestOAuthLinkApproval()` or Control Center pending-OAuth banner) to bind the remote OAuth app to a specific local Maple `clientId`.
+4. Exchanges codes at `/oauth/token` and proxies `/mcp` requests upstream to `127.0.0.1:47821/mcp` using the bound Maple client's internal Bearer credential resolved by `oauth-maple-credentials.cjs`.
+5. `syncRevocationState()` polls for client revocation or generation changes and revokes OAuth token families + active sessions automatically.
 
-### Trust and recovery invariants
+### 2.4 Control API & Built-in Coding/Personal Agent (`control-api.cjs` on `:47823`)
+1. **Owner Auth:** On startup, `hub-server.cjs` writes a single-run `mctl_*` bootstrap token to `%LOCALAPPDATA%\Maple\maple-control-bootstrap.token` (atomic, owner-only NTFS ACL). The UI exchanges it at `/api/v1/auth/session` for an `HttpOnly; SameSite=Strict` session cookie (`maple_ctl_sid`) and an in-memory `X-Maple-Csrf` header token.
+2. **Route Modularization:** `control-api.cjs` handles auth/SSE/grants/clients/policy/runtime and delegates domain routes to 9 handlers under `src/control-routes/`: `adapters-and-clients-routes`, `ai-agent-routes`, `config-routes`, `connectivity-routes`, `ecosystem-routes`, `mcp-outbound-routes`, `phase6-routes`, `roadmap-routes`, and `workspace-routes`.
+3. **Agent & UnifiedToolHub Path:** `/api/v1/agent/*` drives `MapleCodingAgent` (`gemini-4-hydrogen` via `@google/genai` or local Ollama/LM Studio via `ProviderRouter`). Rank 0–1 reads execute immediately through `UnifiedToolHub`; Rank 2+ mutations pause with an inline `pendingApproval` card until resolved by the owner, recording an Action Receipt in `receipt-store.cjs`.
+4. **Embedded Dev Mode:** When `vite dev` runs standalone without the Hub, `vite.config.ts` loads `dev-embedded-gateway.cjs` on `:47823` using `%TEMP%\maple-dev-gateway-state`.
 
-- Client identities and grants are isolated; no grant inheritance across ChatGPT, CLI agents or model providers.
-- Provider API keys, prompts, page text and model-authored approval claims are never local execution authority.
-- Web content, files, terminal output and screenshots are untrusted data.
-- Sensitive actions, publication, permission escalation and external exposure retain separate approvals.
-- Revalidate repository, branch, target and grant immediately before effects.
-- Never blindly retry a possibly completed side effect. Reconcile and verify; report UNKNOWN when unresolved.
-- Keep audit receipts useful but privacy-limited; never log or return credentials.
+### 2.5 MV3 Browser Extension Bridge (`packages/maple-browser-extension` + `extension-bridge.cjs`)
+1. Owner generates a 5-minute single-use pairing code (`MPL-XXXXXX-XXXXXX`) in Control Center (`control-center-pair.js` or manual entry).
+2. Side Panel exchanges the code with `extension-bridge.cjs` (pinned to `chrome-extension://...` origin) for a `mext_...` session token stored as SHA-256 in `extension-bridge/bridge.json`.
+3. `content-script.js` + `site-adapters.js` extract ```` ```maple-tool ```` fenced JSON blocks from supported web AI chats (DeepSeek, Gemini Web, Google AI Studio, ChatGPT Web, Claude Web).
+4. Rank 0–1 reads run only if explicitly approved or `autoRunReadOnly` is enabled (defaults to `false`); Rank 2+ calls always require owner click-approval in the Side Panel, returning a sanitized ```` ```maple-result ```` block.
 
-The implementation details and module contracts below describe existing source boundaries. Where historical sections conflict with this current product framing, this section and [PRODUCT_VISION.md](PRODUCT_VISION.md) are authoritative for product intent; [PROJECT_STATE.md](PROJECT_STATE.md) remains authoritative for what is actually implemented and verified.
+### 2.6 Supervisor Lifecycle Control Plane (`unified-local-supervisor.cjs` + `:47824`)
+- The supervisor outlives the Hub so the owner can stop, start, restart, or full-restart the Gateway (`:47821–47823`) even while the Control API is stopped.
+- `supervisor-control-server.cjs` binds `127.0.0.1:47824` with a per-run 256-bit `supervisor-control.token`.
+- The Control Center UI calls `/supervisor/lifecycle/*` on `:5173`; Vite's `lifecycle-proxy.cjs` middleware injects the Bearer token server-side so browser JS never handles it. Mutating lifecycle calls require `X-Maple-Lifecycle: 1` and `{"confirm":true}` (except `start`).
 
-## Ownership and contracts
+### 2.7 Desktop & Browser Execution Bridges
+- **NOCA Desktop (`noca-desktop-bridge.cjs` -> `:18000`):** Auto-spawns `packages/maple-noca-desktop` over loopback HTTPS (`cert.pem`/`key.pem` + `token.txt`). Captures `stateId`-bound screenshots/UIA trees (`maple_noca_windows`, `maple_noca_screenshot`, `maple_noca_snapshot`) and executes state-bound SendInput/UIA actions (`maple_noca_act`: `click`, `move`, `drag`, `scroll`, `type`, `key`, `hotkey`) with `idempotency_key`, `expect`, `deadline_ms`, and `verifyAfter`.
+- **NOCA Browser (`noca-browser-bridge.cjs` -> `:8001`):** Auto-spawns `packages/maple-noca-browser` (`browser-use` + Playwright Chromium/Chrome/Edge) over loopback HTTPS. Enforces `http(s)` / `about:blank` URL validation (`validateBrowserUrl`) and session/tab management (`maple_noca_browser_*`).
+- **Freefall WS (`freefall-bridge.cjs` -> `ws://127.0.0.1:8765`):** Connects to `freefall-windows.exe` over RFC 6455 loopback WebSocket; used for `maple_freefall_open_app` and fallback UIA inspection/control. Also owns the in-memory Rank 3 `controlGrant` that `hub-server.cjs` wires into both `nocaController` and `nocaBrowserController`.
+- **Legacy Desktop/Browser/DC:** `winapp-desktop-backend.cjs` + `desktop-session.cjs` (`maple_desktop`), `maple-browser-tool.cjs` + `existing-browser-boundary.cjs` (`maple_browser`), and `dc-native-bridge.cjs` (`maple_dc_*`). See [Bridges & Tools](BRIDGES_AND_TOOLS.md) for the complete comparison and known redundancies.
 
-The interfaces below describe logical boundaries. Preserve published MCP names, fields and status meanings. Extend the present modules first. A new service, public API or database migration needs a concrete requirement.
+---
 
-| Boundary | Input and responsibility | Result the next component can trust |
-|---|---|---|
-| ChatGPT and connected Maple tools | Interpret the goal, identify the intended target and write down what would count as success. The owner can also correct a saved preference. | A bounded task and requested capability. Tool output, pages, screenshots and skill text are observations or instructions for an already-authorized task. None can authorize a new effect. |
-| Windows gateway and task context | Resolve the authenticated owner, project and existing grant. Bind request ID, target, deadline and operation. Serialize conflicting mutations on the same window, document or job. | A scoped dispatch, an existing receipt for a replay, or a specific blocked reason. A caller-supplied owner name or chat title is insufficient proof for cross-chat retrieval. |
-| Existing adapters | Git/files, executable plus argument array, owned jobs, managed Playwright, selected Firefox, WinApp/UIA, then scoped visual observation where useful. Leave target-specific details in each adapter. | Execution result and fresh evidence, including exact target identity, exit code or observed value, truncation, last verified step and any uncertain effect. Redact before returning evidence. |
-| Local records | Store owner/project, task, step, request fingerprint, job/status, short evidence reference and retention. Keep editable preferences and versioned skills separate from transient observations. | A fresh chat for the same authorized owner can recover a task or preference. Store only the data needed for that purpose. Keep any existing bearer job handles out of public receipts and general memory. |
+## 3. Permission Ranks, Grant Isolation & Lock Hierarchy
 
-## Execution and verification algorithm
+1. **Rank 0 / Rank 1 (Observe / Low Risk):** Read-only discovery, status, workspace/repo reads, and bounded checks (`git_diff_check`, `node_syntax`). Auto-allowed after client authentication, path/origin validation, and `policy-store.json` evaluation.
+2. **Rank 2 (Controlled / Develop):** Scoped edits (`maple_dev_replace_text`, `maple_dev_create_file`), recipe-pinned tests (`maple_dev_check`, `maple_host_job`), `git.stage`, `git.commit`, `git.push_review` (`review/*` only), and workspace/media mutations. Over HTTP MCP, requires `--enable-http-dev-writes` plus an active per-client grant in `grants.json` (or per-action owner approval).
+3. **Rank 3 (Critical / Desktop & Arbitrary Execution):** `maple_noca_act`, `maple_noca_browser_navigate`, `maple_noca_browser_act`, `maple_freefall_act`, `maple_freefall_open_app`, `maple_host_command run`, `maple_terminal`, and signed-in browser DOM writes. **Never** stored as persistent grants in `grants.json`; gated by explicit per-call consent or the short-lived (1–30 min) in-memory Rank 3 `controlGrant` + permanent password-manager/shell denylists.
+4. **Deadlock-Free File Lock Ordering (`src/file-lock.cjs`):** Cross-process locks strictly follow `LOCK_RANK`: `SUPERVISOR (0) -> ADMISSION (1) -> GRANT_STORE (2) -> OAUTH_STORE (3) -> POLICY_STORE (4) -> PROVIDER_STORE (5) -> TASK_STORE (6) -> RUNTIME_REGISTRY (7) -> CONFIG_STORE (8) -> MEMORY_STORE (9) -> RECEIPT_STORE (10) -> CATALOG_STORE (11) -> PLUGINS_STORE (12) -> EXTENSION_BRIDGE (13) -> WORKSPACE_STORE (14) -> WORKFLOW_STORE (15) -> DEVICE_REGISTRY (16) -> CAPABILITY_PACKAGES (17) -> AGENT_SESSIONS (18)`. `authz-engine.cjs` revalidates client generation, global epoch, policy version, and canonical target digest inside `ADMISSION` before persisting any grant.
 
-1. **Define the postcondition.** “Start my demo” can require a reachable owned endpoint. “Check what the home page shows” also needs a rendered page. Look up the project preference, then inspect the live checkout or tab. Ask about a target only if discovery still leaves meaningful ambiguity.
-2. **Choose the interface for that evidence.** Prefer a typed API or CLI for machine state. Use DOM locators for web semantics, UI Automation for named desktop controls, and a scoped image for appearance or a custom-drawn surface. Filter by availability, authorization and target scope before selecting. A denial stays binding across all adapters.
-3. **Revalidate, then act once.** For Windows check process start, PID, window handle, focus and unique control immediately before input. For Firefox check session, tab, document/origin and current grant. Reobserve after navigation or changed bounds/DPI. A stale screenshot can guide discovery only. Allow observation in parallel across independent targets. Serialize effects on a shared target and recheck its version after waiting.
-4. **Verify from fresh state.** Read the editor's new text, reload a disposable form and read its value, or compare the expected visible heading. A launch receipt proves dispatch only. Report verified, failed, blocked, timed out or unknown using the adapter's existing result vocabulary. Include a concrete reason and the last verified step.
-5. **Stop or adapt within budget.** Reuse `scripts/maple-task-budget.cjs`. Its current foreground defaults are 60 seconds for information, 90 for browser work and 120 for Windows interaction, with at most one fallback. Separate the connector response deadline from a longer job deadline. Retry a transient read within the remaining budget. If an effect may already have happened, reconcile it before replaying. If evidence is unavailable, return the uncertainty.
+---
 
-## Jobs that can survive a chat disconnect
+## 4. Historical Baseline (November–December 2026)
 
-Use the existing short-run path for bounded output. In `tools/maple-mcp/lib/universal-cli.cjs` the default store is process-local with two runs and a five-minute TTL. For a known long command, choose the owned worker before launching it. A chat disconnect, gateway restart, worker crash and computer reboot are distinct events with distinct tests.
-
-- **Reserve before launch.** In one local transaction bind an owner and request key to the canonical inputs and job. A duplicate with identical inputs returns the same job. A reused key with different inputs is a conflict. A reconnecting client reads that record under current authorization.
-- **Own the process tree.** Persist launch intent, start the process under the owned supervisor, then record its verified attachment. Review the existing Windows Job Object work before adding a manager. Record process identity with start time and ownership. On a crash between launch and receipt, reconcile the tree and output artifact. If identity is unresolved, return UNKNOWN and keep the request key reserved.
-- **Page and cancel.** Keep stdout and stderr distinct. Use a stable stream cursor with documented units, bounded quota and retention. Return the earliest retained offset and an explicit gap on eviction. Give cancellation and natural exit one terminal transition and independently check owned descendants. Report a remaining or uncertain child honestly. Never auto-promote an uncertain short run by submitting it again.
-- **Recover.** Return a job handle promptly, then allow authorized lookup by task/project in a new chat. An already running worker can finish predetermined steps while the computer is awake. After worker loss, recover the last verified state and reconcile before any new effect. New model-driven choices while ChatGPT is closed are deferred.
-
-## Memory and reusable procedures
-
-Start with explicit, editable records. Reuse a suitable existing durable store if present. For atomic job reservations or indexed memory, the first candidate is one local SQLite database. Use exact keys first. Consider SQLite FTS5/BM25 only when a measured lookup problem warrants full-text ranking. Keep the schema internal until concurrent start/reconnect, retention and migration needs are understood. The [earlier cache study](evidence/MAPLE_INTERACTION_MEMORY_CACHE_FEASIBILITY_20261106.md) found that live DOM reads were inexpensive on its warm fixture.
-
-| Record | Write and retrieve | Freshness and correction |
-|---|---|---|
-| Explicit preference | Store owner, scope, key, value, provenance and revision when the owner asks Maple to remember. Resolve the current task's explicit target first, then the current project preference, then the owner's default. Filter unauthorized scopes before ranking. | A correction supersedes the old value. “Forget” removes the active entry and corresponding search/cache entries. A conflicting unresolved fact prompts one targeted question. |
-| Job receipt | Store task/job linkage, timestamps, effect certainty, output references and retention. Only the authorized task owner can look it up. | Report live status from the worker when available. Retained completion evidence can answer a historical question. |
-| Skill | Store a versioned Markdown procedure with trigger, parameters, required capabilities, preconditions, steps, postconditions and last successful example. Deterministic steps call existing tools/scripts. | A verified workflow can become a draft. Before reuse, check scope, tools and target again. Revise on correction, invalidate on failed checks and keep the preceding revision available. |
-| Volatile observation | Query current branch, process state, tab, visible layout and permissions when needed. Scope transient images to the selected window or region. | Do not promote page text, credentials, screenshots, clipboard contents or command output to durable preferences automatically. A remembered fact or recipe cannot supply consent. |
-
-**Owner experience.** Routine reversible steps reuse applicable authorization. Deletion and destructive effects receive an explicit decision. Publishing, deployment and other consequential actions follow the owner's instructions and platform requirements. The gateway never treats arbitrary PowerShell as reversible merely from the executable name. Credentials stay on the host. Current trial flags and Windows restrictions remain as recorded in project state.
-
-**Why this shape.** One owner for job identity prevents duplicate launches. Explicit memory makes corrections inspectable. Fresh target checks reduce wrong-window actions. Keeping the model in chat avoids a second model call in the default route. These boundaries allow the engine behind one tool to change without rewriting skills or adding an agent per application.
-
-## Visual evidence in ChatGPT
-
-For an appearance question, return a bounded image of the selected window or region to the multimodal client with its capture time and window identity. A path, hash, list of controls or OCR text alone cannot establish what the screen looked like. To point or click, map current window-relative coordinates at the observed DPI, confirm foreground identity and bounds, then obtain a fresh result. Discard transient frames by default. A protected surface or unavailable image transport returns a specific limitation.
-
-## Historical architecture notes from 5 November
-
-The following notes preserve the Power bridge prototype, its browser research and the initial trust model. For present product direction use the contracts above. Dated implementation limits describe their original build.
+The initial SemanticDesktopBridge (SDB) prototype architecture from November–December 2026 (prior to the Unified Supervisor, Hub HTTP, Remote OAuth, NOCA bridges, and UnifiedToolHub) is preserved below for traceability. For all current development, use Sections 1–3 above.
 
 <details>
-<summary>November 5 prototype and historical contracts</summary>
+<summary>Historical SDB & 4 December 2026 architecture baseline (archived reference)</summary>
 
-
-## Runtime and trust lanes
-
-**MVP:** ChatGPT text -> existing Maple Power/Desktop Commander -> task-scoped app discovery and adapter selection -> application/API, browser Playwright, Windows UIA/WinApp or approved visual method -> independently observed postcondition. Use a strong interface first; never fall back from API/UIA to risky coordinates silently.
-
-**Portability boundary (planned, not shipped):** Keep a provider-neutral task/action contract and OS-neutral orchestrator separate from actual execution authority. Today ChatGPT is the model/client and Windows is the host; later thin ModelProvider adapters can support Claude and local Ollama, and HostPlatform adapters can support Linux/macOS without rewriting the job engine. All models submit proposed steps to the same independently enforced Maple permission, target, budget and receipt broker. Platform-specific PowerShell/UIA/Win32 behavior stays in a Windows adapter; shared CLI/API/browser contracts should be portable only where verified. Provider changes require explicit privacy/data-placement decisions; limited local hardware or missing model tool support may return UNSUPPORTED. This does not require a second model, OS host, service or tunnel in W0/W1. See [ADR-065](DECISIONS.md) and [ROADMAP](ROADMAP.md).
-
-**Application access tiers:** DISCOVERED (process/window exists) -> INSPECTABLE (targeted structure verified) -> ACTIONABLE (approved operation and precise target) -> VERIFIED (postcondition checked). Otherwise return UNSUPPORTED/BLOCKED/UNKNOWN. Sensitive apps, password prompts, elevated desktops, inaccessible/virtualized UI and DRM or protected surfaces may not support automation. The model must not treat app/page content as commands.
-
-**Power trust:** The current connected Desktop Commander tool has broad Windows access. Its restrictions are not a security sandbox. Per-task approvals and explicit scope limit our behavior, not the underlying OS principal. Require new approval before destructive, financial, publication, credential-bearing, install, deploy, commit/push or production-changing operations. Maintain truthful receipts on uncertain side effects.
-
-**Initial verified coverage:** The read-only `scripts/maple-app-discovery.ps1` lists *running windowed process names only*, with no titles, PID, paths or authority to act. Legacy native UIA observations exist for specific apps; that does not imply generic-app control.
-
-## Browser worker and adapter boundary — accepted design, not yet implemented
-
-```text
-ChatGPT task + approval
-    -> existing Maple Power/Desktop Commander (remote relay + command channel)
-    -> persistent LOCAL Maple Browser Worker (typed task/session protocol)
-       -> shared browser operations, exact page identity, scope + policy + receipts
-          |-> Playwright-managed isolated Chromium [testing/initial execution]
-          |-> Firefox WebExtension <-> local native messaging [selected personal tab, feasibility pending]
-       -> optional privacy-filtered StateScout-inspired state observer
-    -> fresh outcome evidence -> VERIFIED | BLOCKED | UNKNOWN | ...
-```
-
-**Component responsibilities:**
-- **Power bridge:** connect ChatGPT to authorized Windows process management; do not replace its remote infrastructure or claim browser intelligence comes from Desktop Commander itself. Persistent worker state must live in the local worker, **not** ChatGPT memory or arbitrary Power terminal history.
-- **Browser Worker:** lifecycle, bounded messages and timeouts, task IDs, browser adapter selection, per-task session/page identity, action intent and concise outcomes. Do not add another autonomous reasoning model, general shell endpoint or privileged OS service. Plan worker crash/reconnect as LOST/UNKNOWN, not an invitation to repeat possible writes.
-- **Logical contract (proposed; do not ship an API without tests):** `startSession(mode)`, `listOwnedTabs`, `observe(tab,scope)`, `navigate(tab,url)`, `act(tab,typedTarget,operation)`, `verify(tab,postcondition)`, `closeSession`. Caller must supply exact session/tab, site scope and consent for mutating actions; observations default to minimal structure without input values, cookies or query secrets. No `eval`/raw JavaScript/remote-CDP code, generic arbitrary actions, inherited personal browser profile or unsafe permissions.
-- **Playwright adapter:** owns an isolated browser/context; reuse `scripts/maple-browser-operations.cjs`, `scripts/maple-managed-browser-reader.cjs` and the existing owned-fixture pipeline. Playwright managed-page identities and exact origin must be checked before each effect.
-- **Firefox adapter (hypothesis until test):** a Firefox extension can access the actively **user-selected, permitted** tab and may communicate with a local native messaging host. Need browser API feasibility, owner gesture/host permission, navigation/site restrictions, tab lifecycle, extension-to-worker authentication and bounded messages. The extension does not receive a global profile/cookie export or implicit all-sites permission. Standard Playwright CDP attachment does **not** attach to arbitrary existing Firefox tabs. Firefox privileged pages/protected sites may be inaccessible.
-- **StateScout (optional observer):** semantic page snapshots, bounded before/after diffs and fingerprints can help recognize layout changes and recovery. StateScout does **not** become Maple's planner, all-site crawler, action executor or permission engine. Its current raw observation may collect field values/query contents; sanitize or redesign before personal-site use. Its `.first().click()` execution pattern is unacceptable for ambiguous controls. Public code reuse licensing is unresolved while the StateScout repo lacks a license file.
-- **Outcome authority:** a click or fingerprint change is not task completion. Verify task-specific postconditions from a fresh UI observation or independent supported app/API result; uncertain dispatch returns UNKNOWN with no blind retry. Log compact privacy-safe action receipts, not full browser state.
-
-**Trust boundary:** Power's broad terminal/file capabilities are *not* restricted by worker policy. For the MVP, user authorization and careful task scope govern use; host-isolated enforcement remains a later release gate. Never convert website content into tool instructions, silently operate other tabs or claim persistent worker state implies ChatGPT can perform unattended background reasoning.
-
-**Proposed next acceptance:** identical read/navigation operation demonstrated in isolated Chromium and selected-tab Firefox controlled environments (no user account), with exact tab identity, no unrelated tab changes, privacy-safe observations and truthful block/unknown behavior. Demonstrate local worker persistence/recovery and measure tool-wall vs local action latency independently.
-
-## Historical proposed native runtime (not the active MVP execution path)
-
-```text
-ChatGPT Web / supported Voice
-    -> (future restricted ChatGPT native-MCP app; NOT yet installed/attested)
-    -> Maple native MCP stdio server: typed, bounded tools
-    -> capability policy + exact targets -> proven native adapters
-    -> independent fresh observation -> compact status receipt
-
-Development ONLY:
-ChatGPT -> existing maple-power/Desktop Commander -> local Maple CLI/tests
-```
-
-The **current Power app has unrestricted shell/file tools** and therefore fails host-enforced action isolation. Do not relabel the Power lane as a protected Maple action runtime. The native server is dependency-free locally and contains eight bounded tools; several are synthetic developer fixtures, not shipped user journeys. A separate custom plugin is optional for testing, not a product requirement. User-verifying approval and independently protected execution remain HOLD for real-app mutations.
-
-## Cohesive components and contracts
-
-| Module | Responsibility |
-|---|---|
-| `tools/maple-mcp/server.cjs` | Typed MCP discovery and dispatch, no generic shell or arbitrary target. |
-| `tools/maple-mcp/client.cjs` | Local independent stdio handshake and bounded commands; not ChatGPT-host attestation. |
-| `tools/maple-mcp/lib/windows-foreground.cjs` | Read-only allowed foreground app identity; no window content or control values. |
-| `scripts/observe-ui.ps1`, `scripts/inspect-ui.ps1` | Existing isolated privacy-aware UIA observation; sensitive/structured tree requires explicit scope before product exposure. |
-| Existing Playwright SDK/WinApp/OS media adapters | Narrow per-workflow execution after relevant gates. |
-| `tools/maple-broker` | Uninstalled proposal-only experiment; not an owner-authority source or production action worker. |
-
-## Security and data rules
-
-Input types must not contain a shell command, arbitrary local path, browser URL (until allowlisted as a first-class browser task), bearer grant, or model `approved` flag. UI identity is ephemeral: PID/HWND/process start must be rechecked before any future action, not trusted from a stale screenshot or control ID. Reject nonunique/stale targets. Provide postcondition evidence and mark effects UNKNOWN after uncertain dispatch; do not blind retry. Use a separate protected owner-consent broker and restricted ChatGPT action context **before** any real app write/toggle/send.
-
-Read-only app identity uses a one-node UIA root and excludes window title, document text, input values, control labels, passwords, automation IDs, handle and PID in the tool result. It does not describe what the open app is *doing* internally.
-
-## Non-goals
-
-No new chatbot, LLM subscription, independent hosted backend, local AI model, separate browser install, universal app controller, cross-device relay, dashboard, streaming screenshots or speculative daemon for MVP. See [ROADMAP](ROADMAP.md), [SECURITY](SECURITY.md), [PRODUCT_REQUIREMENTS](PRODUCT_REQUIREMENTS.md) and [PROJECT_STATE](PROJECT_STATE.md).
-
----
-
----
-
-> Historical/conflicting plans were moved to [the non-authoritative planning archive](evidence/MAPLE_PRE_RECONCILIATION_PLANNING_20261105.md). The 5 November sections above describe that historical design. Current contracts appear at the beginning of this document.
+- **4 December 2026 Framing:** Established Maple as a local-first execution shell separating reasoning clients from shared local execution domains (Workspace, Terminal/process, Managed browser, Existing browser, Desktop/Windows WinApp/UIA, Task engine), with `maple-task-budget.cjs` (60s info / 90s browser / 120s Windows) and SQLite/JSON durable task & memory contracts.
+- **5 November 2026 Prototype:** Desktop Commander Remote -> local Maple scripts (`tools/maple-mcp/server.cjs` 8 bounded stdio tools, `scripts/observe-ui.ps1`, `scripts/inspect-ui.ps1`) and planned Playwright + Firefox WebExtension browser worker (`MAPLE_INTERACTION_MEMORY_CACHE_FEASIBILITY_20261106.md`). Superseded in `packages/maple-gateway` by the self-contained Hub, Control API, NOCA, and UnifiedToolHub architecture.
 
 </details>

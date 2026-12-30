@@ -1,3 +1,94 @@
+# Maple Permission & Authorization Model
+
+> **Last reconciled:** 2026-12-30 (`main` · `48cc2b0`)
+> **Key Modules:** `src/authz-catalog.cjs`, `src/authz-engine.cjs`, `src/policy-store.cjs`, `src/policy-evaluator.cjs`, `src/grant-store.cjs`, `src/rank-wide-broker.cjs`, `src/adapters/freefall-bridge.cjs`, `src/desktop-rank-approval.cjs`, `src/public-browser-rank.cjs`, `src/existing-browser-boundary.cjs`, `src/modules/ai-agent/unified-tool-hub.cjs`
+> **Historical Baseline:** The November 2026 W1 49-tool route audit is preserved in [Section 7](#7-historical-w1-route-audit-baseline-2026-11-26).
+
+---
+
+## 1. Rank 0–4 Enforcement Model
+
+Maple enforces a 5-tier capability model across `UnifiedToolHub` (`riskRank` 0–3), `authz-catalog.cjs` (`RISK_RANK` 1–3), and fail-closed `4` for unknown/unclassified tools:
+
+| Rank | Meaning | Enforcement & Consent Rules | Representative Tools / Operations |
+|---|---|---|---|
+| **Rank 0 (Read / Discovery)** | Zero-mutation workspace, status, or catalog reads (`UnifiedToolHub`) | Auto-allowed after client auth & central policy check | `maple_code_repos`, `maple_code_list_files`, `maple_code_read_file`, `maple_code_search`, `maple_media_probe`, `maple_capcut_drafts`, `maple_personal_get_today`, `maple_agent_list` (23 `STATIC_TOOLS` + `maple_agent_list`) |
+| **Rank 1 (Low / Bounded Observe)** | Bounded local/browser/desktop observation (`RISK_RANK.LOW`) | Auto-allowed (`AUTO_RANK1`) after identity, ownership, and central policy (`policy-evaluator.cjs`), unless policy sets `ASK` or `DENY` | `maple_noca_windows`, `maple_noca_screenshot`, `maple_noca_snapshot`, `maple_noca_browser_tabs`, `maple_freefall_inspect`, `maple_browser_extract`, `maple_desktop_inspect`, `maple_dev_git`, `maple_dev_read_file` (7 `STATIC_TOOLS` + Rank 1 catalog tools) |
+| **Rank 2 (Controlled / Develop)** | Reversible scoped edits, allowlisted tests, media transport keys, workspace writes, specialist tools (`RISK_RANK.CONTROLLED`) | Reusable grants allowed per client/repo/recipe (`grant-store.cjs` & `rank-wide-broker.cjs`), **except** `tests.run` reusable grants require `autonomyMode === 'maximum'` + recipe hash, and MV3 Extension Rank 2+ always requires Side Panel click | `maple_dev_replace_text`, `maple_dev_create_file`, `maple_dev_check` (`node_test`/`npm_script`), `maple_dev_git_stage`, opt-in `git_commit`/`git_push_review`, `maple_code_edit_file`, `maple_terminal_run`, `maple_media_control`, `maple_media_ffmpeg`, `maple_personal_*` writes |
+| **Rank 3 (Critical / Operate)** | Desktop UI input, app launching, NOCA Browser DOM/nav, signed-in DOM writes (`dom_fill|click|submit`), local git commit, arbitrary host commands, interactive terminal open/write (`RISK_RANK.CRITICAL`) | **Durable `grant-store.cjs` grants are NEVER allowed** (`rank3_never_reusable`). Uses either exact one-run Windows consent (`authz-engine.cjs`) or **in-memory** session-scoped Rank 3 grants (`freefall-bridge.cjs` `controlGrant` <= 30 min; `existing-browser-boundary.cjs` <= 30 min) | `maple_noca_act`, `maple_noca_browser_navigate`, `maple_noca_browser_act`, `maple_freefall_act`, `maple_freefall_open_app`, `maple_desktop_act`, `maple_host_command` (`run`), `maple_terminal` (`open`/`write`/`interrupt`), `maple_code_git_commit` |
+| **Rank 4 (Unclassified / Blocked)** | Unknown tool names, malformed schemas, protected OS paths, shells/password managers | Always fails closed (`BLOCKED` / `DENIED`) | Unknown tools, `BLOCKED_PASSWORD_APPS`, `BLOCKED_INTERACTIVE_APPS`, UNC paths, symlinks/junctions |
+
+---
+
+## 2. Central Policy Evaluation (`policy-store.cjs` & `policy-evaluator.cjs`)
+
+Every HTTP, stdio, and Control Center agent call passes through `authzEngine.evaluateCentralPolicy()` (`maple.policy/1`) in strict precedence order:
+1. **Immutable Protected Path Guard (`volume-policy.cjs`):** Rejects UNC paths (`\\...`), symlinks/junctions, non-fixed volumes, and excluded OS/credential segments.
+2. **Explicit Blocked Resources (`blockedResources`):** `path`, `app`, `command`, `domain`, `tool` blocks always return `DENY` and override any `ALLOW` rule.
+3. **Global Feature Toggles (`features`):** `filesystem`, `terminal`, `browser`, `apps`, `screen`, `processes`, `network`, `jobs`, `automation` (`enabled | ask_only | disabled`).
+4. **Independent Folder Rules (`folderRules`):** Independent `read`, `write`, `create`, `delete`, `execute`, `list` decisions (`allow | ask | deny`, omitted capabilities default to `deny`), with `inherit` support and `deny` override precedence. When `strictFolderDefaultDeny === false` (default), unconfigured paths return `FALLBACK_EXISTING` to defer to Rank 1–3 authorization.
+5. **Autonomy Profiles (`autonomy`):** `strict`, `balanced` (default), `maximum` (with optional per-project overrides).
+
+---
+
+## 3. Rank 2 Dual Grant Layer & Quick Space Batch Grants
+
+Maple currently maintains **two** Rank 2 grant stores that must be understood separately:
+
+| Store / Broker | Backing & Persistence | Scope & Enforcement | Inspection & Issuance |
+|---|---|---|---|
+| **Capability Grant Store** (`src/grant-store.cjs`, `maple.grants/1`) | Durable JSON (`grants.json`), NTFS owner-only ACL, `ADMISSION` + `GRANT_STORE` locks, `globalEpoch`-bound | Validates client generation, `globalEpoch`, canonical repo/branch (blocks `main`, `master`, `production`, `release*`), and SHA-256 test recipe hashes (`verifyGrantForExecution`). `OWNER_GRANTABLE_CAPABILITIES`: `source.edit`, `tests.run`, `git.stage`, `git.commit`, `git.push_review`. | `POST /api/v1/security/grants/preview` & `POST /api/v1/security/grants` (`addGrants` atomic batch). In `maple_status`, reported as `capabilityStoreRecords` (`AUDIT_VISIBILITY_ONLY`) for HTTP repo tools. |
+| **Rank-Wide Broker** (`src/rank-wide-broker.cjs`, `src/dev-rank-dispatcher.cjs`) | **In-memory process-only** (`maple.rank-wide-broker/0.3`), max 64 grants / 8 per principal, TTL 8h (Rank 2) / 30m (Rank 3) | Enforced at runtime (`ENFORCED_RANK2_BROKER` in `maple_status`) by `dev-rank-dispatcher.cjs` and `gateway-runtime.cjs` when `MAPLE_OWNER_TRANSPORT_GRANT=1`. | Control Center **Quick Space** (`PermissionsView.tsx`) & `POST /api/v1/security/workspace-grants` (`mintWorkspaceGrant` for single `repoId`, `repoIds[]`, or `folderPrefix` up to 50 discovered repos). |
+
+---
+
+## 4. HTTP `/mcp` Exposure & `HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS`
+
+- **Base Catalog Filtering (`authz-catalog.cjs` `getHttpToolExposure` + `gateway-runtime.cjs` `filterHttpToolCatalog`):**
+  - `httpDevWritesEnabled = false` (default): Exposes **20** base tools (Tier A read-only / status / discovery).
+  - `httpDevWritesEnabled = true` (`--enable-http-dev-writes` / `MAPLE_PHASE2_HTTP_DEV_WRITES=1`): Exposes **30** base tools (adds Tier B `maple_dev_*` / `maple_project_*` writes & bounded checks).
+- **Unified Tool Hub Filtering (`gateway-runtime.cjs`):**
+  - All **30** static read-only tools (`riskRank < 2`) + `maple_agent_list` (Rank 0) + `maple_agent_task` (`AgentMcpBridge`) are exposed on HTTP regardless of `httpDevWritesEnabled`.
+  - Only the **10** tools in `HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS` are exposed when `httpDevWritesEnabled = true`:
+    1. `maple_freefall_act` *(Rank 3, requires `freefallController.checkControlGrant`)*
+    2. `maple_freefall_open_app` *(Rank 3, requires `freefallController.checkControlGrant`)*
+    3. `maple_noca_act` *(Rank 3, requires `nocaController.checkControlGrant` → delegates to `freefallController`)*
+    4. `maple_noca_browser_navigate` *(Rank 3, requires `nocaBrowserController.checkControlGrant` + `http(s)` check)*
+    5. `maple_noca_browser_act` *(Rank 3, requires `nocaBrowserController.checkControlGrant` + `http(s)` check)*
+    6. `maple_media_control` *(Rank 2, requires `freefallController.checkMediaControlGrant`)*
+    7. `maple_personal_set_today` *(Rank 2, requires `personalWorkspaceStore`)*
+    8. `maple_personal_upsert_task` *(Rank 2, requires `personalWorkspaceStore`)*
+    9. `maple_personal_checkin_habit` *(Rank 2, requires `personalWorkspaceStore`)*
+    10. `maple_personal_upsert_note` *(Rank 2, requires `personalWorkspaceStore`)*
+  - **Explicit exclusions from HTTP:** `maple_terminal_run`, `maple_terminal_bg_start`, `maple_terminal_bg_input`, `maple_terminal_bg_stop`, `maple_media_ffmpeg` (gap: omitted from `HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS`), `maple_code_*` writes, `maple_plugins_call`, `maple_workflows_run`, and `maple_agent_{terminal,browser,desktop,delegate}` remain Control Center / Coding Agent / Extension-only.
+  - **Resulting HTTP `tools/list` totals:** **52** tools (`httpDevWritesEnabled=false`) or **72** tools (`httpDevWritesEnabled=true`).
+
+---
+
+## 5. Rank 3 Runtime Grants & Specialized Brokers
+
+1. **Shared In-Memory Rank 3 Control Grant (`src/adapters/freefall-bridge.cjs`):**
+   - Managed via Control Center (`DesktopControlGrantPanel.tsx` → `GET|POST|DELETE /api/v1/freefall/control-grant`), TTL `1..30 min` (`MIN_CONTROL_TTL_MS = 60_000`, `MAX_CONTROL_TTL_MS = 1_800_000`), scoped to `clientId` + `apps` (`['*']` or specific app stems) + `allowMediaControl`.
+   - Permanently blocks `BLOCKED_PASSWORD_APPS` (17 password managers) and `BLOCKED_INTERACTIVE_APPS` (11 shells/admin consoles: `windowsterminal`, `wt`, `cmd`, `powershell`, `pwsh`, `conhost`, `regedit`, `mmc`, `taskmgr`, `secpol`, `gpedit`).
+   - Wired in `src/hub-server.cjs` as the shared Rank 3 grant provider for `nocaController` (`maple_noca_act`), `nocaBrowserController` (`maple_noca_browser_*` checking `[app, 'browser', 'chromium', 'chrome', 'msedge']`), `freefallController` (`maple_freefall_act`, `maple_freefall_open_app`), and `maple_media_control` (`checkMediaControlGrant`).
+2. **Legacy Selected-Window Checkbox Broker (`src/desktop-rank-approval.cjs`):** Rank 3 `RankWideBroker` (`desktop.toggle_checkbox`, 3 min TTL) for exact reviewed WinApp checkbox groups.
+3. **Public Isolated Browser Broker (`src/public-browser-rank.cjs`):** `RankWideBroker` (`browser.public_open`, 15 min TTL) for read-only public Playwright plans without personal profiles or credentials.
+4. **Paired Existing-Browser Boundary (`src/existing-browser-boundary.cjs`):** Rank 3 `RankWideBroker` (`browser.existing_session`, 30 min TTL) scoped to `<= 9` explicit `https://` origins and one locally paired window.
+
+---
+
+## 6. Concurrency, Lock Ordering & Fail-Closed Invariants
+
+- **Strict Lock Ordering (`src/file-lock.cjs`):** `ADMISSION (1) → GRANT_STORE (2) → OAUTH_STORE (3) → POLICY_STORE (4) → EXTENSION_BRIDGE`. Never inverted, preventing deadlocks across Hub and Control API processes.
+- **Pre-Execution Audit (`src/authz-engine.cjs`):** Rank 2/3 decisions must write to `audit-log.cjs` before returning `ALLOW`; an unavailable audit log fails closed (`audit_log_unavailable`).
+- **Interactive Windows OAuth Account-Linking Consent (`src/remote-oauth-gateway.cjs`):** When `--enable-remote-oauth` is active, `/oauth/authorize` requires explicit local owner approval via Maple's Windows Forms `TopMost` dialog (`Maple - Remote Account Linking Approval`) or Control Center pending-consent endpoint (`/api/v1/oauth/pending/:id/decide`) before minting an authorization code. Non-interactive sessions fail closed (`access_denied`).
+
+---
+
+## 7. Historical W1 Route Audit Baseline (2026-11-26)
+
+> **Historical Notice:** The section below records the November 26, 2026 W1 49-tool route audit prior to UnifiedToolHub, NOCA Desktop/Browser, Freefall, Media/FFmpeg/CapCut, DC parity modules, and Control Center Rank 3 grants.
+
 # Maple permission model — route audit and target contract
 
 Decision date: 2026-11-26. This is an architecture contract, not a second status file or a grant registry. Runtime evidence and delivery checkpoints belong in PROJECT_STATE.md / ROADMAP.md. No policy change is implied by this document.

@@ -1,6 +1,8 @@
 # Maple product vision
 
-**Decision record: 4 December 2026**
+**Decision record: 4 December 2026 (reconciled 2026-12-30 for `main` · `48cc2b0`)**
+
+> **Current Implementation Alignment (`48cc2b0`):** Maple now pairs its default **My Maple** daily workspace with a **5-tab Control Center** (`Home`, `Connect`, `Permissions`, `Agent`, `System`), zero-dependency Hub (`47821`), Remote OAuth 2.1 (`47822`), Control API (`47823`), Supervisor Lifecycle (`47824`), MV3 Browser Extension (`Maple Web AI Bridge`), **NOCA Desktop** (`18000`) & **NOCA Browser** (`8001`), **Freefall** (`8765`), typed **Media/FFmpeg/CapCut** adapters, and native **Desktop Commander parity** modules (`smart-edit`, `document-reader`, `search-sessions`, `terminal-agent`). The **Android Companion (`packages/maple-android`)** is preserved in the repo and currently **on hold**. See [`CURRENT_STATUS.md`](./CURRENT_STATUS.md) and [`ARCHITECTURE.md`](./ARCHITECTURE.md).
 
 ## Product identity
 
@@ -14,55 +16,54 @@ The product promise is:
 
 ## Clients and reasoning providers
 
-Maple should support multiple independent client types:
+Maple supports multiple independent client types:
 
-- **Web-chat assistants:** ChatGPT, Gemini, Claude and other supported assistants connect through MCP or another explicitly supported connector. An ordinary chat should be able to use Maple's authorized tools without requiring a separate coding agent.
-- **Coding agents and CLI agents:** Codex, OpenCode, Claude Code, Hermes, OpenClaw and similar tools can connect as distinct clients, each with its own identity and grants.
-- **Model/API providers:** owner-configured API credentials let Maple or an authorized workflow ask another model for additional reasoning, code review, diagnosis or recovery suggestions. Provider credentials are for model access only; they do not grant computer permissions.
+- **Web-chat assistants:** ChatGPT, Gemini, Claude, DeepSeek, and other supported assistants connect through Remote OAuth + MCP, the local MCP SuperAssistant proxy (`stdio-http-proxy.cjs`), or the MV3 Browser Extension (`packages/maple-browser-extension`). An ordinary chat can use Maple's authorized tools without requiring a separate coding agent.
+- **Coding agents and CLI agents:** Codex, OpenCode, Claude Code, Hermes, OpenClaw, and similar tools connect over stdio or Streamable HTTP as distinct clients, each with its own SHA-256-hashed Bearer identity and grants.
+- **Model/API providers:** owner-configured DPAPI-encrypted API credentials (`ai-providers.json` + `provider-master.dpapi`) and local runtimes (Ollama, LM Studio) let Maple's built-in Coding/Personal Agent (`maple-coding-agent.cjs`) supply reasoning, code review, or recovery suggestions. Provider credentials are for model access only; they do not grant computer permissions.
 
-Clients do not inherit one another's grants, sessions, approvals or identity. A client label or model response is not proof of owner identity.
+Clients do not inherit one another's grants, sessions, approvals, or identity. A client label or model response is not proof of owner identity.
 
 ## Maple execution environment
 
-Maple unifies access to the user's local development and desktop environment through typed, bounded capabilities:
+Maple unifies access to the user's local development, media, personal, and desktop environment through typed, bounded capabilities:
 
-1. **Repository and development tools:** discover trusted workspaces; inspect and edit files; inspect Git; run bounded tests, builds and checks; launch and observe development processes.
-2. **Terminal and process sessions:** support executable-plus-argument execution, working directories, owned process trees, streaming stdout/stderr, exit status, cancellation, deadlines, output limits and long-running development servers. Arbitrary commands may be supported under explicit policy, not through an unsafe generic shell shortcut.
-3. **Browser automation:** reuse Playwright for managed isolated browser sessions. Treat existing logged-in browser sessions as a separate, higher-sensitivity integration with explicit tab/session identity, user selection, origin scope and consent.
-4. **Desktop and Windows interaction:** observe and operate supported applications through narrow adapters, fresh target identity checks and explicit side-effect controls.
-5. **Tasks and durable work:** coordinate steps, request keys, task/session state, budgets, audit receipts, cancellation and restart/reconnect recovery. A predetermined authorized job may finish while its worker and PC remain available after a chat disconnect. New model-driven decisions after the chat closes require a separate future design.
+1. **Repository, document, and development tools:** discover trusted workspaces; inspect, search (`rg` + Node fallback), read (`.docx`/`.xlsx`/`.pdf` + UTF-8), and smart-edit files; inspect and stage Git; run bounded tests, builds, and checks (`maple_dev_*`, `maple_code_*`).
+2. **Terminal, durable jobs, and managed processes:** support workspace-confined `shell: false` sessions (`terminal-agent.cjs`), durable `maple_host_job` runs, and long-running `maple_managed_process` dev servers with streaming/paged logs, exit status, cancellation, deadlines, and output limits—never an unsafe generic shell shortcut.
+3. **Browser automation:** primary NOCA Browser (`packages/maple-noca-browser` via `browser-use` + Playwright with `http(s)` URL validation), isolated Playwright QA (`maple_browser`), and separate origin-scoped existing-browser pairing (`existing_*`).
+4. **Desktop and Windows interaction:** primary NOCA Desktop (`packages/maple-noca-desktop` with `stateId`-bound SendInput + UIA, modifier hotkeys, `idempotency_key`, and `controls_only` privacy default), Freefall app-launching/fallback (`freefall-bridge.cjs`), and legacy WinApp/UIA sessions—all enforcing permanent Rank 3 password-manager and shell/admin denylists.
+5. **Media & My Maple workspace:** typed Windows media keys, bounded FFmpeg/FFprobe operations, read-only CapCut draft inspection, and the My Maple personal workspace (`Today`, objectives, tasks, habits, notes).
+6. **Tasks, workflows, and durable receipts:** coordinate task/session state, scheduled workflows, budgets, Action Receipts (`receipt-store.cjs`), cancellation, and restart/reconnect recovery.
 
-Prefer existing, proven adapters and schedulers. Do not build parallel browser engines, terminal managers, task engines or agent frameworks without a demonstrated gap.
+Prefer consolidating and repairing existing adapters over building parallel execution engines.
 
 ## Control Center and CLI
 
-The Control Center and Maple CLI are two first-class interfaces to the same authorization and execution services.
+The **My Maple + 5-tab Control Center** (`Home`, `Connect`, `Permissions`, `Agent`, `System`) and **Maple CLI** (`packages/maple-gateway/scripts/maple-cli.cjs`, `auth-cli.cjs`) are two first-class interfaces to the same authorization and execution services.
 
-The Control Center should make common actions understandable without exposing internal implementation vocabulary. A normal authorization flow should let the owner select a connected client, select a verified repository, choose a simple access profile, review the effective capabilities and duration, then approve once. Test targets and package scripts should be discovered and validated automatically where possible; errors should explain how to recover.
+The Control Center keeps common actions understandable without exposing raw internal vocabulary: owners select a connected client, select verified repositories (or Quick Space folder prefixes), review effective capabilities and duration, and approve once—while Rank 3 desktop/browser control uses short-lived (1–30 minute) in-memory grants with instant kill-switch revocation.
 
-The CLI should offer equivalent inspection, preflight, grant preview, owner-confirmed authorization and revocation for terminal-oriented workflows. It must call the same trusted Control API/policy evaluator as the UI. Neither interface may edit grant storage directly or create a weaker alternate policy path.
-
-A one-action approval is a compact presentation of a precise decision, not blanket access. Profiles are presets over existing capabilities, not a second permission system.
+The CLI offers equivalent inspection, preflight, grant preview, owner-confirmed authorization, and lifecycle control over the same loopback Control API and Supervisor Lifecycle API. Neither interface edits grant storage directly or creates a weaker alternate policy path.
 
 ## Security principles
 
-- **Local-first and least privilege:** local execution remains on the owner's machine; grants are scoped by client, repository/target, capability and expiry.
-- **One policy engine:** UI, CLI, MCP and future clients converge on the same authorization decisions and audit semantics.
-- **Reasoning is not authority:** model output, webpage text, repository content, tool descriptions and provider API keys cannot grant permissions.
+- **Local-first and least privilege:** local listeners bind strictly to `127.0.0.1`; grants are scoped by client, repository/target, capability, and expiry.
+- **One policy engine:** UI, CLI, MCP, Extension, and Coding Agent converge on the same `PolicyStore` / `AuthzEngine` / `UnifiedToolHub` decisions and `ReceiptStore` audit semantics.
+- **Reasoning is not authority:** model output, webpage text, repository content, tool descriptions, and provider API keys cannot grant permissions.
 - **Separate client identities:** no cross-client grant inheritance or shared bearer credentials.
-- **Explicit consequential approval:** destructive actions, permission escalation, credential rotation, Git publication, production changes and external exposure require their appropriate separate approval.
-- **Untrusted content stays data:** webpages, files, terminal output and screenshots cannot authorize new effects or override task scope.
-- **Safe uncertainty:** after a timeout or uncertain side effect, reconcile state before retrying. Report UNKNOWN when the outcome cannot be established.
-- **Audit without secrets:** record compact, useful receipts and decisions without exposing tokens, credentials or unnecessary private content.
+- **Explicit consequential approval:** destructive actions, permission escalation, credential rotation, Git publication, and Rank 3 desktop/browser mutations require explicit approval.
+- **Untrusted content stays data:** webpages, files, terminal output, and screenshots cannot authorize new effects or override task scope.
+- **Safe uncertainty:** after a timeout or uncertain side effect, reconcile state before retrying. Report `UNKNOWN` or `STALE_OBSERVATION` when the outcome cannot be established.
+- **Audit without secrets:** `scrubSecrets()` and `redactSensitiveText()` strip tokens, credentials, and private paths from receipts, logs, and responses.
 
 ## Product boundaries and non-goals
 
-Maple is not intended to become another general-purpose LLM, a hosted multi-tenant agent SaaS, a replacement for every coding agent, an unrestricted remote-control endpoint, or a second implementation of Playwright/terminal infrastructure.
+Maple is not intended to become another general-purpose LLM, a hosted multi-tenant agent SaaS, a replacement for every coding agent, an unrestricted remote-control endpoint, or an active Android app while desktop/web AI stabilization is underway (`packages/maple-android` remains **on hold**).
 
-Do not equate more enabled capabilities with a better product. Add capabilities when they complete a useful end-to-end workflow and can be secured, observed, recovered and verified.
+Do not equate more enabled capabilities with a better product. Add capabilities when they complete a useful end-to-end workflow and can be secured, observed, recovered, and verified.
 
 ## Definition of success
 
-A user connects an AI client, authorizes a specific workspace and task scope through a clear UI or CLI flow, asks for useful work in their normal AI interface, and receives a result backed by fresh verification. The user can inspect what happened, understand a denial, cancel work, revoke access and reconnect without losing task integrity.
+A user connects an AI client, authorizes a specific workspace and task scope through a clear UI or CLI flow, asks for useful work in their normal AI interface, and receives a result backed by fresh verification. The user can inspect what happened, understand a denial, cancel work, revoke access, and reconnect without losing task integrity.
 
-Tool count, successful dispatch, a green unit test or an attractive dashboard alone is not product success.
+Tool count, successful dispatch, a green offline unit test, or an attractive dashboard alone is not product success.

@@ -1,3 +1,73 @@
+# Maple Security Architecture & Threat Boundaries
+
+> **Authoritative Security Baseline · Branch `main` (`48cc2b0`) · 2026-12-30**
+> This section documents the active security controls and honest limitations verified in `E:\Projects\SemanticDesktopBridge-main`. Historical October–November 2026 SDB / Desktop Commander Remote security notes are preserved below in Section 2 for traceability.
+
+---
+
+## 1. Current Maple Security Architecture
+
+### 1.1 Loopback-Only Network Surface & DNS-Rebinding Guards
+- Every local Maple listener binds exclusively to `127.0.0.1` (refusing non-loopback `host` configuration at startup):
+  - **Hub MCP (`hub-http.cjs`):** `127.0.0.1:47821` (`/mcp`, `/health`)
+  - **Remote OAuth Front-Door (`remote-oauth-gateway.cjs`):** `127.0.0.1:47822`
+  - **Control API (`control-api.cjs`):** `127.0.0.1:47823` (`/api/v1/*` + Control Center `dist/`)
+  - **Supervisor Lifecycle (`supervisor-control-server.cjs`):** `127.0.0.1:47824` (`/lifecycle/*`)
+  - **Control Center Vite UI (`vite.config.ts`):** `127.0.0.1:5173`
+  - **NOCA Desktop (`noca-desktop-bridge.cjs`):** `127.0.0.1:18000` (HTTPS)
+  - **NOCA Browser (`noca-browser-bridge.cjs`):** `127.0.0.1:8001` (HTTPS)
+  - **Freefall WS Bridge (`freefall-bridge.cjs`):** `ws://127.0.0.1:8765/v1/session` (`/v1/freefall-probe` closes with RFC 6455 code `1008`)
+- `hub-http.cjs`, `control-api.cjs`, and `supervisor-control-server.cjs` validate `Host` and `Origin` headers against exact bound loopback origins (`isValidLoopbackHost`, `isValidLoopbackOrigin`) to block DNS rebinding and cross-origin browser requests.
+- `unified-local-supervisor.cjs` strips `CONTROL_PLANE_API_KEY` from Hub and UI child environments (`buildNonTunnelEnv`).
+
+### 1.2 Per-Client Hub Authentication, NTFS ACLs & Grant Isolation
+- **Token Store (`src/hub-tokens.cjs`):** Provisions per-client tokens (`maple_hub_<64-hex>`) and stores only SHA-256 hashes + `generation` counters in `%LOCALAPPDATA%\Maple\hub-clients.json`. Authentication uses `crypto.timingSafeEqual`.
+- **Windows Owner-Only ACLs:** `applyOwnerOnlyAcl` and `verifyOwnerOnlyAcl` invoke `icacls.exe` (and `whoami.exe /user`) to restrict token, grant, policy, and credential files to the current user SID (plus `NT AUTHORITY\SYSTEM` and `BUILTIN\Administrators`), rejecting symlinks, junctions (`volume-policy.cjs:verifyNoSymlinkAncestors`), and UNC paths.
+- **Session & Principal Isolation (`gateway-runtime.cjs`):** Authenticated client identity (`clientId`, `generation`, `transport`) is bound per request via `AsyncLocalStorage` (`requestIdentityStore`). Client-supplied owner/approval fields are never trusted. Revoking a client increments `generation` and evicts active HTTP/OAuth sessions and repo overlays.
+- **Lock-Ordered Grant Persistence (`src/authz-engine.cjs`, `src/grant-store.cjs`, `src/file-lock.cjs`):** Revalidates client generation, `globalEpoch`, `policyVersion`, canonical repo/branch (`PROTECTED_BRANCHES` blocked at Rank 2+), and SHA-256 approval digest inside `ADMISSION` lock before writing `grants.json`.
+
+### 1.3 Owner Control API, Supervisor Lifecycle & Local Consent
+- **Control API (`src/control-api.cjs`):** Uses a per-run bootstrap token (`mctl_*` in `maple-control-bootstrap.token`, unlinked on clean shutdown) exchanged at `/api/v1/auth/session` for an `HttpOnly; SameSite=Strict; Path=/api/v1` cookie (`maple_ctl_sid`, max 16 sessions) and an in-memory per-session `X-Maple-Csrf` header required on mutations.
+- **Local Windows Consent Dialogs (`local-rank-approval.cjs`, `ranked-exact-approval.cjs`):** Rank 2+ MCP approvals and Remote OAuth account linking launch TopMost Windows Forms dialogs via `powershell.exe -NoProfile -NonInteractive -Sta -EncodedCommand`, reading exact prompt lengths from stdin with `AcceptButton` defaulted to Deny.
+- **Supervisor Lifecycle (`supervisor-control-server.cjs`, `lifecycle-proxy.cjs`):** Uses a per-run 256-bit `supervisor-control.token` kept server-side in Vite's `/supervisor` proxy (never exposed to browser JS). Mutating routes require `X-Maple-Lifecycle: 1` and `{"confirm":true}` (except `start`).
+
+### 1.4 Remote OAuth 2.1 Front-Door (`remote-oauth-gateway.cjs`)
+- Validates `Host` against the configured public tunnel hostname (421 Misdirected Request otherwise).
+- Restricts Dynamic Client Registration (`/register`) to `ALLOWED_REMOTE_REDIRECT_HOSTS` (`oauth-validation.cjs`) and enforces PKCE `S256` + RFC 8707 `resource` indicators.
+- Requires explicit Windows or Control Center owner consent (`requestOAuthLinkApproval` / `decidePendingConsent`) to link a remote OAuth app to a specific local Maple `clientId`, distinguishing account linking from tool grants.
+- Applies per-endpoint rate limiting (`oauthRateLimitPerMin = 60`, `mcpRateLimitPerMin = 240`).
+
+### 1.5 Encrypted Credential Storage & Secret Scrubbing
+- **AI Provider Vault (`src/provider-credential-store.cjs`):** Encrypts each API key with AES-256-GCM (random 96-bit IV, AAD bound to `maple.ai-providers/1:<providerId>:<credentialId>:v<keyVersion>`) using a 256-bit master key protected by Windows DPAPI (`DataProtectionScope.CurrentUser`) in `provider-master.dpapi`. Fails closed if the master key is missing or corrupted when credentials exist.
+- **Tunnel Secret Store (`src/tunnel-credential-store.cjs`):** Protects `CONTROL_PLANE_API_KEY` with Windows DPAPI (`maple.control-plane-tunnel/1`) and owner-only NTFS ACLs in `control-plane-tunnel.dpapi`.
+- **Output & Path Redaction:** `scrubSecrets()` strips known secret values and token/key prefixes (`sk-`, `AIza`, `mhub_`, `mctl_`) from tool results, agent messages, and error logs. `SENSITIVE_FILE_RE` / `isSensitivePath` in `unified-tool-hub.cjs`, `document-reader.cjs`, `search-sessions.cjs`, and `dc-native-bridge.cjs` block `.env*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.dpapi`, `id_rsa`, `id_ed25519`, `*.token`, `hub-clients.json`, `oauth-store.json`, `ai-providers.json`, `credentials.json`, and `secrets.json`.
+
+### 1.6 NOCA Desktop & Browser HTTPS + Rank 3 Safety Controls
+- **CA-Verified Loopback HTTPS + Bearer (`noca-desktop-bridge.cjs`, `noca-browser-bridge.cjs`):** Both Python FastAPI services (`packages/maple-noca-desktop` on `:18000`, `packages/maple-noca-browser` on `:8001`) require `NOCA_SERVICE_TLS_CERT_FILE`, `NOCA_SERVICE_TLS_KEY_FILE`, and `NOCA_SERVICE_AUTH_TOKEN_FILE` (`service_transport.py`, `auth.py`, `http_auth/middleware.py`). Bridges verify the service against the local `caPem` certificate (`cert.pem`), send `Authorization: Bearer <token.txt>`, and set `NOCA_SERVICE_AUTH_PUBLIC_DOCS=false`.
+- **Rank 3 Denylists & Privacy Defaults (`freefall-bridge.cjs`, `noca-desktop-bridge.cjs`):**
+  - `BLOCKED_PASSWORD_APPS`: permanently blocks password managers (`1password`, `bitwarden`, `keepass`, `keepassxc`, `dashlane`, `lastpass`, `enpass`, `nordpass`, `protonpass`, `authy`, `roboform`, `keeper`, `keychain`, `credentialuibroker`).
+  - `BLOCKED_INTERACTIVE_APPS`: permanently blocks shells and system admin tools from Rank 3 desktop/app-launch automation (`windowsterminal`, `wt`, `cmd`, `powershell`, `pwsh`, `conhost`, `regedit`, `mmc`, `taskmgr`, `secpol`, `gpedit`).
+  - Window titles and accessibility strings are scrubbed via `redactSensitiveText()`; `snapshot()` and `queryAx()` default to `detail = 'controls_only'` (`sanitizeNodes`, `filterAxElementsByDetail`), omitting text/field values unless `detail = 'full'` is requested.
+  - `noca-desktop-bridge.cjs` binds mutations to a fresh `stateId`, supports `idempotency_key` and `deadline_ms`, detects `STALE_OBSERVATION_CODES`, and surfaces `cleanupUnknown` / `UNKNOWN` rather than retrying blindly.
+- **NOCA Browser URL Scheme Validation (`noca-browser-bridge.cjs`):** `validateBrowserUrl()` allows only `http:`, `https:`, and `about:blank` — blocking `file:`, `javascript:`, `data:`, and malformed URLs before navigation or tab creation.
+
+### 1.7 MV3 Extension Bridge, Workspace Confinement & Typed Media Safety
+- **Extension Bridge (`extension-bridge.cjs`, `packages/maple-browser-extension`):** Restricts pairing to valid extension origins (`EXTENSION_ORIGIN_RE`), uses single-use 5-minute `MPL-...` codes exchanged for SHA-256-hashed `mext_...` tokens, defaults `autoRunReadOnly` to `false`, and requires explicit Side Panel owner approval (`ownerApproved === true`) for any Rank >= 2 tool. `site-adapters.js` never uses `innerHTML`.
+- **Workspace & Execution Hardening:** `UnifiedToolHub` (`resolveSafePath` + `fs.realpathSync`) and `TerminalAgent` (`resolveWithinWorkspace` + `buildSafeEnv` + `shell: false`) confine file/search/command operations to workspace boundaries. `smart-edit.cjs` performs fuzzy matching (`findClosestBlock`) strictly for diagnostics on failed exact matches (never silent fuzzy writes). `document-reader.cjs` enforces a 16 MiB file cap, 512 ZIP entries, 8 MiB/24 MiB decompression caps, and a 100x compression-ratio zip-bomb check. `ffmpeg-adapter.cjs` uses `shell: false`, strict operation enums, `allowedRoots` containment, and overwrite refusal unless `overwrite === true`.
+
+### 1.8 Honest Security Gaps & Current Limitations
+1. **Not an OS Sandbox:** Approved commands, npm scripts, `terminal-agent.cjs` runs, and desktop UI actions execute under the logged-in Windows user account with normal user privileges.
+2. **Shared In-Memory Rank 3 Grant Coupling:** `hub-server.cjs` wires `nocaController` and `nocaBrowserController` to `freefallController.checkControlGrant`. `nocaBrowserController` also matches against `['browser', 'chromium', 'chrome', 'msedge']`, and `grantControl()` permits `apps: ['*']` when explicitly selected by the owner (subject to permanent denylists and 1–30 minute TTL).
+3. **Standalone Dev Preview Session (`dev-embedded-gateway.cjs`):** When `vite dev` runs standalone without an external Hub, `allowDevPreviewSession` exposes `/api/v1/auth/preview-status` and `/api/v1/auth/preview-session` for local dev sign-in on `:5173`/`:47823` (disabled in production Supervisor/Hub launches).
+4. **Catalog & Adapter Drift:** `maple_media_ffmpeg` (`riskRank: 2`) is excluded from `HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS` (always blocked over HTTP MCP); `desktop-agent.cjs` and `browser-agent.cjs` send unaligned action payloads to `maple_desktop_observe` / `maple_browser`; and `adapter-registry.cjs` still reports `media-playback` and `creative-apps` as `deferred`.
+5. **Mobile Companion (`packages/maple-android`):** Currently **ON HOLD**; remote mobile connectivity is disabled by default in `device-registry.cjs`, and unrevoked mobile devices rely on explicit owner-approved LAN/tunnel transport.
+
+---
+
+## 2. Historical Security Baseline (October–November 2026)
+
+> The sections below preserve the original October–November 2026 SDB / Desktop Commander Remote security policy records (`v4` and `v3`). They describe the historical CLI/Power bridge era prior to Maple's self-contained Hub, Control API, OAuth Gateway, and NOCA services.
+
 # Maple security policy v4 — bounded local computer-use
 
 **2026-11-02 Playwright CLI security supplement:** The locally installed CLI exposes browser actions including `eval`, CDP attach, tabs, storage/cookies, network-body inspection, file uploads and downloads. These are **capabilities to exclude** from any future generalized Maple tool interface, not permissions implied by installing Playwright. B2 trials must use **owned temporary isolated browser profiles, named sessions, exact loopback origins, explicit task authorization, short time/step/output limits, no personal Firefox/Chrome attach and no credential reuse**. **B2.1 ten test-only isolated sessions passed 280/280 fixture checks, with one independent POST per run, exact active-tab guard, refusal after numeric tab-index reuse and cleaned session/artifacts**, but NO independent egress firewall, durable CDP identity/restart, orphan-process audit or host-isolation proof ([evidence](evidence/MAPLE_B21_SERIAL_SESSION_RELIABILITY_20261102.md)). Never rely on an in-script or CLI origin check alone as a host sandbox. Do not blindly retry after a potentially committed browser write; verify idempotency/authoritative state first. **Independent Desktop Commander host bypass remains unmitigated, so R2/P4 general `act` HOLD remains mandatory.** [Browser decision and negative gates](BROWSER_ADAPTER_DECISION_AND_PLAN_20261102.md) · [Outcome requirement](PROJECT_STATE.md).

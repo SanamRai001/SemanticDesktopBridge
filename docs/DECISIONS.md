@@ -1,4 +1,66 @@
-# SDB architecture decision record
+# Maple Architecture Decision Record
+
+> **Current Decisions (2026-12) · Branch `main` (`48cc2b0`)**
+> ADRs `ADR-069`–`ADR-075` below record the active Maple architecture implemented across `packages/`. Historical SDB decisions (`ADR-068` down to `ADR-001`) are preserved intact below.
+
+## ADR-075: Maple Android Companion (`packages/maple-android`) placed on hold (2026-12)
+
+- **Status:** accepted / **ON HOLD**
+- **Decision:** Keep the implemented Expo/React Native companion (`packages/maple-android`: `TodayScreen`, `AskScreen`, `ActivityScreen`, `DevicesScreen`, `mapleMobileApi.ts`, `offlineCache.ts`) and its backend routes (`/api/v1/mobile/*` in `connectivity-routes.cjs` + `device-registry.cjs`) in the repository, but place active Android development **on hold** in favor of stabilizing the Windows Hub, Control Center, NOCA bridges, and Desktop Commander parity capabilities.
+- **Boundaries:** Remote mobile connectivity remains disabled by default on the Windows host. Do not expand scope into Android builds, Gradle/EAS pipelines, or new mobile screens until explicitly resumed.
+- **Consequences:** `packages/maple-android` is documented as on hold across `AGENTS.md`, `PACKAGES.md`, `ROADMAP.md`, and `CODEBASE_AUDIT_REPORT.md`; `node_modules` are not required in offline repo verification.
+
+## ADR-074: Typed Windows Media, FFmpeg, and CapCut draft adapters (2026-12)
+
+- **Status:** implemented in `packages/maple-gateway`
+- **Decision:** Implement narrow, zero-dependency, typed media adapters directly inside `packages/maple-gateway/src/adapters/`:
+  - `windows-media-keys.cjs` (`maple_media_control`): enum-only Win32 virtual media keys (`play_pause`, `next`, `previous`, `stop`, `mute`, `volume_up`, `volume_down`) gated by the owner's active Rank 3 media grant (`checkMediaControlGrant`).
+  - `ffmpeg-adapter.cjs` (`maple_media_probe`, `maple_media_ffmpeg`): typed `probe`, `trim`, `concat`, `extract_audio`, `thumbnail`, and `transcode` using `shell: false`, `allowedRoots` path containment, and overwrite refusal unless `overwrite: true`.
+  - `capcut-draft-reader.cjs` (`maple_capcut_drafts`): read-only, bounded inspection of `%LOCALAPPDATA%\CapCut\User Data\Projects\com.lveditor.draft`.
+- **Known Drift:** `adapter-registry.cjs` and `qualification-runner.cjs` still mark `media-playback` and `creative-apps` as `deferred`, and `maple_media_ffmpeg` (`riskRank: 2`) is not yet listed in `HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS` in `gateway-runtime.cjs`.
+
+## ADR-073: Native Desktop Commander parity modules alongside legacy read-only `dc-native-bridge.cjs` (2026-12)
+
+- **Status:** implemented in `packages/maple-gateway/src/modules/`
+- **Decision:** Replace reliance on the external Desktop Commander sidecar with native, zero-dependency Node >= 22 modules inside `UnifiedToolHub` and `AgentOrchestrator`:
+  - `ai-agent/smart-edit.cjs` (`maple_code_edit_file`): exact EOL-preserving replacement (`expectedReplacements`) with bloom/trigram + bounded-Levenshtein `findClosestBlock` diagnostics on failure (never silent fuzzy writes).
+  - `ai-agent/document-reader.cjs` (`maple_code_read_file`): pure-Node `.docx`, `.xlsx`, and `.pdf` reader with ZIP Central Directory validation, zip-bomb caps, `isSensitivePath`, and `scrubSecrets`.
+  - `ai-agent/search-sessions.cjs` (`maple_code_search`): `rg` with pure-Node recursive fallback, paginated 5-minute sessions (max 20), and `assertSafeRegex` ReDoS guard.
+  - `agents/terminal-agent.cjs` (`maple_terminal_*`): workspace-confined `shell: false` execution, bounded background logs, and interactive stdin/output (`interactProcess` -> `maple_terminal_bg_input`).
+- **Coexistence:** Legacy `dc-native-bridge.cjs` (`maple_dc_status|submit|poll`), `maple_host_job`, and optional `maple_terminal` (ConPTY) remain registered for backward compatibility.
+
+## ADR-072: UnifiedToolHub, Control Center 5-Tab + My Maple consolidation, and MV3 Extension Bridge (2026-12)
+
+- **Status:** implemented
+- **Decision:**
+  1. Consolidate coding/Git, terminal, browser, desktop, media, My Maple personal workspace, Skillful catalog/plugins, scheduled workflows, devices, and receipts behind `createUnifiedToolHub` (`modules/ai-agent/unified-tool-hub.cjs`, 53 `STATIC_TOOLS` + dynamic orchestrator/plugin tools) so `MapleCodingAgent`, Control API (`/api/v1/tools/*`), HTTP MCP (`/mcp`), and the MV3 Extension Bridge share one tool surface and `ReceiptStore`.
+  2. Consolidate Control Center (`packages/maple-control-center`) into a dual-surface app: **My Maple** (default workspace, offline-mirrorable) and a **5-tab Control Center** (`home`, `connect`, `permissions`, `agent`, `system` in `navigation.ts`).
+  3. Ship `packages/maple-browser-extension` (MV3 Side Panel v1.1.0) paired via `extension-bridge.cjs` (`MPL-...` single-use codes -> `mext_...` tokens) to bring Maple tools to non-MCP web AIs (DeepSeek, Gemini Web, Google AI Studio, ChatGPT Web, Claude Web) via fenced ```` ```maple-tool ```` / ```` ```maple-result ```` blocks with mandatory Side Panel owner approval for Rank >= 2.
+
+## ADR-071: Freefall Bridge retained as app-launcher, fallback, and shared Rank 3 grant provider (2026-12)
+
+- **Status:** implemented (coupling noted for future decoupling)
+- **Decision:** Retain `src/adapters/freefall-bridge.cjs` (`ws://127.0.0.1:8765/v1/session` + `/v1/freefall-probe`) for `maple_freefall_open_app` (App Paths / `Get-Command` launch) and fallback UIA inspection/input (`maple_freefall_inspect`, `maple_freefall_act`), while keeping `winapp-desktop-backend.cjs` (`maple_desktop`) as legacy session support.
+- **Coupling Trade-off:** `hub-server.cjs` currently wires `nocaController` and `nocaBrowserController` to `freefallController.checkControlGrant` (which enforces `BLOCKED_PASSWORD_APPS` and `BLOCKED_INTERACTIVE_APPS` and holds the in-memory 1–30 minute Rank 3 `controlGrant`). Decoupling the Rank 3 grant store into a neutral broker module is tracked as a P1 stabilization item.
+
+## ADR-070: Adopt NVIDIA NOCA Desktop & NOCA Browser over loopback CA-verified HTTPS (2026-12)
+
+- **Status:** implemented (`packages/maple-noca-desktop`, `packages/maple-noca-browser`, `noca-desktop-bridge.cjs`, `noca-browser-bridge.cjs`)
+- **Decision:** Adopt two dedicated Python (>= 3.12) FastAPI loopback HTTPS services managed on demand by `maple-gateway`:
+  1. **NOCA Desktop (`127.0.0.1:18000`):** Replaces Freefall limitations on Windows modifier hotkeys and adds `stateId`-bound SendInput + UIA semantic actions (`maple_noca_windows`, `maple_noca_screenshot`, `maple_noca_snapshot`, `maple_noca_act`) with `idempotency_key`, `expect`, `deadline_ms`, `verifyAfter`, and `controls_only` default redaction.
+  2. **NOCA Browser (`127.0.0.1:8001`):** Wraps `browser-use` + `playwright==1.64.1` for Chromium/Chrome/Edge automation (`maple_noca_browser_status|tabs|navigate|act`) with strict `http(s)` / `about:blank` URL validation (`validateBrowserUrl`).
+- **Security Contract:** Both services refuse to start without `NOCA_SERVICE_TLS_CERT_FILE`, `NOCA_SERVICE_TLS_KEY_FILE`, and `NOCA_SERVICE_AUTH_TOKEN_FILE` (`service_transport.py`, `auth.py`, `http_auth/middleware.py`), disable public OpenAPI docs (`NOCA_SERVICE_AUTH_PUBLIC_DOCS=false`), and verify against per-install `cert.pem` + `token.txt` under `%LOCALAPPDATA%\Maple\`.
+
+## ADR-069: Self-contained Loopback Maple Hub, Control API, Remote OAuth 2.1 Front-Door, and Unified Local Supervisor (2026-11–2026-12)
+
+- **Status:** implemented
+- **Decision:** Replace direct Desktop Commander Remote dependency with Maple's self-contained, zero-dependency (`packages/maple-gateway/package.json` = 0 deps / 0 devDeps) loopback architecture orchestrated by `scripts/unified-local-supervisor.cjs`:
+  - `src/hub-server.cjs` + `src/hub-http.cjs` (`127.0.0.1:47821/mcp`): Streamable HTTP MCP with per-client `maple_hub_*` Bearer tokens (`hub-tokens.cjs`), `AsyncLocalStorage` principal isolation (`gateway-runtime.cjs`), and lock-ordered `AuthzEngine` + `GrantStore` + `PolicyStore`.
+  - `src/remote-oauth-gateway.cjs` (`127.0.0.1:47822`): OAuth 2.1 + PKCE S256 + RFC 8707 + explicit owner account-linking consent behind a user-managed Cloudflare Tunnel.
+  - `src/control-api.cjs` (`127.0.0.1:47823`): Loopback owner REST + SSE API protected by `mctl_*` bootstrap token -> `HttpOnly; SameSite=Strict` cookie + `X-Maple-Csrf`.
+  - `src/supervisor-control-server.cjs` (`127.0.0.1:47824`): Out-of-band lifecycle control authenticated by `supervisor-control.token` kept server-side in Vite's `lifecycle-proxy.cjs`.
+
+---
 
 ## 2026-11-21 · Personal agent through ChatGPT
 

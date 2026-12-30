@@ -1,3 +1,125 @@
+# Maple Protocol Specification
+
+> **Last reconciled:** 2026-12-30 (`main` · `48cc2b0` · Gateway `v0.3.1`)
+> **Supersedes:** The historical Nov 2026 SDB `0.2.0-m1b` / `maple-safe-entry` / `maple.task/0.1-draft` drafts preserved in [Section 9](#9-historical-sdb-baseline-2026-10--2026-11--superseded).
+
+---
+
+## 1. Loopback Endpoint Matrix
+
+All Maple local listeners bind **exclusively to `127.0.0.1`** and validate `Host` (and `Origin` where applicable) to block DNS rebinding.
+
+| Service | Address & Port | Transport / TLS | Auth Mechanism | Source |
+|---|---|---|---|---|
+| **MCP Streamable HTTP Hub** | `http://127.0.0.1:47821/mcp` (`/health`) | HTTP | Per-client `Authorization: Bearer <token>` (`hub-tokens.cjs`) | `src/hub-http.cjs`, `src/hub-server.cjs` |
+| **Remote OAuth 2.1 Gateway** | `http://127.0.0.1:47822` (behind user HTTPS tunnel) | HTTP (loopback behind TLS tunnel) | OAuth 2.1 + PKCE S256 + RFC 8707 + interactive owner consent | `src/remote-oauth-gateway.cjs` |
+| **Control API & UI Static** | `http://127.0.0.1:47823/api/v1/*` | HTTP | Bootstrap token → `HttpOnly; SameSite=Strict` cookie `maple_ctl_sid` + `X-Maple-Csrf` | `src/control-api.cjs` |
+| **Supervisor Lifecycle API** | `http://127.0.0.1:47824/lifecycle/*` | HTTP | 256-bit `supervisor-control.token` + exact `Host`/`Origin` + `X-Maple-Lifecycle: 1` | `src/supervisor-control-server.cjs` |
+| **Control Center Vite UI** | `http://127.0.0.1:5173` | HTTP | Proxies/targets `:47823` Control API | `packages/maple-control-center/` |
+| **MCP SuperAssistant Proxy** | `http://127.0.0.1:3006/mcp` (optional) | HTTP → stdio | Bridges to `:47821/mcp` via `stdio-http-proxy.cjs` | `packages/maple-gateway/scripts/start-mcp-superassistant-proxy.ps1` |
+| **NOCA Desktop Service** | `https://127.0.0.1:18000` | HTTPS (self-signed CA in `%LOCALAPPDATA%\Maple\noca\`) | `Authorization: Bearer <token>` (`token.txt`) | `src/adapters/noca-desktop-bridge.cjs`, `packages/maple-noca-desktop/` |
+| **NOCA Browser Service** | `https://127.0.0.1:8001` | HTTPS (self-signed CA in `%LOCALAPPDATA%\Maple\noca-browser\`) | `Authorization: Bearer <token>` (`token.txt`) | `src/adapters/noca-browser-bridge.cjs`, `packages/maple-noca-browser/` |
+| **Freefall Desktop Bridge** | `ws://127.0.0.1:8765/v1/session` | RFC 6455 WebSocket | Loopback `Origin` check; `/v1/freefall-probe` closes with `1008` | `src/adapters/freefall-bridge.cjs` |
+
+---
+
+## 2. MCP Streamable HTTP & Stdio Protocols (`:47821`)
+
+### 2.1 Transport & Versioning (`src/hub-http.cjs`, `src/child/server.cjs`)
+- **Supported `MCP-Protocol-Version` values:** `2026-07-28`, `2025-11-25` (default), `2025-06-18`, `2025-03-26`, `2024-11-05`.
+- **Body limit:** `1 MiB` (`DEFAULT_MAX_BODY_BYTES = 1048576`); oversized bodies fail immediately with HTTP `413`.
+- **Health probe:** `GET /health` returns `{ status: "ok", transport: "streamable-http", version, autonomyMode, activeSessions }`.
+- **JSON-RPC Allowlist on HTTP (`gateway-runtime.cjs`):** `initialize`, `notifications/initialized` (only notification forwarded), `ping`, `tools/list`, `tools/call` (plus `server/discover` on `2026-07-28`).
+- **Session lifecycle (`2024-11-05` .. `2025-11-25`):**
+  - `POST /mcp` with `initialize` (and `id`) creates a client-bound UUID session (`Mcp-Session-Id`), max `64` sessions, `30 min` idle TTL, immediately evicted if client token is revoked.
+  - `GET /mcp` with `Accept: text/event-stream` and `Mcp-Session-Id` opens a client-verified SSE stream.
+  - `DELETE /mcp` with `Mcp-Session-Id` terminates the session (`204 No Content`).
+- **Modern revision (`2026-07-28`):**
+  - `POST`-only (`GET`/`DELETE` return `405`).
+  - Requires `MCP-Protocol-Version: 2026-07-28`, `Accept` supporting both `application/json` and `text/event-stream`, `Mcp-Method` matching JSON-RPC `method`, `params._meta["io.modelcontextprotocol/protocolVersion"] === "2026-07-28"`, `clientCapabilities` object, and `Mcp-Name` matching `params.name` / `params.uri` (supports ASCII or `=?base64?...?=` UTF-8 encoding).
+  - Decorates replies with `resultType: "complete"`, `ttlMs: 0`, `cacheScope: "private"` on discovery/list/read methods.
+- **Stdio Bridge (`src/stdio-http-proxy.cjs`):** Accepts newline-delimited JSON-RPC over stdin/stdout, forwards via `POST /mcp` using `Bearer` token from `--token-file` / `MAPLE_HUB_TOKEN_FILE`, transparently re-initializes once on `404` session expiry, and sends `DELETE /mcp` on shutdown.
+
+### 2.2 Tool Execution Envelope
+Every tool call returns JSON-RPC `result: { content: [{ type: "text", text: JSON.stringify(receipt) }, ...], isError: boolean }` (plus optional `{ type: "image", mimeType, data }` for visual fixtures/screenshots/frames). Honest outcome statuses distinguish `VERIFIED`, `COMPLETED`, `PARTIAL`, `FAILED`, `CANCELLED`, `BLOCKED`, `DENIED`, `UNAVAILABLE`, `STALE_OBSERVATION`, and `UNKNOWN`.
+
+---
+
+## 3. Control Center API (`:47823/api/v1/*`)
+
+Implemented in `src/control-api.cjs` and `src/control-routes/*.cjs`:
+- **Session establishment:** `POST /api/v1/auth/session` exchanges the per-run `maple-control-bootstrap.token` for an `HttpOnly; SameSite=Strict; Path=/api/v1` cookie (`maple_ctl_sid`, 30 min TTL) + `csrfToken`. All state-changing `/api/v1/*` requests (`POST`, `PUT`, `PATCH`, `DELETE`) require `X-Maple-Csrf`.
+- **Route families:**
+  - Auth & Runtime: `/api/v1/auth/{session,logout,rotate-bootstrap,preview-status,preview-session}`, `/api/v1/runtime`, `/api/v1/oauth/pending*`
+  - Security & Permissions: `/api/v1/security/{effective,folders,blocks,features,autonomy,repos,repo-folders,repo-folder-picker,profiles,grants,grants/preview,grants/revoke-all,workspace-grants,activity}`
+  - Clients & Config: `/api/v1/clients*`, `/api/v1/config*`, `/api/v1/outbound-mcp*`, `/api/v1/adapters*`
+  - Providers & Agents: `/api/v1/providers*`, `/api/v1/tasks*`, `/api/v1/events` (SSE), `/api/v1/tools/{catalog,execute}`, `/api/v1/agent/*`
+  - Desktop & Browser Bridges: `/api/v1/noca/*`, `/api/v1/noca-browser/*`, `/api/v1/freefall/*`, `/api/v1/desktop/*`, `/api/v1/browser/*`
+  - Ecosystem, Workspace, Receipts & F8: `/api/v1/skillful/*`, `/api/v1/plugins/*`, `/api/v1/agents/*`, `/api/v1/workspace/*`, `/api/v1/workflows/*`, `/api/v1/receipts*`, `/api/v1/memory/*`, `/api/v1/git/*`, `/api/v1/jobs*`, `/api/v1/services*`, `/api/v1/f8/*`, `/api/v1/qualification/*`
+  - Paired Channels (separate auth boundaries): `/api/v1/extension-bridge/*` (MV3 Extension) and `/api/v1/mobile/*` (`maple-android` `mdev_` Bearer, **on hold**).
+
+---
+
+## 4. Remote OAuth 2.1 Gateway (`:47822`)
+
+Implemented in `src/remote-oauth-gateway.cjs`, `src/oauth-store.cjs`, `src/oauth-discovery.cjs`, `src/oauth-validation.cjs`, and `src/oauth-session-manager.cjs`:
+- **Discovery:** `GET /.well-known/oauth-protected-resource` (RFC 9728), `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-authorization-server` (RFC 8414).
+- **Registration:** `POST /register` (RFC 7591 DCR; validates allowed remote redirect hosts).
+- **Authorization:** `GET /oauth/authorize` enforces PKCE `S256` + RFC 8707 `resource` indicator + explicit local owner approval (Windows Forms `TopMost` dialog or Control Center `/api/v1/oauth/pending/:id/decide`) to bind the remote client to an owner-provisioned Maple client ID.
+- **Tokens:** `POST /oauth/token` (`authorization_code` and rotating `refresh_token` with reuse detection revoking the token family).
+- **Reverse Proxy:** `HEAD | POST | GET | DELETE /mcp` validates the OAuth access token, checks live `tokenStore` client status & generation on **every** request, resolves the bound Maple Bearer credential, and proxies solely to `127.0.0.1:47821/mcp`. Never exposes `/health` or Control API routes.
+
+---
+
+## 5. Supervisor Lifecycle Control (`:47824/lifecycle/*`)
+
+Implemented in `src/supervisor-control-server.cjs` and `scripts/unified-local-supervisor.cjs`:
+- **Auth & Headers:** `Authorization: Bearer <64-hex token>` from `<state>\supervisor-control.token`, exact `Host: 127.0.0.1:47824` & `Origin: http://127.0.0.1:5173`.
+- **Routes:**
+  - `GET /lifecycle/status`
+  - `POST /lifecycle/start`
+  - `POST /lifecycle/stop` | `restart` | `full-restart` | `shutdown` | `tunnel-start` | `tunnel-stop` (require `Content-Type: application/json`, `X-Maple-Lifecycle: 1`, `<= 4 KiB` body, and `{"confirm": true}`).
+
+---
+
+## 6. NOCA Desktop & NOCA Browser HTTPS Protocols
+
+### 6.1 NOCA Desktop (`https://127.0.0.1:18000`, `packages/maple-noca-desktop`)
+- Self-signed RSA-2048 cert + bearer `token.txt` in `%LOCALAPPDATA%\Maple\noca\`. Public `/docs` disabled (`NOCA_SERVICE_AUTH_PUBLIC_DOCS=false`).
+- **Health & Diagnostics:** `GET /health/live`, `GET /health/ready` (6 components: `desktop_identity`, `input_backend`, `physical_input`, `root_registry`, `semantic_worker`, `visual_adapter`).
+- **Observation:** `GET /accessibility/windows`, `GET /accessibility/roots`, `POST /accessibility/snapshot` (`stateId` + `@e1` refs), `POST /accessibility/{search,expand,inspect,read-text}`, `GET /screenshot/`, `GET /screenshot/screen`, `GET /artifacts/{artifact_id}`.
+- **State-Bound Actions:** `POST /actions`, `POST /accessibility/action`, `POST /mouse/{click,moveTo,drag,scroll}`, `POST /keyboard/{type,keyPress,hotkey,keyDownUp}` accepting `state_id`, `idempotency_key`, `deadline_ms`, and `expect` (`SuccessEnvelope` / `ErrorEnvelope` with `X-Request-Id`).
+
+### 6.2 NOCA Browser (`https://127.0.0.1:8001`, `packages/maple-noca-browser`)
+- Self-signed cert + bearer `token.txt` in `%LOCALAPPDATA%\Maple\noca-browser\`.
+- **Endpoints:** `GET /health`, `GET /health/ready`, `POST /session/initiate`, `POST /session/cleanup`, `GET /session/{list,count}`, `POST /navigation/{go_to_url,go_back,refresh,scroll_to_text,create_new_tab,switch_tab,close_tab}`, `POST /interaction/{click_element,input_text,scroll,get_dropdown_options,select_dropdown_option}`, `POST /state/{get_current_state,get_page_content}`.
+
+---
+
+## 7. Freefall WebSocket Protocol (`ws://127.0.0.1:8765/v1/session`)
+
+Implemented in `src/adapters/freefall-bridge.cjs` (`freefall-protocol.v1`):
+- **Probe:** `/v1/freefall-probe` upgrades and closes with RFC 6455 status `1008` (`WS_CLOSE_POLICY`).
+- **JSON Text Frames (`opcode 0x1`):** `{ type, id, session, ts, data }`
+  - Client → Maple: `session.create`, `client.state`, `media.frame.meta`, `ax.result`, `computer.command.results`.
+  - Maple → Client: `session.created`, `ax.query`, `computer.commands`.
+- **Binary Media Frames (`opcode 0x2`, `<= 4 MiB`):** 13-byte big-endian header `>BdI` (`uint8 kind`, `float64 ts`, `uint32 seq`; `kind = 1` for JPEG screen frames).
+
+---
+
+## 8. MV3 Browser Extension Bridge Protocol
+
+Implemented in `src/modules/extension-bridge/extension-bridge.cjs` and `packages/maple-browser-extension`:
+- **Transport:** `http://127.0.0.1:47823/api/v1/extension-bridge/*` with strict `chrome-extension://` / `moz-extension://` `Origin` validation (no wildcard CORS) and `mext_` revocable Bearer token.
+- **Endpoints:** `POST /pair` (single-use `MPL-XXXXXX-XXXXXX` code, 5 min TTL), `GET /catalog`, `POST /context-prompt`, `POST /execute`, `POST /revoke-self`.
+- **Web AI Markdown Protocol:** Web AI chats emit fenced ```` ```maple-tool ```` JSON blocks (`{"tool", "args", "note"}`), Side Panel enforces Rank 2+ owner click approval (`ownerApproved === true`), and returns ```` ```maple-result ```` JSON blocks with `scrubSecrets()` applied.
+
+---
+
+## 9. Historical SDB Baseline (2026-10 / 2026-11 — Superseded)
+
+> **Historical Notice:** Everything below this line documents the October–November 2026 SemanticDesktopBridge (`0.2.0-m1b` / `maple-safe-entry` / `maple.cli/0.1` / `maple.task/0.1-draft`) prototype stage before Maple's HTTP Hub, Control API, OAuth Gateway, and NOCA/Freefall bridges were implemented. It is preserved strictly as historical reference.
+
 # SDB observation protocol
 
 **Active development version:** snapshot `0.2.0`, bounded wrapper `0.2.0-m1b` (M1-B partial)
