@@ -42,6 +42,7 @@ const BLOCKED_INTERACTIVE_APPS = new Set([
 ]);
 
 const MAX_CONTROL_TTL_MS = 30 * 60 * 1000;
+const MAX_REMOTE_TERMINAL_TTL_MS = 15 * 60 * 1000;
 const MIN_CONTROL_TTL_MS = 60 * 1000;
 const GRANT_CLIENT_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 const APP_NAME_RE = /^[a-zA-Z0-9_.\- ]{1,64}$/;
@@ -89,6 +90,7 @@ function createRank3ControlGrant({ reasonPrefix = 'rank3' } = {}) {
       clientId: g.clientId,
       apps: [...g.apps],
       allowMediaControl: g.allowMediaControl,
+      allowRemoteTerminal: Boolean(g.allowRemoteTerminal),
       grantedAt: g.grantedAt,
       expiresAt: g.expiresAt,
       remainingMs: Math.max(0, g.expiresAt - Date.now())
@@ -99,7 +101,8 @@ function createRank3ControlGrant({ reasonPrefix = 'rank3' } = {}) {
     clientId = 'chatgpt-tunnel',
     apps = [],
     ttlMs = 15 * 60 * 1000,
-    allowMediaControl = true
+    allowMediaControl = true,
+    allowRemoteTerminal = false
   } = {}) {
     const cleanClient = typeof clientId === 'string' ? clientId.trim() : '';
     if (!GRANT_CLIENT_RE.test(cleanClient)) throw new Error('invalid_grant_client_id');
@@ -127,13 +130,16 @@ function createRank3ControlGrant({ reasonPrefix = 'rank3' } = {}) {
     if (normalizedApps.length === 0) throw new Error('invalid_grant_apps');
     const numTtl = Number(ttlMs);
     if (!Number.isFinite(numTtl)) throw new Error('invalid_grant_ttl');
-    const clampedTtl = Math.max(MIN_CONTROL_TTL_MS, Math.min(MAX_CONTROL_TTL_MS, Math.floor(numTtl)));
+    const remoteTerminalEnabled = allowRemoteTerminal === true;
+    const maxAllowedTtl = remoteTerminalEnabled ? MAX_REMOTE_TERMINAL_TTL_MS : MAX_CONTROL_TTL_MS;
+    const clampedTtl = Math.max(MIN_CONTROL_TTL_MS, Math.min(maxAllowedTtl, Math.floor(numTtl)));
     const now = Date.now();
     controlGrant = {
       grantId: `${idPrefix}_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`,
       clientId: cleanClient,
       apps: normalizedApps,
       allowMediaControl: allowMediaControl !== false,
+      allowRemoteTerminal: remoteTerminalEnabled,
       grantedAt: new Date(now).toISOString(),
       expiresAt: now + clampedTtl
     };
@@ -164,6 +170,14 @@ function createRank3ControlGrant({ reasonPrefix = 'rank3' } = {}) {
     if (!clientId || g.clientId !== clientId) return { allowed: false, reason: `${prefix}_grant_client_mismatch` };
     if (!g.allowMediaControl) return { allowed: false, reason: 'media_control_not_enabled_in_grant' };
     return { allowed: true, reason: 'media_control_grant_active', grant: getControlGrant() };
+  }
+
+  function checkRemoteTerminalGrant({ clientId } = {}) {
+    const g = activeGrant();
+    if (!g) return { allowed: false, reason: `${prefix}_rank3_grant_required` };
+    if (!clientId || g.clientId !== clientId) return { allowed: false, reason: `${prefix}_grant_client_mismatch` };
+    if (!g.allowRemoteTerminal) return { allowed: false, reason: 'remote_terminal_not_enabled_in_grant' };
+    return { allowed: true, reason: 'remote_terminal_grant_active', grant: getControlGrant() };
   }
 
   function checkBrowserControlGrant({ clientId = null, app = null, executablePath = null } = {}) {
@@ -197,6 +211,7 @@ function createRank3ControlGrant({ reasonPrefix = 'rank3' } = {}) {
     getControlGrant,
     checkControlGrant,
     checkMediaControlGrant,
+    checkRemoteTerminalGrant,
     checkBrowserControlGrant
   });
 }
@@ -205,6 +220,7 @@ module.exports = {
   BLOCKED_PASSWORD_APPS,
   BLOCKED_INTERACTIVE_APPS,
   MAX_CONTROL_TTL_MS,
+  MAX_REMOTE_TERMINAL_TTL_MS,
   MIN_CONTROL_TTL_MS,
   GRANT_CLIENT_RE,
   APP_NAME_RE,

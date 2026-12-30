@@ -198,6 +198,13 @@ function createReceiptStore({
         : null,
       evidence: evidence ? scrubDeep(evidence) : null,
       reason: reason ? scrubText(String(reason)).slice(0, 300) : null,
+      enforcement: {
+        mode: 'GATEWAY_POLICY',
+        loopbackOnly: true,
+        rank3Denylist: true,
+        dpapiSecrets: true,
+        osSandbox: false
+      },
       reconciliation: null
     };
 

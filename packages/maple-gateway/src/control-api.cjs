@@ -3113,7 +3113,7 @@ function createControlApiServer({
         sendJson(res, err.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: err.message });
         return;
       }
-      const extra = assertAllowedKeys(body, ['clientId', 'apps', 'ttlMinutes', 'allowMediaControl']);
+      const extra = assertAllowedKeys(body, ['clientId', 'apps', 'ttlMinutes', 'allowMediaControl', 'allowRemoteTerminal']);
       if (extra) {
         sendJson(res, 400, { error: `unknown_field:${extra}` });
         return;
@@ -3129,12 +3129,13 @@ function createControlApiServer({
           clientId: typeof body.clientId === 'string' && body.clientId.trim() ? body.clientId.trim() : 'chatgpt-tunnel',
           apps: body.apps,
           ttlMs,
-          allowMediaControl: body.allowMediaControl !== false
+          allowMediaControl: body.allowMediaControl !== false,
+          allowRemoteTerminal: body.allowRemoteTerminal === true
         });
         recordControlAudit({
           action: 'control_freefall_grant',
           decision: 'ALLOW',
-          reason: `client=${grant.clientId} apps=${grant.apps.join(',')} ttlMs=${ttlMs}`
+          reason: `client=${grant.clientId} apps=${grant.apps.join(',')} ttlMs=${ttlMs} remoteTerminal=${grant.allowRemoteTerminal}`
         });
         sendJson(res, 200, { ok: true, controlGrant: grant });
       } catch (err) {

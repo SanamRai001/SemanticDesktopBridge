@@ -20,6 +20,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { probeMedia, runFfmpegOperation } = require('../../adapters/ffmpeg-adapter.cjs');
 const { listCapCutDrafts } = require('../../adapters/capcut-draft-reader.cjs');
+const { editCapCutDraft } = require('../../adapters/capcut-draft-editor.cjs');
 const { sendWindowsMediaKey, MEDIA_ACTIONS } = require('../../adapters/windows-media-keys.cjs');
 const { spawn } = require('node:child_process');
 const { scrubSecrets } = require('../../provider-credential-store.cjs');
@@ -822,6 +823,25 @@ function createUnifiedToolHub({
       riskRank: 0,
       description: 'Read-only listing of local CapCut desktop drafts (name, updated time, duration, track count, clip count).',
       inputSchema: { type: 'object', properties: {} }
+    },
+    {
+      name: 'maple_capcut_edit',
+      domain: 'media',
+      riskRank: 2,
+      description: 'Backup-first CapCut desktop draft editor (inspect_tracks, trim_segment, remove_segment, update_text). Writes draft_content.json.maple.bak before any change.',
+      inputSchema: {
+        type: 'object',
+        required: ['folder', 'operation'],
+        properties: {
+          folder: { type: 'string', description: 'CapCut draft folder name (no .. or path separators).' },
+          operation: { type: 'string', enum: ['inspect_tracks', 'trim_segment', 'remove_segment', 'update_text'] },
+          segmentId: { type: 'string', description: 'Target segment ID (trim_segment, remove_segment, or optional for update_text).' },
+          materialId: { type: 'string', description: 'Target text material ID (update_text).' },
+          durationMs: { type: 'number', description: 'New segment duration in milliseconds (trim_segment).' },
+          startMs: { type: 'number', description: 'Optional new segment start in milliseconds (trim_segment).' },
+          text: { type: 'string', description: 'Replacement text content (update_text).' }
+        }
+      }
     },
     {
       name: 'maple_desktop_act',
@@ -2041,6 +2061,22 @@ function createUnifiedToolHub({
         }
       } else if (name === 'maple_capcut_drafts') {
         data = listCapCutDrafts();
+      } else if (name === 'maple_capcut_edit') {
+        const editRes = editCapCutDraft({
+          folder: safeArgs.folder,
+          operation: safeArgs.operation,
+          segmentId: safeArgs.segmentId ?? null,
+          materialId: safeArgs.materialId ?? null,
+          durationMs: safeArgs.durationMs ?? null,
+          startMs: safeArgs.startMs ?? null,
+          text: safeArgs.text ?? null
+        });
+        if (!editRes.ok) {
+          status = 'FAILED';
+          error = editRes.error || 'capcut_edit_failed';
+        }
+        receiptSummary = `maple_capcut_edit op=${safeArgs.operation || 'unknown'} folder=${safeArgs.folder || 'unknown'} -> ${status}`;
+        data = editRes;
       } else if (name === 'maple_desktop_act') {
         if (!agentOrchestrator) throw new Error('desktop_agent_unavailable');
         const res = await agentOrchestrator.dispatch({
@@ -2295,6 +2331,25 @@ function createUnifiedToolHub({
         return freefallController.checkMediaControlGrant({ clientId });
       }
       return { allowed: false, reason: 'rank3_control_grant_unavailable' };
+    }
+    if (
+      toolName === 'maple_terminal_bg_start' ||
+      toolName === 'maple_terminal_bg_input' ||
+      toolName === 'maple_terminal_bg_stop'
+    ) {
+      if (rank3ControlGrant && typeof rank3ControlGrant.checkRemoteTerminalGrant === 'function') {
+        return rank3ControlGrant.checkRemoteTerminalGrant({ clientId });
+      }
+      if (freefallController && typeof freefallController.checkRemoteTerminalGrant === 'function') {
+        return freefallController.checkRemoteTerminalGrant({ clientId });
+      }
+      return { allowed: false, reason: 'remote_terminal_not_enabled_in_grant' };
+    }
+    if (toolName === 'maple_media_ffmpeg') {
+      return { allowed: true, reason: 'media_ffmpeg_http_enabled' };
+    }
+    if (toolName === 'maple_capcut_edit') {
+      return { allowed: true, reason: 'capcut_edit_http_enabled' };
     }
     if (
       toolName === 'maple_personal_set_today' ||

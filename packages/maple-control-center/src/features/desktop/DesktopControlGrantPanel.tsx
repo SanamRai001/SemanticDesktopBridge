@@ -18,6 +18,7 @@ export function DesktopControlGrantPanel({
   const [grantAppsInput, setGrantAppsInput] = useState('firefox, notepad');
   const [grantMinutes, setGrantMinutes] = useState(15);
   const [grantAllowMedia, setGrantAllowMedia] = useState(true);
+  const [grantAllowRemoteTerminal, setGrantAllowRemoteTerminal] = useState(false);
   const [grantBusy, setGrantBusy] = useState(false);
   const pollInFlight = useRef(false);
   const mountedRef = useRef(true);
@@ -57,15 +58,20 @@ export function DesktopControlGrantPanel({
 
   const doEnableControl = async (apps: string[]) => {
     setGrantBusy(true);
+    const effectiveMinutes = grantAllowRemoteTerminal ? Math.min(grantMinutes, 15) : grantMinutes;
     try {
       await api.freefallGrantControl({
         clientId: 'chatgpt-tunnel',
         apps,
-        ttlMinutes: grantMinutes,
-        allowMediaControl: grantAllowMedia
+        ttlMinutes: effectiveMinutes,
+        allowMediaControl: grantAllowMedia,
+        allowRemoteTerminal: grantAllowRemoteTerminal
       });
       if (!mountedRef.current) return;
-      onInfo(`Enabled Rank 3 app control for ${apps.join(', ')} (${grantMinutes} min).`);
+      onInfo(
+        `Enabled Rank 3 app control for ${apps.join(', ')} (${effectiveMinutes} min)` +
+        `${grantAllowRemoteTerminal ? ' with remote background terminal (high risk)' : ''}.`
+      );
       await refresh({ silent: true });
     } catch (err) {
       if (mountedRef.current) onError(err);
@@ -88,14 +94,19 @@ export function DesktopControlGrantPanel({
     const scopeText = grantScope === 'all'
       ? 'any non-blocked Windows app (including opening apps)'
       : apps.join(', ');
+    const effectiveMinutes = grantAllowRemoteTerminal ? Math.min(grantMinutes, 15) : grantMinutes;
     const req: ConfirmRequest = {
-      title: 'Enable Rank 3 App Control for ChatGPT?',
+      title: grantAllowRemoteTerminal
+        ? 'Enable Rank 3 App Control + Remote Terminal?'
+        : 'Enable Rank 3 App Control for ChatGPT?',
       description:
         `ChatGPT (chatgpt-tunnel) will be allowed to click, type, scroll, and press keys inside: ${scopeText} ` +
-        `for ${grantMinutes} minute${grantMinutes === 1 ? '' : 's'}${grantAllowMedia ? ' plus media playback keys' : ''}. ` +
-        'Password managers and shells (cmd, PowerShell, WindowsTerminal) remain permanently blocked. ' +
+        `for ${effectiveMinutes} minute${effectiveMinutes === 1 ? '' : 's'}${grantAllowMedia ? ' plus media playback keys' : ''}. ` +
+        (grantAllowRemoteTerminal
+          ? 'HIGH RISK: Remote background terminal (maple_terminal_bg_start/input/stop) will also be enabled (capped at 15 min max). '
+          : 'Password managers and shells (cmd, PowerShell, WindowsTerminal) remain permanently blocked. ') +
         'This grant stays in memory only and stops immediately when revoked or disconnected.',
-      confirmLabel: 'Enable App Control',
+      confirmLabel: grantAllowRemoteTerminal ? 'Enable Control + Terminal' : 'Enable App Control',
       onConfirm: () => doEnableControl(apps)
     };
     if (requestConfirm) requestConfirm(req);
@@ -177,6 +188,18 @@ export function DesktopControlGrantPanel({
             />
             <span>Allow media playback keys</span>
           </label>
+          <label className="row" style={{ gap: 6, alignItems: 'center', fontSize: 13, paddingBottom: 8 }}>
+            <input
+              type="checkbox"
+              checked={grantAllowRemoteTerminal}
+              onChange={e => {
+                const checked = e.target.checked;
+                setGrantAllowRemoteTerminal(checked);
+                if (checked && grantMinutes > 15) setGrantMinutes(15);
+              }}
+            />
+            <span>Allow remote background terminal (high risk, max 15 min)</span>
+          </label>
           <button
             type="button"
             className="btn btn-primary"
@@ -204,6 +227,10 @@ export function DesktopControlGrantPanel({
             <div className="panel" style={{ padding: 10 }}>
               <div className="muted" style={{ fontSize: 11 }}>Media Playback Keys</div>
               <div className="mono" style={{ marginTop: 2 }}>{controlGrant.allowMediaControl ? 'Enabled' : 'Disabled'}</div>
+            </div>
+            <div className="panel" style={{ padding: 10 }}>
+              <div className="muted" style={{ fontSize: 11 }}>Remote Terminal</div>
+              <div className="mono" style={{ marginTop: 2 }}>{controlGrant.allowRemoteTerminal ? 'Enabled (High Risk)' : 'Off'}</div>
             </div>
           </div>
           <div className="row" style={{ gap: 8 }}>

@@ -49,8 +49,10 @@ const HTTP_REPO_EXEC_TOOLS = new Set([
   'maple_dev_git_push_review',
   'maple_dev_check'
 ]);
-// Unified write/control tools eligible for HTTP exposure/grants (explicitly excludes
-// maple_terminal_bg_start, maple_terminal_bg_input, and maple_terminal_bg_stop).
+// Unified write/control tools eligible for HTTP exposure/grants.
+// Remote background terminal tools (maple_terminal_bg_start/input/stop) are
+// additionally gated on rank3ControlGrant.checkRemoteTerminalGrant({ clientId })
+// (OFF by default, max 15 min, in-memory only).
 const HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS = new Set([
   'maple_freefall_act',
   'maple_freefall_open_app',
@@ -58,6 +60,11 @@ const HTTP_GRANTABLE_UNIFIED_WRITE_TOOLS = new Set([
   'maple_noca_browser_navigate',
   'maple_noca_browser_act',
   'maple_media_control',
+  'maple_media_ffmpeg',
+  'maple_capcut_edit',
+  'maple_terminal_bg_start',
+  'maple_terminal_bg_input',
+  'maple_terminal_bg_stop',
   'maple_personal_set_today',
   'maple_personal_upsert_task',
   'maple_personal_checkin_habit',

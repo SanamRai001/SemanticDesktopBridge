@@ -47,6 +47,15 @@ const CLEANUP_SEVERITY = {
   unknown: 4,
 };
 
+const UIPI_ELEVATION_ERROR_CODE = 'elevated_window_blocked_by_uipi';
+const UIPI_ELEVATION_MESSAGE = 'Target window is elevated or on a secure desktop (Windows UIPI blocks SendInput). Perform this step manually or run the app non-elevated.';
+const UIPI_ELEVATION_RE = /access\s+denied|0x80070005|higher[- ]integrity|secure\s+desktop|\buipi\b|\bprivilege\b/i;
+
+function isElevationOrUipiError(value) {
+  if (!value) return false;
+  return UIPI_ELEVATION_RE.test(String(value));
+}
+
 function worstCleanupStatus(a, b) {
   const normA = typeof a === 'string' && Object.hasOwn(CLEANUP_SEVERITY, a) ? a : 'unknown';
   const normB = typeof b === 'string' && Object.hasOwn(CLEANUP_SEVERITY, b) ? b : 'unknown';
@@ -985,10 +994,18 @@ function createNocaDesktopController({
     let overallCleanupStatus = 'not_needed';
     let firstErrorCode = null;
     let firstNocaErrorCode = null;
+    let firstErrorMessage = null;
     let firstRetryable = null;
 
     for (let idx = 0; idx < actions.length; idx += 1) {
       const action = actions[idx];
+      const rawDelay = Number(action?.delay_ms);
+      const stepDelayMs = Number.isFinite(rawDelay) && rawDelay > 0
+        ? Math.min(2000, Math.floor(rawDelay))
+        : 0;
+      if (stepDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, stepDelayMs));
+      }
       const stepIdemKey = normalizedIdemKey
         ? (actions.length === 1
             ? normalizedIdemKey
@@ -1011,11 +1028,15 @@ function createNocaDesktopController({
           deadlineMs: remainingDeadline,
         });
       } catch (err) {
-        const errMsg = err?.message || 'noca_dispatch_uncertain';
-        overallCleanupUnknown = true;
-        overallExecutionUnknown = true;
-        overallCleanupStatus = worstCleanupStatus(overallCleanupStatus, 'unknown');
-        if (!firstErrorCode) firstErrorCode = errMsg;
+        const rawErrMsg = err?.message || 'noca_dispatch_uncertain';
+        const isUipi = isElevationOrUipiError(rawErrMsg);
+        const mappedErrCode = isUipi ? UIPI_ELEVATION_ERROR_CODE : rawErrMsg;
+        const mappedErrMsg = isUipi ? UIPI_ELEVATION_MESSAGE : rawErrMsg;
+        overallCleanupUnknown = !isUipi;
+        overallExecutionUnknown = !isUipi;
+        overallCleanupStatus = worstCleanupStatus(overallCleanupStatus, isUipi ? 'not_needed' : 'unknown');
+        if (!firstErrorCode) firstErrorCode = mappedErrCode;
+        if (!firstErrorMessage) firstErrorMessage = mappedErrMsg;
         results.push({
           index: idx,
           type: action?.type || null,
@@ -1023,17 +1044,17 @@ function createNocaDesktopController({
           httpStatus: 0,
           admitted: null,
           grounded: null,
-          dispatched: null,
-          executionStatus: 'unknown',
+          dispatched: isUipi ? false : null,
+          executionStatus: isUipi ? 'refused' : 'unknown',
           verificationStatus: null,
-          cleanupStatus: 'unknown',
-          cleanupUnknown: true,
+          cleanupStatus: isUipi ? 'not_needed' : 'unknown',
+          cleanupUnknown: !isUipi,
           successorStateId: null,
           replayedResult: false,
           staleObservation: false,
-          error: errMsg,
+          error: mappedErrCode,
           nocaErrorCode: null,
-          message: errMsg,
+          message: mappedErrMsg,
         });
         break;
       }
@@ -1062,7 +1083,8 @@ function createNocaDesktopController({
           || null;
         const stepErrObj = stepTx?.error || null;
         const stepNocaCode = stepErrObj?.code || null;
-        const stepStale = Boolean(stepNocaCode && STALE_OBSERVATION_CODES.has(stepNocaCode));
+        const stepIsUipi = isElevationOrUipiError(`${stepNocaCode || ''} ${stepErrObj?.message || ''}`);
+        const stepStale = Boolean(!stepIsUipi && stepNocaCode && STALE_OBSERVATION_CODES.has(stepNocaCode));
 
         if (stepCleanupUnknown) overallCleanupUnknown = true;
         if (stepExecUnknown) overallExecutionUnknown = true;
@@ -1082,12 +1104,15 @@ function createNocaDesktopController({
         if (stepOk) {
           completed += 1;
         } else {
-          const stepErr = stepStale
-            ? 'stale_observation'
-            : (stepNocaCode || (!cleanupOk ? `cleanup_${cleanupStatus}` : (!verificationOk ? 'verification_failed' : `execution_${executionStatus}`)));
+          const stepErr = stepIsUipi
+            ? UIPI_ELEVATION_ERROR_CODE
+            : (stepStale
+              ? 'stale_observation'
+              : (stepNocaCode || (!cleanupOk ? `cleanup_${cleanupStatus}` : (!verificationOk ? 'verification_failed' : `execution_${executionStatus}`))));
           if (!firstErrorCode) firstErrorCode = stepErr;
+          if (!firstErrorMessage && stepIsUipi) firstErrorMessage = UIPI_ELEVATION_MESSAGE;
           if (!firstNocaErrorCode && stepNocaCode) firstNocaErrorCode = stepNocaCode;
-          if (stepStale) firstRetryable = false;
+          if (stepStale || stepIsUipi) firstRetryable = false;
         }
 
         results.push({
@@ -1105,9 +1130,9 @@ function createNocaDesktopController({
           successorStateId: stepSuccessorId,
           replayedResult: stepReplayed,
           staleObservation: stepStale,
-          error: stepOk ? null : (stepStale ? 'stale_observation' : (stepNocaCode || `cleanup_${cleanupStatus}`)),
+          error: stepOk ? null : (stepIsUipi ? UIPI_ELEVATION_ERROR_CODE : (stepStale ? 'stale_observation' : (stepNocaCode || `cleanup_${cleanupStatus}`))),
           nocaErrorCode: stepNocaCode,
-          message: stepErrObj?.message || null,
+          message: stepIsUipi ? UIPI_ELEVATION_MESSAGE : (stepErrObj?.message || null),
         });
         if (!stepOk && stopOnError) break;
       } else {
@@ -1115,15 +1140,17 @@ function createNocaDesktopController({
         const nocaCode = errObj?.code || null;
         const errCleanupStatus = res.data?.cleanup?.status || res.data?.data?.cleanup?.status || 'not_needed';
         const stepCleanupUnknown = errCleanupStatus === 'unknown';
-        const isStale = Boolean(nocaCode && STALE_OBSERVATION_CODES.has(nocaCode));
-        const mappedError = isStale ? 'stale_observation' : (nocaCode || `http_${res.status}`);
+        const isUipi = isElevationOrUipiError(`${nocaCode || ''} ${errObj?.message || ''}`);
+        const isStale = Boolean(!isUipi && nocaCode && STALE_OBSERVATION_CODES.has(nocaCode));
+        const mappedError = isUipi ? UIPI_ELEVATION_ERROR_CODE : (isStale ? 'stale_observation' : (nocaCode || `http_${res.status}`));
 
         if (stepCleanupUnknown) overallCleanupUnknown = true;
         if (isStale) overallStaleObservation = true;
         overallCleanupStatus = worstCleanupStatus(overallCleanupStatus, errCleanupStatus);
         if (!firstErrorCode) firstErrorCode = mappedError;
+        if (!firstErrorMessage && isUipi) firstErrorMessage = UIPI_ELEVATION_MESSAGE;
         if (!firstNocaErrorCode && nocaCode) firstNocaErrorCode = nocaCode;
-        if (isStale) firstRetryable = false;
+        if (isStale || isUipi) firstRetryable = false;
         else if (firstRetryable === null && typeof errObj?.retryable === 'boolean') firstRetryable = errObj.retryable;
 
         results.push({
@@ -1143,7 +1170,7 @@ function createNocaDesktopController({
           staleObservation: isStale,
           error: mappedError,
           nocaErrorCode: nocaCode,
-          message: errObj?.message || null,
+          message: isUipi ? UIPI_ELEVATION_MESSAGE : (errObj?.message || null),
           ...(errObj?.details ? { details: errObj.details } : {}),
         });
         if (stopOnError) break;
@@ -1253,6 +1280,7 @@ function createNocaDesktopController({
       cleanupStatus: overallCleanupStatus,
       errorCode: finalErrorCode,
       nocaErrorCode: finalOk ? null : firstNocaErrorCode,
+      ...(firstErrorMessage && !finalOk ? { message: firstErrorMessage } : {}),
       ...(verification ? { verification } : {}),
       ...(overallStaleObservation ? { retryable: false } : (firstRetryable !== null ? { retryable: firstRetryable } : {})),
       results,
@@ -1275,5 +1303,8 @@ function createNocaDesktopController({
 
 module.exports = {
   DEFAULT_NOCA_PORT,
+  UIPI_ELEVATION_ERROR_CODE,
+  UIPI_ELEVATION_MESSAGE,
+  isElevationOrUipiError,
   createNocaDesktopController,
 };

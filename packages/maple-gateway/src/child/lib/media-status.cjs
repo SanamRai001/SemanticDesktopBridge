@@ -25,6 +25,13 @@ function result(status, reason, fields = {}) {
     schema: 'maple.media-observation/0.1', status, reason,
     execution: status === 'BLOCKED' ? 'NONE' : 'READONLY_MEDIA_STATUS',
     generalActEnabled: false, hostEnforcement: 'NOT_ATTESTED',
+    enforcement: {
+      mode: 'GATEWAY_POLICY',
+      loopbackOnly: true,
+      rank3Denylist: true,
+      dpapiSecrets: true,
+      osSandbox: false
+    },
     ...fields
   };
 }

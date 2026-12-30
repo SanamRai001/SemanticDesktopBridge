@@ -823,6 +823,7 @@ export class ControlApiClient {
         clientId: string;
         apps: string[];
         allowMediaControl: boolean;
+        allowRemoteTerminal?: boolean;
         grantedAt: string;
         expiresAt: number;
         remainingMs: number;
@@ -875,6 +876,7 @@ export class ControlApiClient {
     apps: string[];
     ttlMinutes?: number;
     allowMediaControl?: boolean;
+    allowRemoteTerminal?: boolean;
   }) {
     return this.request<{
       ok: boolean;
@@ -884,6 +886,7 @@ export class ControlApiClient {
         clientId: string;
         apps: string[];
         allowMediaControl: boolean;
+        allowRemoteTerminal?: boolean;
         grantedAt: string;
         expiresAt: number;
         remainingMs: number;
