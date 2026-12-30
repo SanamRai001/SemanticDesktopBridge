@@ -355,7 +355,7 @@ function createNocaBrowserController({
         const pythonBin = findPythonBinary(packageDir);
         const headlessFlag = typeof headless === 'boolean'
           ? (headless ? 'true' : 'false')
-          : (process.env.MAPLE_NOCA_BROWSER_HEADLESS === 'false' ? 'false' : 'true');
+          : (process.env.MAPLE_NOCA_BROWSER_HEADLESS === 'true' ? 'true' : 'false');
 
         const childEnv = {
           ...process.env,
@@ -585,7 +585,9 @@ function createNocaBrowserController({
         return candidate;
       }
     }
-    const initRes = await requestJson('POST', '/session/initiate', {}, { timeoutMs: 15000 });
+    const initRes = await requestJson('POST', '/session/initiate', {
+      browser_args: ['--autoplay-policy=no-user-gesture-required'],
+    }, { timeoutMs: 15000 });
     if (!initRes.ok || !initRes.data?.session_id) {
       throw new Error(initRes.data?.detail || `noca_browser_session_init_http_${initRes.status}`);
     }
