@@ -472,6 +472,16 @@ function createNocaDesktopController({
     } catch {
       ready = false;
     }
+    const grant = getControlGrant();
+    const grantActive = Boolean(grant && grant.active);
+    const actionReady = Boolean(ready && !cleanupUnknown && grantActive);
+    const authorizationReason = cleanupUnknown
+      ? 'cleanup_unknown_reconcile_required'
+      : !grantActive
+        ? 'rank3_control_grant_required'
+        : !ready
+          ? 'noca_controller_not_ready'
+          : 'ready_and_authorized';
     return {
       backend: 'noca',
       platform: process.platform,
@@ -481,6 +491,9 @@ function createNocaDesktopController({
       pid: proc?.pid || null,
       ready,
       autoStart: true,
+      actionReady,
+      authorizationReason,
+      controlGrant: grant,
       ...(!running && !ready
         ? { hint: 'Idle — auto-starts on first maple_noca_windows, maple_noca_screenshot, maple_noca_snapshot, or maple_noca_act call.' }
         : {}),
@@ -588,8 +601,13 @@ function createNocaDesktopController({
 
   async function snapshot({ rootId = null, app = null, detail = 'controls_only', maxNodes = 150 } = {}) {
     await ensureReady();
-    const scope = rootId
-      ? { type: 'root', root_id: rootId }
+    let targetRoot = null;
+    if (rootId || app) {
+      targetRoot = await resolveRoot({ rootId, app, needCap: 'semantic_observe' });
+      if (targetRoot.blocked) throw new Error('blocked_interactive_app');
+    }
+    const scope = targetRoot
+      ? { type: 'root', root_id: targetRoot.root_id }
       : { type: 'active_window' };
     const body = { scope, max_nodes: Math.min(Math.max(Number(maxNodes) || 150, 10), 400) };
     const res = await requestJson('POST', '/accessibility/snapshot', body, { timeoutMs: 15000 });
@@ -604,6 +622,7 @@ function createNocaDesktopController({
       stateId: header.state_id || null,
       view: state.view || null,
       scope,
+      ...(targetRoot ? { root: targetRoot } : {}),
       nodeCount: Array.isArray(nodes) ? nodes.length : 0,
       counts: state.counts || null,
       truncation: state.truncation || null,

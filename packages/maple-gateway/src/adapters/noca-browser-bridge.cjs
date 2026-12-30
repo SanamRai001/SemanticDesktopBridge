@@ -585,6 +585,16 @@ function createNocaBrowserController({
     } catch {
       ready = false;
     }
+    const grant = controlGrant && typeof controlGrant.getControlGrant === 'function'
+      ? controlGrant.getControlGrant()
+      : null;
+    const grantActive = Boolean(grant && grant.active);
+    const actionReady = Boolean(ready && grantActive);
+    const authorizationReason = !grantActive
+      ? 'rank3_control_grant_required'
+      : !ready
+        ? 'noca_browser_controller_not_ready'
+        : 'ready_and_authorized';
     return {
       backend: 'noca-browser',
       platform: process.platform,
@@ -594,6 +604,9 @@ function createNocaBrowserController({
       pid: proc?.pid || null,
       ready,
       autoStart: true,
+      actionReady,
+      authorizationReason,
+      controlGrant: grant,
       ...(!running && !ready
         ? { hint: 'Idle — auto-starts on first maple_noca_browser_tabs, maple_noca_browser_navigate, or maple_noca_browser_act call.' }
         : {}),

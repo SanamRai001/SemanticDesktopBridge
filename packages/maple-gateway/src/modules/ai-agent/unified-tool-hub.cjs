@@ -640,6 +640,7 @@ function createUnifiedToolHub({
         type: 'object',
         properties: {
           rootId: { type: 'string', description: 'Optional root_id from maple_noca_windows.' },
+          app: { type: 'string', description: 'Optional target app name (e.g. "notepad", "calculator"). Fails closed with target_not_found if not running.' },
           detail: { type: 'string', enum: ['controls_only', 'full'], description: 'Default controls_only.' },
           maxNodes: { type: 'integer', minimum: 10, maximum: 400, description: 'Max nodes to return (default 150).' }
         }
@@ -1831,6 +1832,7 @@ function createUnifiedToolHub({
         } else {
           data = await nocaController.snapshot({
             rootId: typeof safeArgs.rootId === 'string' ? safeArgs.rootId : null,
+            app: typeof safeArgs.app === 'string' && safeArgs.app.trim() ? safeArgs.app.trim() : null,
             detail: safeArgs.detail === 'full' ? 'full' : 'controls_only',
             maxNodes: safeArgs.maxNodes
           });

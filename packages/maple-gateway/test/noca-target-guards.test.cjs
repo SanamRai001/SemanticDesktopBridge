@@ -1325,9 +1325,21 @@ test('NOCA desktop resolveRoot never falls back to Program Manager when app or r
                 title: 'Calculator',
                 focused: false,
                 active: false,
-                capabilities: ['visual_observe', 'visual_action'],
+                capabilities: ['visual_observe', 'visual_action', 'semantic_observe'],
               },
             ],
+          },
+        });
+      }
+      if (req.method === 'POST' && req.url === '/accessibility/snapshot') {
+        return sendJson(res, 200, {
+          ok: true,
+          data: {
+            state: {
+              header: { state_id: 'st_snap_calc' },
+              view: 'actionable',
+              outline: [],
+            },
           },
         });
       }
@@ -1346,9 +1358,13 @@ test('NOCA desktop resolveRoot never falls back to Program Manager when app or r
       }
       return sendJson(res, 404, { ok: false, error: { code: 'not_found' } });
     },
-    async ({ nocaController }) => {
+    async ({ nocaController, freefallController }) => {
       await assert.rejects(
         () => nocaController.screenshot({ app: 'notepad' }),
+        /target_not_found:notepad/,
+      );
+      await assert.rejects(
+        () => nocaController.snapshot({ app: 'notepad' }),
         /target_not_found:notepad/,
       );
       await assert.rejects(
@@ -1357,6 +1373,19 @@ test('NOCA desktop resolveRoot never falls back to Program Manager when app or r
       );
       const exact = await nocaController.screenshot({ app: 'calculator' });
       assert.equal(exact.root.root_id, 'root_calc_exact');
+      const snap = await nocaController.snapshot({ app: 'calculator' });
+      assert.equal(snap.scope.root_id, 'root_calc_exact');
+
+      // getStatus reports actionReady accurately against the active Rank 3 grant
+      const stAuthorized = await nocaController.getStatus();
+      assert.equal(stAuthorized.ready, true);
+      assert.equal(stAuthorized.actionReady, true);
+      assert.equal(stAuthorized.authorizationReason, 'ready_and_authorized');
+      freefallController.revokeControl();
+      const stUnauthorized = await nocaController.getStatus();
+      assert.equal(stUnauthorized.ready, true);
+      assert.equal(stUnauthorized.actionReady, false);
+      assert.equal(stUnauthorized.authorizationReason, 'rank3_control_grant_required');
     },
   );
 });
