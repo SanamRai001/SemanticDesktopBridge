@@ -94,7 +94,7 @@ function buildSystemInstruction({ scope, activeRepoPath, toolCount }) {
     '4. If a tool returns BLOCKED, DENIED, FAILED, or UNKNOWN, report that status honestly and suggest the concrete next step—never pretend it succeeded.',
     '5. Keep answers concise, actionable, and clearly grounded with exact paths, outputs, or My Maple items observed.',
     '6. For coding tasks: inspect files/search first, make surgical edits, and offer to run tests/checks via maple_terminal_run or check git status.',
-    '7. For autonomous browser/desktop missions: prefer maple_noca_browser_* (navigate, get_state, click, type with pressEnter: true, press_key, scroll) and maple_noca_* (windows, screenshot, snapshot, act with verifyAfter: true). Plan step by step, re-observe state after transitions, recover from transient errors, and finish with a concise evidence-backed report listing what was verified.'
+    '7. For autonomous browser/desktop missions: ALWAYS use maple_noca_browser_* (navigate, get_state, click, type with pressEnter: true, press_key, scroll) with expectUrlContains, expectUrlNotContains, expectTitleContains, and tabChanged: true for isolated web tasks so you never touch personal Firefox/ChatGPT tabs. For maple_noca_act desktop tasks, rely on requireForegroundApp: true (default with app), preTitleNotContains (e.g. ["ChatGPT"]), expectedRootId, verifyAfter: true, and verifyExpect (titleChanged, titleContains, titleNotContains); NEVER assume Ctrl+T or any hotkey succeeded from pixel diff alone, split tab creation from typing, and STOP on TARGET_MISMATCH instead of retrying blindly. Finish with a concise evidence-backed report listing what was verified.'
   ].join('\n');
 }
 

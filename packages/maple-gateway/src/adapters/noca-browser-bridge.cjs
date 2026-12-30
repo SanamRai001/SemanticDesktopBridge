@@ -199,20 +199,103 @@ const READ_ACTIONS = new Set([
   'get_dropdown_options',
 ]);
 
-const MUTATING_ACTIONS = new Set([
+const IN_PAGE_MUTATING_ACTIONS = new Set([
   'click',
   'type',
   'press_key',
   'scroll',
   'scroll_to_text',
-  'back',
-  'refresh',
   'select_dropdown',
+]);
+
+const TAB_OR_NAV_ACTIONS = new Set([
   'new_tab',
   'switch_tab',
   'close_tab',
+  'back',
+  'refresh',
+]);
+
+const MUTATING_ACTIONS = new Set([
+  ...IN_PAGE_MUTATING_ACTIONS,
+  ...TAB_OR_NAV_ACTIONS,
   'cleanup',
 ]);
+
+function normalizeStringList(value, errCode) {
+  if (value === null || value === undefined) return [];
+  if (typeof value === 'string') {
+    const trimmed = value.trim().toLowerCase();
+    return trimmed ? [trimmed] : [];
+  }
+  if (Array.isArray(value)) {
+    const out = [];
+    for (const item of value) {
+      if (typeof item !== 'string') {
+        throw new Error(errCode);
+      }
+      const trimmed = item.trim().toLowerCase();
+      if (trimmed) out.push(trimmed);
+    }
+    return out;
+  }
+  throw new Error(errCode);
+}
+
+function matchesContains(haystack, filterList) {
+  if (filterList.length === 0) return true;
+  const hay = String(haystack || '').toLowerCase();
+  return filterList.every((needle) => hay.includes(needle));
+}
+
+function matchesNotContains(haystack, filterList) {
+  if (filterList.length === 0) return true;
+  const hay = String(haystack || '').toLowerCase();
+  return !filterList.some((needle) => hay.includes(needle));
+}
+
+function extractTabSnapshot(st) {
+  if (!st || typeof st !== 'object') {
+    return {
+      url: null,
+      title: null,
+      currentTargetId: null,
+      tabCount: null,
+    };
+  }
+  return {
+    url: st.url || null,
+    title: st.title || null,
+    currentTargetId: st.current_target_id || null,
+    tabCount: st.tab_count ?? (Array.isArray(st.tabs) ? st.tabs.length : null),
+  };
+}
+
+function hasObservedTabState(stateObj) {
+  if (!stateObj || typeof stateObj !== 'object') return false;
+  return (
+    Boolean(String(stateObj.url || '').trim())
+    || Boolean(String(stateObj.title || '').trim())
+    || Boolean(String(stateObj.current_target_id || '').trim())
+    || (Array.isArray(stateObj.tabs) && stateObj.tabs.length > 0)
+    || typeof stateObj.tab_count === 'number'
+  );
+}
+
+function hasObservedUrl(url) {
+  return typeof url === 'string' && url.trim().length > 0;
+}
+
+function didTabStateChange(before, after) {
+  if (before?.currentTargetId && after?.currentTargetId) {
+    return after.currentTargetId !== before.currentTargetId;
+  }
+  return (
+    (before?.tabCount !== null && after?.tabCount !== null && after.tabCount !== before.tabCount)
+    || after?.url !== before?.url
+    || after?.title !== before?.title
+  );
+}
 
 function createNocaBrowserController({
   packageDir = resolveNocaBrowserPackageDir(),
@@ -826,6 +909,10 @@ function createNocaBrowserController({
     targetId = null,
     url = null,
     includeScreenshot = false,
+    expectUrlContains = null,
+    expectUrlNotContains = null,
+    expectTitleContains = null,
+    tabChanged = false,
     clientId = null,
     ownerApproved = false,
   } = {}) {
@@ -833,6 +920,18 @@ function createNocaBrowserController({
     if (!actName) {
       throw new Error('noca_browser_action_required');
     }
+
+    const expectUrlContainsList = normalizeStringList(expectUrlContains, 'invalid_browser_target_expect');
+    const expectUrlNotContainsList = normalizeStringList(expectUrlNotContains, 'invalid_browser_target_expect');
+    const expectTitleContainsList = normalizeStringList(expectTitleContains, 'invalid_browser_target_expect');
+    const wantTabChanged = tabChanged === true;
+    const hasExpectChecks = (
+      expectUrlContainsList.length > 0
+      || expectUrlNotContainsList.length > 0
+      || expectTitleContainsList.length > 0
+    );
+    const isInPageMutating = IN_PAGE_MUTATING_ACTIONS.has(actName);
+    const isTabOrNav = TAB_OR_NAV_ACTIONS.has(actName);
 
     if (READ_ACTIONS.has(actName)) {
       if (url !== null && url !== undefined && String(url).trim() !== '') {
@@ -953,6 +1052,88 @@ function createNocaBrowserController({
       payload = { session_id: sid, target_id: targetId };
     }
 
+    let before = null;
+    if (isInPageMutating && (hasExpectChecks || wantTabChanged)) {
+      let preState = null;
+      try {
+        const fetchedPre = await fetchCurrentState(sid);
+        preState = fetchedPre.state;
+      } catch {
+        preState = null;
+      }
+      if (!preState || !hasObservedTabState(preState)) {
+        return {
+          ok: false,
+          backend: 'noca-browser',
+          status: 'TARGET_MISMATCH',
+          reason: 'browser_state_lookup_failed',
+          errorCode: 'browser_state_lookup_failed',
+          action: actName,
+          sessionId: sid,
+          actualUrl: null,
+          actualTitle: null,
+          failedChecks: ['stateUnavailable'],
+          state: null,
+        };
+      }
+      before = extractTabSnapshot(preState);
+      if (hasExpectChecks) {
+        const failedChecks = [];
+        const observedPreUrl = hasObservedUrl(preState.url) ? preState.url : null;
+        if (expectUrlContainsList.length > 0 && (!observedPreUrl || !matchesContains(observedPreUrl, expectUrlContainsList))) {
+          failedChecks.push('expectUrlContains');
+        }
+        if (expectUrlNotContainsList.length > 0 && (!observedPreUrl || !matchesNotContains(observedPreUrl, expectUrlNotContainsList))) {
+          failedChecks.push('expectUrlNotContains');
+        }
+        if (expectTitleContainsList.length > 0 && !matchesContains(preState.title, expectTitleContainsList)) {
+          failedChecks.push('expectTitleContains');
+        }
+        if (failedChecks.length > 0) {
+          return {
+            ok: false,
+            backend: 'noca-browser',
+            status: 'TARGET_MISMATCH',
+            reason: 'browser_target_mismatch',
+            errorCode: 'browser_target_mismatch',
+            action: actName,
+            sessionId: sid,
+            actualUrl: preState.url || null,
+            actualTitle: preState.title || null,
+            failedChecks,
+            state: null,
+          };
+        }
+      }
+    } else if (isTabOrNav && (wantTabChanged || hasExpectChecks)) {
+      let preState = null;
+      try {
+        const fetchedPre = await fetchCurrentState(sid);
+        preState = fetchedPre.state;
+      } catch {
+        preState = null;
+      }
+      if (!preState || !hasObservedTabState(preState)) {
+        if (wantTabChanged) {
+          return {
+            ok: false,
+            backend: 'noca-browser',
+            status: 'TARGET_MISMATCH',
+            reason: 'browser_state_lookup_failed',
+            errorCode: 'browser_state_lookup_failed',
+            action: actName,
+            sessionId: sid,
+            actualUrl: null,
+            actualTitle: null,
+            failedChecks: ['stateUnavailable'],
+            state: null,
+          };
+        }
+        preState = null;
+      }
+      before = extractTabSnapshot(preState);
+    }
+
     const res = await requestJson('POST', route, payload, { timeoutMs: 30000 });
     if (!res.ok) {
       return {
@@ -991,6 +1172,69 @@ function createNocaBrowserController({
         stateOut = fetched.state;
         screenshot = fetched.screenshot;
       } catch {}
+    }
+
+    const needPostVerification = (isInPageMutating && wantTabChanged) || (isTabOrNav && (wantTabChanged || hasExpectChecks));
+    if (needPostVerification) {
+      if (!stateOut || !hasObservedTabState(stateOut)) {
+        return {
+          ok: false,
+          backend: 'noca-browser',
+          status: 'VERIFICATION_FAILED',
+          reason: 'post_action_observation_failed',
+          errorCode: 'post_action_observation_failed',
+          action: actName,
+          sessionId: sid,
+          before,
+          after: null,
+          failedChecks: ['stateUnavailable'],
+          result: res.data?.result ?? null,
+          state: null,
+        };
+      }
+
+      const after = extractTabSnapshot(stateOut);
+      const failedChecks = [];
+      if (wantTabChanged && !didTabStateChange(before, after)) {
+        failedChecks.push('tabChanged');
+      }
+      if (isTabOrNav) {
+        const observedPostUrl = hasObservedUrl(stateOut.url) ? stateOut.url : null;
+        if (expectUrlContainsList.length > 0 && (!observedPostUrl || !matchesContains(observedPostUrl, expectUrlContainsList))) {
+          failedChecks.push('expectUrlContains');
+        }
+        if (expectUrlNotContainsList.length > 0 && (!observedPostUrl || !matchesNotContains(observedPostUrl, expectUrlNotContainsList))) {
+          failedChecks.push('expectUrlNotContains');
+        }
+        if (expectTitleContainsList.length > 0 && !matchesContains(stateOut.title, expectTitleContainsList)) {
+          failedChecks.push('expectTitleContains');
+        }
+      }
+
+      if (failedChecks.length > 0) {
+        const errCode = (failedChecks.length === 1 && failedChecks[0] === 'tabChanged')
+          ? 'post_action_tab_not_changed'
+          : 'post_action_target_mismatch';
+        return {
+          ok: false,
+          backend: 'noca-browser',
+          status: 'VERIFICATION_FAILED',
+          reason: errCode,
+          errorCode: errCode,
+          action: actName,
+          sessionId: sid,
+          before,
+          after,
+          failedChecks,
+          result: res.data?.result ?? null,
+          state: {
+            url: stateOut.url || null,
+            title: stateOut.title || null,
+            interactiveElements: stateOut.interactive_elements || '',
+            tabCount: after.tabCount ?? 0,
+          },
+        };
+      }
     }
 
     return {

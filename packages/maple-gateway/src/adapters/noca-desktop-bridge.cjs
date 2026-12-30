@@ -62,6 +62,40 @@ function worstCleanupStatus(a, b) {
   return CLEANUP_SEVERITY[normA] >= CLEANUP_SEVERITY[normB] ? normA : normB;
 }
 
+function normalizeStringList(value, errCode = 'invalid_string_filter') {
+  if (value === null || value === undefined) return [];
+  if (typeof value === 'string') {
+    const trimmed = value.trim().toLowerCase();
+    return trimmed.length > 0 ? [trimmed] : [];
+  }
+  if (Array.isArray(value)) {
+    const out = [];
+    for (const item of value) {
+      if (typeof item !== 'string') {
+        throw new Error(errCode);
+      }
+      const trimmed = item.trim().toLowerCase();
+      if (trimmed.length > 0) {
+        out.push(trimmed);
+      }
+    }
+    return out;
+  }
+  throw new Error(errCode);
+}
+
+function matchesContains(haystack, filterList) {
+  if (!Array.isArray(filterList) || filterList.length === 0) return true;
+  const hay = String(haystack || '').toLowerCase();
+  return filterList.every((needle) => hay.includes(needle));
+}
+
+function matchesNotContains(haystack, filterList) {
+  if (!Array.isArray(filterList) || filterList.length === 0) return true;
+  const hay = String(haystack || '').toLowerCase();
+  return !filterList.some((needle) => hay.includes(needle));
+}
+
 function resolveNocaPackageDir() {
   return path.resolve(__dirname, '..', '..', '..', 'maple-noca-desktop');
 }
@@ -141,7 +175,7 @@ function sanitizeRoot(root) {
   if (!root || typeof root !== 'object') return null;
   const rawApp = root.owner || root.app_name || root.application_id || '';
   const stem = normalizeAppStem(rawApp);
-  const blocked = Boolean(stem && (isBlockedPasswordApp(stem) || isBlockedInteractiveApp(stem)));
+  const blocked = Boolean(root.blocked) || Boolean(stem && (isBlockedPasswordApp(stem) || isBlockedInteractiveApp(stem)));
   return {
     root_id: root.root_id || null,
     root_generation: root.root_generation ?? null,
@@ -728,18 +762,31 @@ function createNocaDesktopController({
     app = null,
     includeSemantic = false,
     requireSemantic = false,
+    preFetchedRoots = null,
   } = {}) {
-    const winRes = await listWindows({ app });
-    const roots = Array.isArray(winRes?.roots) ? winRes.roots : [];
+    let roots;
+    if (Array.isArray(preFetchedRoots)) {
+      roots = preFetchedRoots;
+    } else {
+      const winRes = await listWindows();
+      roots = Array.isArray(winRes?.roots) ? winRes.roots : [];
+    }
+    const focusedRoot = roots.find((r) => r.focused) || null;
+    const focusedApp = focusedRoot?.app || null;
+    const focusedRootId = focusedRoot?.root_id || null;
+    const wantApp = app ? normalizeAppStem(app) : null;
     const matchedRoot = (rootId ? roots.find((r) => r.root_id === rootId) : null)
-      || roots.find((r) => r.focused)
+      || (wantApp
+        ? (roots.find((r) => r.focused && r.app === wantApp) || roots.find((r) => r.app === wantApp))
+        : null)
+      || focusedRoot
       || roots[0]
       || null;
     const observedRootId = matchedRoot?.root_id || rootId || null;
 
     const shot = await screenshot({ rootId: observedRootId, app, includeBase64: false });
     const effectiveRoot = shot?.root || matchedRoot;
-    const title = shot?.root?.title ?? matchedRoot?.title ?? null;
+    const title = focusedRoot ? focusedRoot.title : (shot?.root?.title ?? matchedRoot?.title ?? null);
     const screenshotSha256 = shot?.sha256 || null;
     const screenshotStateId = shot?.stateId || null;
 
@@ -782,6 +829,8 @@ function createNocaDesktopController({
 
     return {
       rootId: shot?.root?.root_id || observedRootId,
+      focusedApp,
+      focusedRootId,
       title,
       screenshotSha256,
       screenshotStateId,
@@ -805,7 +854,13 @@ function createNocaDesktopController({
     expect = undefined,
     deadline_ms = undefined,
     deadlineMs = undefined,
-    verifyAfter = false,
+    verifyAfter = undefined,
+    requireForegroundApp = undefined,
+    preTitleContains = null,
+    preTitleNotContains = null,
+    expectedRootId = null,
+    blockRedactedTitle = undefined,
+    verifyExpect = null,
   } = {}) {
     if (!Array.isArray(actions) || actions.length === 0) {
       throw new Error('noca_actions_required');
@@ -855,6 +910,56 @@ function createNocaDesktopController({
       }
     }
 
+    const preTitleContainsList = normalizeStringList(preTitleContains, 'invalid_pre_title_contains');
+    const preTitleNotContainsList = normalizeStringList(preTitleNotContains, 'invalid_pre_title_not_contains');
+
+    let postTitleContainsList = [];
+    let postTitleNotContainsList = [];
+    let postAppEquals = null;
+    if (verifyExpect !== undefined && verifyExpect !== null) {
+      if (typeof verifyExpect !== 'object' || Array.isArray(verifyExpect)) {
+        throw new Error('invalid_verify_expect');
+      }
+      const allowedVerifyExpectKeys = new Set([
+        'titleChanged',
+        'titleContains',
+        'titleNotContains',
+        'appEquals',
+      ]);
+      for (const key of Object.keys(verifyExpect)) {
+        if (!allowedVerifyExpectKeys.has(key)) {
+          throw new Error('invalid_verify_expect');
+        }
+      }
+      if (verifyExpect.titleChanged !== undefined && typeof verifyExpect.titleChanged !== 'boolean') {
+        throw new Error('invalid_verify_expect');
+      }
+      postTitleContainsList = normalizeStringList(verifyExpect.titleContains, 'invalid_verify_expect');
+      postTitleNotContainsList = normalizeStringList(verifyExpect.titleNotContains, 'invalid_verify_expect');
+      if (verifyExpect.appEquals !== undefined && verifyExpect.appEquals !== null) {
+        if (typeof verifyExpect.appEquals !== 'string') {
+          throw new Error('invalid_verify_expect');
+        }
+        const normalizedPostApp = normalizeAppStem(verifyExpect.appEquals);
+        if (!normalizedPostApp) {
+          throw new Error('invalid_verify_expect');
+        }
+        postAppEquals = normalizedPostApp;
+      }
+    }
+    const hasVerifyExpect = Boolean(
+      verifyExpect
+      && (
+        verifyExpect.titleChanged === true
+        || postTitleContainsList.length > 0
+        || postTitleNotContainsList.length > 0
+        || postAppEquals
+      ),
+    );
+    if (hasVerifyExpect && verifyAfter === false) {
+      throw new Error('verify_expect_requires_verify_after');
+    }
+
     const auth = assertActionAllowed({ app, clientId, ownerApproved });
     if (!auth.allowed) {
       return {
@@ -877,7 +982,136 @@ function createNocaDesktopController({
     }
     await ensureReady();
 
-    const wantVerifyAfter = verifyAfter === true;
+    const wantVerifyAfter = verifyAfter === true || (verifyAfter !== false && hasVerifyExpect);
+    const expectedApp = normalizeAppStem(app || '') || null;
+    const wantForegroundApp = requireForegroundApp === true
+      || (requireForegroundApp !== false && Boolean(expectedApp));
+    const hasPreTitleContains = preTitleContainsList.length > 0;
+    const hasPreTitleNotContains = preTitleNotContainsList.length > 0;
+    const hasExpectedRootId = typeof expectedRootId === 'string' && expectedRootId.trim().length > 0;
+    const cleanExpectedRootId = hasExpectedRootId ? expectedRootId.trim() : null;
+    const wantBlockRedacted = blockRedactedTitle === true
+      || (blockRedactedTitle !== false && (wantForegroundApp || hasPreTitleContains || hasPreTitleNotContains || hasExpectedRootId));
+    const needPreTargetGuard = wantForegroundApp
+      || hasPreTitleContains
+      || hasPreTitleNotContains
+      || hasExpectedRootId
+      || blockRedactedTitle === true;
+
+    let preFetchedRoots = null;
+    if (needPreTargetGuard) {
+      let winRes;
+      try {
+        winRes = await listWindows();
+      } catch (err) {
+        if (wantVerifyAfter) {
+          return {
+            ok: false,
+            backend: 'noca',
+            status: 'VERIFICATION_FAILED',
+            reason: err?.message || 'post_action_observation_failed',
+            errorCode: 'post_action_observation_failed',
+            nocaErrorCode: null,
+            completed: 0,
+            total: actions.length,
+            stateId: stateId || null,
+            successorStateId: null,
+            replayedResult: false,
+            staleObservation: false,
+            cleanupUnknown: false,
+            cleanupStatus: 'not_needed',
+            verification: {
+              requested: true,
+              verified: false,
+              changed: false,
+              afterStateId: null,
+              titleChanged: false,
+              screenshotChanged: false,
+              semanticChanged: false,
+              beforeTitle: null,
+              afterTitle: null,
+              beforeScreenshotSha256: null,
+              afterScreenshotSha256: null,
+              summary: 'pre_action_observation_failed',
+            },
+            results: [],
+          };
+        }
+        return {
+          ok: false,
+          backend: 'noca',
+          status: 'TARGET_MISMATCH',
+          reason: 'foreground_window_lookup_failed',
+          errorCode: 'foreground_window_lookup_failed',
+          expectedApp,
+          actualApp: null,
+          actualTitle: null,
+          actualRootId: null,
+          expectedRootId: cleanExpectedRootId,
+          nocaErrorCode: null,
+          completed: 0,
+          total: actions.length,
+          stateId: stateId || null,
+          successorStateId: null,
+          replayedResult: false,
+          staleObservation: false,
+          cleanupUnknown: false,
+          cleanupStatus: 'not_needed',
+          results: [],
+        };
+      }
+
+      preFetchedRoots = Array.isArray(winRes?.roots) ? winRes.roots : [];
+      const focusedRoot = preFetchedRoots.find((r) => r.focused) || null;
+      const targetMismatch = (errorCode) => ({
+        ok: false,
+        backend: 'noca',
+        status: 'TARGET_MISMATCH',
+        reason: errorCode,
+        errorCode,
+        expectedApp,
+        actualApp: focusedRoot?.app || null,
+        actualTitle: focusedRoot?.title ?? null,
+        actualRootId: focusedRoot?.root_id || null,
+        expectedRootId: cleanExpectedRootId,
+        nocaErrorCode: null,
+        completed: 0,
+        total: actions.length,
+        stateId: stateId || null,
+        successorStateId: null,
+        replayedResult: false,
+        staleObservation: false,
+        cleanupUnknown: false,
+        cleanupStatus: 'not_needed',
+        results: [],
+      });
+
+      if (wantForegroundApp) {
+        if (!focusedRoot || !expectedApp || focusedRoot.app !== expectedApp) {
+          return targetMismatch('foreground_app_mismatch');
+        }
+      }
+      if (hasExpectedRootId) {
+        if (!focusedRoot || focusedRoot.root_id !== cleanExpectedRootId) {
+          return targetMismatch('expected_root_id_mismatch');
+        }
+      }
+      if (!focusedRoot && (wantBlockRedacted || hasPreTitleContains || hasPreTitleNotContains)) {
+        return targetMismatch('no_focused_window');
+      }
+      if (wantBlockRedacted && focusedRoot) {
+        if (Boolean(focusedRoot.blocked) || /\[REDACTED(?:_SENSITIVE)?\]/i.test(String(focusedRoot.title || ''))) {
+          return targetMismatch('redacted_title_blocked');
+        }
+      }
+      if (hasPreTitleContains && !matchesContains(focusedRoot?.title, preTitleContainsList)) {
+        return targetMismatch('pre_title_mismatch');
+      }
+      if (hasPreTitleNotContains && !matchesNotContains(focusedRoot?.title, preTitleNotContainsList)) {
+        return targetMismatch('pre_title_mismatch');
+      }
+    }
+
     const hasSemanticRef = actions.some((a) => typeof a?.ref === 'string');
     const includeSemanticObs = Boolean(hasSemanticRef || rootId);
     let preObs = null;
@@ -888,6 +1122,7 @@ function createNocaDesktopController({
           app,
           includeSemantic: includeSemanticObs,
           requireSemantic: hasSemanticRef,
+          preFetchedRoots,
         });
       } catch (err) {
         if (err?.message === 'blocked_interactive_app') {
@@ -1209,7 +1444,7 @@ function createNocaDesktopController({
     if (wantVerifyAfter && topOk && preObs) {
       try {
         const postObs = await captureVerificationObservation({
-          rootId: preObs.rootId || rootId,
+          rootId,
           app,
           includeSemantic: includeSemanticObs,
           requireSemantic: hasSemanticRef,
@@ -1224,30 +1459,102 @@ function createNocaDesktopController({
           preObs.nodeDigest && postObs.nodeDigest && preObs.nodeDigest !== postObs.nodeDigest,
         );
         const changed = Boolean(titleChanged || screenshotChanged || semanticChanged);
+        const before = {
+          app: preObs.focusedApp || null,
+          title: preObs.title ?? null,
+          rootId: preObs.focusedRootId || preObs.rootId || null,
+          screenshotSha256: preObs.screenshotSha256 || null,
+        };
+        const after = {
+          app: postObs.focusedApp || null,
+          title: postObs.title ?? null,
+          rootId: postObs.focusedRootId || postObs.rootId || null,
+          screenshotSha256: postObs.screenshotSha256 || null,
+        };
+        const failedChecks = [];
+        if (hasVerifyExpect) {
+          if (verifyExpect.titleChanged === true && !titleChanged) {
+            failedChecks.push('titleChanged');
+          }
+          if (postTitleContainsList.length > 0 && !matchesContains(postObs.title, postTitleContainsList)) {
+            failedChecks.push('titleContains');
+          }
+          if (postTitleNotContainsList.length > 0 && !matchesNotContains(postObs.title, postTitleNotContainsList)) {
+            failedChecks.push('titleNotContains');
+          }
+          if (postAppEquals && postObs.focusedApp !== postAppEquals) {
+            failedChecks.push('appEquals');
+          }
+        }
         const summaryParts = [];
         if (titleChanged) summaryParts.push('title_changed');
         if (screenshotChanged) summaryParts.push('screenshot_changed');
         if (semanticChanged) summaryParts.push('semantic_changed');
-        verification = {
-          requested: true,
-          verified: changed,
-          changed,
-          afterStateId: postObs.afterStateId || null,
-          titleChanged,
-          screenshotChanged,
-          semanticChanged,
-          beforeTitle: preObs.title,
-          afterTitle: postObs.title,
-          beforeScreenshotSha256: preObs.screenshotSha256,
-          afterScreenshotSha256: postObs.screenshotSha256,
-          summary: changed ? summaryParts.join(',') : 'no_observable_change_detected',
-        };
-        if (!changed) {
+
+        if (failedChecks.length > 0) {
+          finalOk = false;
+          finalStatus = 'VERIFICATION_FAILED';
+          finalErrorCode = 'post_action_target_mismatch';
+          verification = {
+            requested: true,
+            verified: false,
+            changed,
+            afterStateId: postObs.afterStateId || null,
+            titleChanged,
+            screenshotChanged,
+            semanticChanged,
+            beforeTitle: preObs.title,
+            afterTitle: postObs.title,
+            beforeScreenshotSha256: preObs.screenshotSha256,
+            afterScreenshotSha256: postObs.screenshotSha256,
+            before,
+            after,
+            failedChecks,
+            summary: `post_action_target_mismatch:${failedChecks.join(',')}`,
+          };
+        } else if (verifyAfter === true && !changed) {
+          verification = {
+            requested: true,
+            verified: false,
+            changed: false,
+            afterStateId: postObs.afterStateId || null,
+            titleChanged,
+            screenshotChanged,
+            semanticChanged,
+            beforeTitle: preObs.title,
+            afterTitle: postObs.title,
+            beforeScreenshotSha256: preObs.screenshotSha256,
+            afterScreenshotSha256: postObs.screenshotSha256,
+            ...(hasVerifyExpect ? { before, after, failedChecks: [] } : {}),
+            summary: 'no_observable_change_detected',
+          };
           finalOk = false;
           finalStatus = 'VERIFICATION_FAILED';
           finalErrorCode = 'post_action_verification_failed';
+        } else {
+          verification = {
+            requested: true,
+            verified: true,
+            changed,
+            afterStateId: postObs.afterStateId || null,
+            titleChanged,
+            screenshotChanged,
+            semanticChanged,
+            beforeTitle: preObs.title,
+            afterTitle: postObs.title,
+            beforeScreenshotSha256: preObs.screenshotSha256,
+            afterScreenshotSha256: postObs.screenshotSha256,
+            ...(hasVerifyExpect ? { before, after, failedChecks: [] } : {}),
+            summary: changed ? summaryParts.join(',') : 'verify_expect_passed',
+          };
         }
       } catch {
+        const before = {
+          app: preObs.focusedApp || null,
+          title: preObs.title ?? null,
+          rootId: preObs.focusedRootId || preObs.rootId || null,
+          screenshotSha256: preObs.screenshotSha256 || null,
+        };
         verification = {
           requested: true,
           verified: false,
@@ -1260,6 +1567,7 @@ function createNocaDesktopController({
           afterTitle: null,
           beforeScreenshotSha256: preObs.screenshotSha256,
           afterScreenshotSha256: null,
+          ...(hasVerifyExpect ? { before, after: null, failedChecks: ['observationFailed'] } : {}),
           summary: 'post_action_observation_failed',
         };
         finalOk = false;
@@ -1284,6 +1592,9 @@ function createNocaDesktopController({
       nocaErrorCode: finalOk ? null : firstNocaErrorCode,
       ...(firstErrorMessage && !finalOk ? { message: firstErrorMessage } : {}),
       ...(verification ? { verification } : {}),
+      ...(verification?.before !== undefined ? { before: verification.before } : {}),
+      ...(verification?.after !== undefined ? { after: verification.after } : {}),
+      ...(Array.isArray(verification?.failedChecks) ? { failedChecks: verification.failedChecks } : {}),
       ...(overallStaleObservation ? { retryable: false } : (firstRetryable !== null ? { retryable: firstRetryable } : {})),
       results,
     };

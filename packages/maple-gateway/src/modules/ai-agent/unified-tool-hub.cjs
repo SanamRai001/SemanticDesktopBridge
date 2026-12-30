@@ -561,7 +561,11 @@ function createUnifiedToolHub({
           optionIndex: { type: ['integer', 'string'], description: 'Dropdown option index.' },
           targetId: { type: 'string', description: 'Tab target_id for switch_tab / close_tab.' },
           url: { type: 'string', description: 'Optional http(s) URL for new_tab.' },
-          includeScreenshot: { type: 'boolean', description: 'Include screenshot base64 when available (default false).' }
+          includeScreenshot: { type: 'boolean', description: 'Include screenshot base64 when available (default false).' },
+          expectUrlContains: { type: ['string', 'array'], items: { type: 'string' }, description: 'Case-insensitive URL substring (or array) required on the active tab before mutating actions or after navigation/tab actions.' },
+          expectUrlNotContains: { type: ['string', 'array'], items: { type: 'string' }, description: 'Case-insensitive URL substring (or array) forbidden on the active tab before mutating actions or after navigation/tab actions.' },
+          expectTitleContains: { type: ['string', 'array'], items: { type: 'string' }, description: 'Case-insensitive title substring (or array) required on the active tab before mutating actions or after navigation/tab actions.' },
+          tabChanged: { type: 'boolean', description: 'Require active tab target_id (or tab state) to change after the action; fails with VERIFICATION_FAILED if unchanged.' }
         }
       }
     },
@@ -658,6 +662,20 @@ function createUnifiedToolHub({
           deadline_ms: { type: 'integer', minimum: 100, maximum: 120000, description: 'Optional transaction deadline in milliseconds (100..120000).' },
           expect: { type: 'object', description: 'Optional NOCA Expectation object ({ all|any, timeout_ms?, poll_interval_ms?, allow_preexisting? }).' },
           verifyAfter: { type: 'boolean', description: 'Optional post-action verification flag.' },
+          requireForegroundApp: { type: 'boolean', description: 'Require the focused foreground window to match "app" before dispatching (default true when "app" is set; pass false only for intentional global shortcuts). Fails closed with TARGET_MISMATCH.' },
+          preTitleContains: { type: ['string', 'array'], items: { type: 'string' }, description: 'Case-insensitive substring (or array) required on the focused window title before acting; fails with TARGET_MISMATCH if missing.' },
+          preTitleNotContains: { type: ['string', 'array'], items: { type: 'string' }, description: 'Case-insensitive substring (or array) forbidden on the focused window title before acting (e.g. ["ChatGPT"]); fails with TARGET_MISMATCH.' },
+          expectedRootId: { type: 'string', description: 'Optional focused window root_id required before acting; fails with TARGET_MISMATCH if focus shifted.' },
+          verifyExpect: {
+            type: 'object',
+            description: 'Post-action target assertions evaluated with verifyAfter: true ({ titleChanged?, titleContains?, titleNotContains?, appEquals? }). Fails with VERIFICATION_FAILED / post_action_target_mismatch even if pixels changed.',
+            properties: {
+              titleChanged: { type: 'boolean' },
+              titleContains: { type: ['string', 'array'], items: { type: 'string' } },
+              titleNotContains: { type: ['string', 'array'], items: { type: 'string' } },
+              appEquals: { type: 'string' }
+            }
+          },
           actions: {
             type: 'array',
             minItems: 1,
@@ -1704,16 +1722,36 @@ function createUnifiedToolHub({
             targetId: safeArgs.targetId ?? null,
             url: safeArgs.url ?? null,
             includeScreenshot: safeArgs.includeScreenshot === true,
+            expectUrlContains: safeArgs.expectUrlContains ?? null,
+            expectUrlNotContains: safeArgs.expectUrlNotContains ?? null,
+            expectTitleContains: safeArgs.expectTitleContains ?? null,
+            tabChanged: safeArgs.tabChanged === true,
             clientId,
             ownerApproved: ownerApproved === true,
           });
           if (!res.ok) {
-            const isBlockedScheme = res.reason === 'blocked_browser_url_scheme';
-            status = res.status === 'DENIED' ? (isBlockedScheme ? 'BLOCKED' : 'DENIED') : 'FAILED';
-            error = res.reason || res.errorCode || 'noca_browser_act_failed';
-            receiptOutcome = isBlockedScheme ? 'BLOCKED' : (res.status === 'DENIED' ? 'DENIED' : 'FAILED');
-            receiptSideEffect = 'NO';
-            receiptRetrySafe = res.status !== 'DENIED';
+            if (res.status === 'TARGET_MISMATCH') {
+              status = 'TARGET_MISMATCH';
+              error = res.errorCode || res.reason || 'browser_target_mismatch';
+              receiptOutcome = 'BLOCKED';
+              receiptSideEffect = 'NO';
+              receiptRetrySafe = false;
+              receiptPostcondition = { verified: false, summary: error };
+            } else if (res.status === 'VERIFICATION_FAILED') {
+              status = 'VERIFICATION_FAILED';
+              error = res.errorCode || res.reason || 'post_action_target_mismatch';
+              receiptOutcome = 'OBSERVED_DIFFERENT';
+              receiptSideEffect = 'YES';
+              receiptRetrySafe = false;
+              receiptPostcondition = { verified: false, summary: error };
+            } else {
+              const isBlockedScheme = res.reason === 'blocked_browser_url_scheme';
+              status = res.status === 'DENIED' ? (isBlockedScheme ? 'BLOCKED' : 'DENIED') : 'FAILED';
+              error = res.reason || res.errorCode || 'noca_browser_act_failed';
+              receiptOutcome = isBlockedScheme ? 'BLOCKED' : (res.status === 'DENIED' ? 'DENIED' : 'FAILED');
+              receiptSideEffect = 'NO';
+              receiptRetrySafe = res.status !== 'DENIED';
+            }
           } else {
             const hasState = Boolean(res.state || isReadOnlyAct);
             status = hasState ? 'VERIFIED' : 'COMPLETED';
@@ -1729,8 +1767,8 @@ function createUnifiedToolHub({
             backend: 'noca-browser',
             action: res.action || actName || null,
             sessionId: res.sessionId || null,
-            url: res.state?.url || null,
-            tabCount: res.state?.tabCount ?? null,
+            url: res.state?.url || res.after?.url || res.actualUrl || null,
+            tabCount: res.state?.tabCount ?? res.after?.tabCount ?? null,
           };
           receiptSummary = `maple_noca_browser_act action=${res.action || actName || 'unknown'} -> ${status}`;
           data = res;
@@ -1818,7 +1856,12 @@ function createUnifiedToolHub({
             idempotency_key: safeArgs.idempotency_key ?? safeArgs.idempotencyKey ?? undefined,
             deadline_ms: safeArgs.deadline_ms ?? safeArgs.deadlineMs ?? undefined,
             expect: isPlainObject(safeArgs.expect) ? safeArgs.expect : undefined,
-            verifyAfter: safeArgs.verifyAfter === true,
+            verifyAfter: typeof safeArgs.verifyAfter === 'boolean' ? safeArgs.verifyAfter : undefined,
+            requireForegroundApp: typeof safeArgs.requireForegroundApp === 'boolean' ? safeArgs.requireForegroundApp : undefined,
+            preTitleContains: safeArgs.preTitleContains ?? null,
+            preTitleNotContains: safeArgs.preTitleNotContains ?? null,
+            expectedRootId: typeof safeArgs.expectedRootId === 'string' && safeArgs.expectedRootId.trim() ? safeArgs.expectedRootId.trim() : null,
+            verifyExpect: isPlainObject(safeArgs.verifyExpect) ? safeArgs.verifyExpect : null,
           });
 
           const stepSummaries = Array.isArray(res.results)
@@ -1869,6 +1912,13 @@ function createUnifiedToolHub({
             receiptOutcome = res.reason === 'blocked_interactive_app' ? 'BLOCKED' : 'DENIED';
             receiptSideEffect = 'NO';
             receiptRetrySafe = false;
+          } else if (res.status === 'TARGET_MISMATCH') {
+            status = 'TARGET_MISMATCH';
+            error = res.errorCode || res.reason || 'foreground_app_mismatch';
+            receiptOutcome = 'BLOCKED';
+            receiptSideEffect = 'NO';
+            receiptRetrySafe = false;
+            receiptPostcondition = { verified: false, summary: error };
           } else if (res.cleanupUnknown === true || res.status === 'UNKNOWN' || hasUnknownStep) {
             status = 'UNKNOWN';
             error = res.errorCode || 'cleanup_or_execution_unknown';

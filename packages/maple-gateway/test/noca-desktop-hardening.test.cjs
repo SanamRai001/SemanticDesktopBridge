@@ -427,6 +427,26 @@ test('M1: Idempotency replay/conflict, multi-step batch #idx/deadline, stale sta
         }));
         return;
       }
+      if (req.method === 'GET' && req.url === '/accessibility/windows') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          data: {
+            roots: [
+              {
+                root_id: 'root_np_1',
+                owner: 'notepad.exe',
+                app_name: 'notepad',
+                title: 'Untitled - Notepad',
+                focused: true,
+                active: true,
+                capabilities: ['visual_observe', 'visual_action'],
+              },
+            ],
+          },
+        }));
+        return;
+      }
       recordedRequests.push({ method: req.method, url: req.url, body });
       if (typeof routeHandler === 'function') {
         routeHandler({ method: req.method, url: req.url, body, res, idemStore });
