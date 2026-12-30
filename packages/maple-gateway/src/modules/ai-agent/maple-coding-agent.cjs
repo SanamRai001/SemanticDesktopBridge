@@ -26,7 +26,7 @@ const SESSIONS_SCHEMA = 'maple.coding-agent-sessions/1';
 const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 const MAX_SESSIONS = 40;
 const MAX_MESSAGES_PER_SESSION = 160;
-const MAX_TOOL_TURNS_PER_MESSAGE = 10;
+const MAX_TOOL_TURNS_PER_MESSAGE = 25;
 
 function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -65,6 +65,17 @@ function summarizeArgs(tool, args) {
   if (tool === 'maple_personal_checkin_habit') {
     return `Check in habit: ${cleanStr(args.title || args.id || 'habit', 80)}`;
   }
+  if (tool === 'maple_noca_browser_navigate') {
+    return `NOCA Browser navigate: ${cleanStr(args.url || '', 120)}`;
+  }
+  if (tool === 'maple_noca_browser_act') {
+    const extra = args.action === 'type' && args.pressEnter ? ' (pressEnter)' : args.key ? ` (${args.key})` : '';
+    return `NOCA Browser: ${args.action || ''}${extra}`;
+  }
+  if (tool === 'maple_noca_act') {
+    const count = Array.isArray(args.actions) ? args.actions.length : 0;
+    return `NOCA Desktop (${args.app || 'active'}): ${count} action${count === 1 ? '' : 's'}${args.verifyAfter ? ' + verify' : ''}`;
+  }
   if (tool === 'maple_browser_act' || tool === 'maple_desktop_act') {
     return `${tool}: ${args.action || ''}`;
   }
@@ -82,7 +93,8 @@ function buildSystemInstruction({ scope, activeRepoPath, toolCount }) {
     '3. When a write/edit/terminal/Git/personal-mutation tool is needed, call it directly with clean, minimal arguments—Maple will automatically present an inline approval card to the owner.',
     '4. If a tool returns BLOCKED, DENIED, FAILED, or UNKNOWN, report that status honestly and suggest the concrete next step—never pretend it succeeded.',
     '5. Keep answers concise, actionable, and clearly grounded with exact paths, outputs, or My Maple items observed.',
-    '6. For coding tasks: inspect files/search first, make surgical edits, and offer to run tests/checks via maple_terminal_run or check git status.'
+    '6. For coding tasks: inspect files/search first, make surgical edits, and offer to run tests/checks via maple_terminal_run or check git status.',
+    '7. For autonomous browser/desktop missions: prefer maple_noca_browser_* (navigate, get_state, click, type with pressEnter: true, press_key, scroll) and maple_noca_* (windows, screenshot, snapshot, act with verifyAfter: true). Plan step by step, re-observe state after transitions, recover from transient errors, and finish with a concise evidence-backed report listing what was verified.'
   ].join('\n');
 }
 
