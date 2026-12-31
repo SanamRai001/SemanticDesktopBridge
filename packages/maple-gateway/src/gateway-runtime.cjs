@@ -126,7 +126,9 @@ function createGatewayRuntime({
   onInternalDispatcher = null,
   onAgentTaskBridge = null,
   mediaReviewRoot = process.env.MAPLE_MEDIA_REVIEW_ROOT,
-  approveLocalDisclosure = null
+  approveLocalDisclosure = null,
+  rank3ControlGrant = null,
+  nocaController = null
 } = {}) {
   const effectiveChildTimeoutMs = Number.isInteger(childTimeoutMs) && childTimeoutMs > 0 ? childTimeoutMs : DEFAULT_CHILD_TIMEOUT_MS;
   const effectiveHttpDevWrites = httpDevWritesEnabled !== undefined
@@ -921,6 +923,23 @@ function createGatewayRuntime({
             const item = reply.result?.content?.[0];
             const payload = JSON.parse(item?.text || 'null');
             if (payload?.schema === 'maple.command-policy/0.1' && ((entry.permissionRequest.action === 'status' && payload.status === 'ACTIVE') || (entry.permissionRequest.action === 'revoke_all' && payload.status === 'REVOKED'))) {
+              const rawGrant = rank3ControlGrant?.getControlGrant?.() ?? nocaController?.getControlGrant?.() ?? null;
+              const isActiveR3 = Boolean(rawGrant && rawGrant.active === true && typeof rawGrant.grantId === 'string' && rawGrant.grantId.startsWith('r3g_'));
+              const clientMatched = entry.ctx?.transport !== 'http' || !entry.ctx?.clientId || rawGrant?.clientId === entry.ctx.clientId;
+              const nocaControlGrant = isActiveR3
+                ? {
+                    active: true,
+                    grantId: rawGrant.grantId,
+                    clientId: rawGrant.clientId,
+                    apps: Array.isArray(rawGrant.apps) ? [...rawGrant.apps] : [],
+                    allowMediaControl: Boolean(rawGrant.allowMediaControl),
+                    allowRemoteTerminal: Boolean(rawGrant.allowRemoteTerminal),
+                    grantedAt: rawGrant.grantedAt,
+                    expiresAt: rawGrant.expiresAt,
+                    remainingMs: rawGrant.remainingMs
+                  }
+                : null;
+              const nocaActionReady = Boolean(isActiveR3 && clientMatched);
               item.text = JSON.stringify({
                 ...payload,
                 repeatLaunchApprovals: entry.permissionRequest.result || launchApprovals.status(),
@@ -933,6 +952,8 @@ function createGatewayRuntime({
                 reviewedServiceRank: reviewedService.status(),
                 projectServiceRank: projectService?.status() ?? null,
                 terminalScope: terminalBoundary.status(),
+                nocaControlGrant,
+                nocaActionReady,
                 revocationScope: 'CACHED_GRANTS_AND_SELECTED_SCOPES',
                 runningProcessesStopped: false,
                 allPendingOneTimeApprovalsCancelled: false

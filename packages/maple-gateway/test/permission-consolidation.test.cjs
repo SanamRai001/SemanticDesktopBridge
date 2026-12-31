@@ -11,6 +11,10 @@ const { createDevRankDispatcher } = require('../src/dev-rank-dispatcher.cjs');
 const { createRankWideBroker } = require('../src/rank-wide-broker.cjs');
 const { createRankPolicy, RANK } = require('../src/permission-ranks.cjs');
 const { stagePin } = require('../src/git-stage-scope.cjs');
+const { createRank3ControlGrant } = require('../src/rank3-control-grant.cjs');
+const { createGatewayRuntime } = require('../src/gateway-runtime.cjs');
+const { createHubTokenStore } = require('../src/hub-tokens.cjs');
+const { createGrantStore } = require('../src/grant-store.cjs');
 
 test('permission tiers keep opt-in Rank 2 Git commit/review-push guarded and block protected branches', async () => {
   const policy = createRankPolicy();
@@ -176,7 +180,100 @@ test('gateway exposes R2 approvalMode=rank2, R3 start_project, and projectServic
 
     const perm = JSON.parse(byId.get(2).result.content[0].text);
     assert.ok(perm.projectServiceRank, 'expected projectServiceRank in maple_command_permissions status');
+    assert.equal(perm.nocaControlGrant, null);
+    assert.equal(perm.nocaActionReady, false);
   } finally {
     fs.rmSync(appData, { recursive: true, force: true });
+  }
+});
+
+test('R5: maple_command_permissions status and revoke_all expose nocaControlGrant and nocaActionReady while keeping desktopScope and browserScope unchanged', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maple-perm-r5-'));
+  let runtime = null;
+  try {
+    const tokenStore = createHubTokenStore({ storePath: path.join(dir, 'clients.json'), coordinationDir: dir });
+    const grantStore = createGrantStore({ storePath: path.join(dir, 'grants.json'), coordinationDir: dir });
+    tokenStore.provisionClient({ clientId: 'chatgpt-tunnel', name: 'ChatGPT Tunnel' });
+    tokenStore.provisionClient({ clientId: 'other-client', name: 'Other Client' });
+
+    const rank3ControlGrant = createRank3ControlGrant();
+    runtime = createGatewayRuntime({
+      onStderr: () => {},
+      tokenStore,
+      grantStore,
+      rank3ControlGrant,
+    });
+
+    const callPermissions = async (action, ctx) => {
+      const reply = await runtime.handleMessage(
+        {
+          jsonrpc: '2.0',
+          id: `perm-${action}-${Date.now()}-${Math.random()}`,
+          method: 'tools/call',
+          params: { name: 'maple_command_permissions', arguments: { action } },
+        },
+        ctx,
+      );
+      return JSON.parse(reply.result.content[0].text);
+    };
+
+    const httpMatchingCtx = { transport: 'http', clientId: 'chatgpt-tunnel', sessionId: 's1', authenticated: true };
+    const httpMismatchCtx = { transport: 'http', clientId: 'other-client', sessionId: 's2', authenticated: true };
+    const stdioCtx = { transport: 'stdio', clientId: 'local-stdio', sessionId: null, authenticated: true };
+
+    // 1. Inactive -> null / false, desktopScope & browserScope present
+    const inactive = await callPermissions('status', httpMatchingCtx);
+    assert.equal(inactive.status, 'ACTIVE');
+    assert.ok(inactive.desktopScope && typeof inactive.desktopScope === 'object');
+    assert.ok(inactive.browserScope && typeof inactive.browserScope === 'object');
+    const baselineDesktop = structuredClone(inactive.desktopScope);
+    const baselineBrowser = structuredClone(inactive.browserScope);
+    assert.equal(inactive.nocaControlGrant, null);
+    assert.equal(inactive.nocaActionReady, false);
+
+    // 2. Active grant -> nocaControlGrant (r3g_*) + nocaActionReady=true for matching HTTP & stdio, false for mismatched HTTP
+    const issued = rank3ControlGrant.grantControl({
+      clientId: 'chatgpt-tunnel',
+      apps: ['browser', 'firefox'],
+      ttlMs: 5 * 60 * 1000,
+      allowMediaControl: true,
+    });
+    assert.ok(issued.grantId.startsWith('r3g_'));
+
+    const activeMatch = await callPermissions('status', httpMatchingCtx);
+    assert.deepEqual(activeMatch.desktopScope, baselineDesktop);
+    assert.deepEqual(activeMatch.browserScope, baselineBrowser);
+    assert.equal(activeMatch.nocaActionReady, true);
+    assert.equal(activeMatch.nocaControlGrant.active, true);
+    assert.equal(activeMatch.nocaControlGrant.grantId, issued.grantId);
+    assert.equal(activeMatch.nocaControlGrant.clientId, 'chatgpt-tunnel');
+    assert.deepEqual(activeMatch.nocaControlGrant.apps, ['browser', 'firefox']);
+    assert.equal(activeMatch.nocaControlGrant.allowMediaControl, true);
+
+    const activeMismatch = await callPermissions('status', httpMismatchCtx);
+    assert.equal(activeMismatch.nocaControlGrant.grantId, issued.grantId);
+    assert.equal(activeMismatch.nocaActionReady, false);
+
+    const activeStdio = await callPermissions('status', stdioCtx);
+    assert.equal(activeStdio.nocaControlGrant.grantId, issued.grantId);
+    assert.equal(activeStdio.nocaActionReady, true);
+
+    // 3. revoke_all leaves rank3ControlGrant intact and reports live state
+    const revoked = await callPermissions('revoke_all', stdioCtx);
+    assert.equal(revoked.status, 'REVOKED');
+    assert.ok(revoked.desktopScope && typeof revoked.desktopScope === 'object');
+    assert.ok(revoked.browserScope && typeof revoked.browserScope === 'object');
+    assert.ok(rank3ControlGrant.getControlGrant(), 'revoke_all must leave rank3ControlGrant untouched');
+    assert.equal(revoked.nocaControlGrant.grantId, issued.grantId);
+    assert.equal(revoked.nocaActionReady, true);
+
+    // 4. After revoking rank3ControlGrant -> null / false
+    rank3ControlGrant.revokeControl();
+    const postRevoke = await callPermissions('status', httpMatchingCtx);
+    assert.equal(postRevoke.nocaControlGrant, null);
+    assert.equal(postRevoke.nocaActionReady, false);
+  } finally {
+    if (runtime) await runtime.shutdown({ killChild: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
   }
 });

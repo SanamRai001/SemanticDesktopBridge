@@ -41,13 +41,18 @@ async def initiate_session(request: SessionInitiateRequest = SessionInitiateRequ
             oldest_session_id = next(iter(sessions))
             oldest_browser_use = sessions[oldest_session_id]
             # Properly cleanup the browser resources
-            await oldest_browser_use.cleanup()
-            remove_session(oldest_session_id)
+            try:
+                await oldest_browser_use.cleanup()
+            finally:
+                remove_session(oldest_session_id)
             logger.info(f"Removed oldest session: {oldest_session_id}")
 
         # Create new browser session with unique session_id and optional browser_args
         browser_use = BrowserUseUtil(
-            session_id=session_id, browser_args=request.browser_args
+            session_id=session_id,
+            browser_args=request.browser_args,
+            dialog_policy=request.dialog_action or "dismiss",
+            dialog_prompt_text=request.dialog_prompt_text,
         )
         add_session(session_id, browser_use)
 
@@ -74,8 +79,10 @@ async def cleanup_session(request: StateRequest):
             raise HTTPException(status_code=404, detail="Session not found")
 
         # Cleanup browser resources
-        await browser_use.cleanup()
-        remove_session(session_id)
+        try:
+            await browser_use.cleanup()
+        finally:
+            remove_session(session_id)
 
         logger.info(f"Cleaned up session: {session_id}")
         return {"result": f"Session {session_id} cleaned up successfully"}

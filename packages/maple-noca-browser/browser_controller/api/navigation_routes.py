@@ -28,11 +28,15 @@ async def go_to_url(request: URLRequest):
         if not browser_use:
             raise HTTPException(status_code=404, detail="Session not found")
 
-        result = await browser_use.go_to_url(request.url)
+        result = await browser_use.go_to_url(
+            request.url,
+            dialog_action=request.dialog_action,
+            dialog_prompt_text=request.dialog_prompt_text,
+        )
         if result.error:
             raise HTTPException(status_code=result.status_code, detail=result.error)
 
-        return {"result": result.output}
+        return {"result": result.output, "dialogs": result.dialogs}
 
     except HTTPException:
         raise
@@ -51,11 +55,14 @@ async def go_back(request: StateRequest):
         if not browser_use:
             raise HTTPException(status_code=404, detail="Session not found")
 
-        result = await browser_use.go_back()
+        result = await browser_use.go_back(
+            dialog_action=request.dialog_action,
+            dialog_prompt_text=request.dialog_prompt_text,
+        )
         if result.error:
             raise HTTPException(status_code=result.status_code, detail=result.error)
 
-        return {"result": result.output}
+        return {"result": result.output, "dialogs": result.dialogs}
 
     except HTTPException:
         raise
@@ -72,11 +79,14 @@ async def refresh(request: StateRequest):
         if not browser_use:
             raise HTTPException(status_code=404, detail="Session not found")
 
-        result = await browser_use.refresh()
+        result = await browser_use.refresh(
+            dialog_action=request.dialog_action,
+            dialog_prompt_text=request.dialog_prompt_text,
+        )
         if result.error:
             raise HTTPException(status_code=result.status_code, detail=result.error)
 
-        return {"result": result.output}
+        return {"result": result.output, "dialogs": result.dialogs}
 
     except HTTPException:
         raise
@@ -93,11 +103,15 @@ async def scroll_to_text(request: ScrollToTextRequest):
         if not browser_use:
             raise HTTPException(status_code=404, detail="Session not found")
 
-        result = await browser_use.scroll_to_text(request.text)
+        result = await browser_use.scroll_to_text(
+            request.text,
+            dialog_action=request.dialog_action,
+            dialog_prompt_text=request.dialog_prompt_text,
+        )
         if result.error:
             raise HTTPException(status_code=result.status_code, detail=result.error)
 
-        return {"result": result.output}
+        return {"result": result.output, "dialogs": result.dialogs}
 
     except HTTPException:
         raise
@@ -116,11 +130,15 @@ async def create_new_tab(request: NewTabRequest):
         if not browser_use:
             raise HTTPException(status_code=404, detail="Session not found")
 
-        result = await browser_use.create_new_tab(request.url)
+        result = await browser_use.create_new_tab(
+            request.url,
+            dialog_action=request.dialog_action,
+            dialog_prompt_text=request.dialog_prompt_text,
+        )
         if result.error:
             raise HTTPException(status_code=result.status_code, detail=result.error)
 
-        return {"result": result.output}
+        return {"result": result.output, "dialogs": result.dialogs}
 
     except HTTPException:
         raise
@@ -139,11 +157,15 @@ async def switch_tab(request: SwitchTabRequest):
         if not browser_use:
             raise HTTPException(status_code=404, detail="Session not found")
 
-        result = await browser_use.switch_tab(request.target_id)
+        result = await browser_use.switch_tab(
+            request.target_id,
+            dialog_action=request.dialog_action,
+            dialog_prompt_text=request.dialog_prompt_text,
+        )
         if result.error:
             raise HTTPException(status_code=result.status_code, detail=result.error)
 
-        return {"result": result.output}
+        return {"result": result.output, "dialogs": result.dialogs}
 
     except HTTPException:
         raise
@@ -160,11 +182,15 @@ async def close_tab(request: CloseTabRequest):
         if not browser_use:
             raise HTTPException(status_code=404, detail="Session not found")
 
-        result = await browser_use.close_tab(request.target_id)
+        result = await browser_use.close_tab(
+            request.target_id,
+            dialog_action=request.dialog_action,
+            dialog_prompt_text=request.dialog_prompt_text,
+        )
         if result.error:
             raise HTTPException(status_code=result.status_code, detail=result.error)
 
-        return {"result": result.output}
+        return {"result": result.output, "dialogs": result.dialogs}
 
     except HTTPException:
         raise

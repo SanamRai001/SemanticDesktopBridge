@@ -27,11 +27,15 @@ async def click_element(request: ElementRequest):
         if not browser_use:
             raise HTTPException(status_code=404, detail="Session not found")
 
-        result = await browser_use.click_element(request.index)
+        result = await browser_use.click_element(
+            request.index,
+            dialog_action=request.dialog_action,
+            dialog_prompt_text=request.dialog_prompt_text,
+        )
         if result.error:
             raise HTTPException(status_code=result.status_code, detail=result.error)
 
-        return {"result": result.output}
+        return {"result": result.output, "dialogs": result.dialogs}
 
     except HTTPException:
         raise
@@ -50,11 +54,16 @@ async def input_text(request: InputTextRequest):
         if not browser_use:
             raise HTTPException(status_code=404, detail="Session not found")
 
-        result = await browser_use.input_text(request.index, request.text)
+        result = await browser_use.input_text(
+            request.index,
+            request.text,
+            dialog_action=request.dialog_action,
+            dialog_prompt_text=request.dialog_prompt_text,
+        )
         if result.error:
             raise HTTPException(status_code=result.status_code, detail=result.error)
 
-        return {"result": result.output}
+        return {"result": result.output, "dialogs": result.dialogs}
 
     except HTTPException:
         raise
@@ -71,11 +80,15 @@ async def send_keys(request: SendKeyRequest):
         if not browser_use:
             raise HTTPException(status_code=404, detail="Session not found")
 
-        result = await browser_use.send_key(request.key)
+        result = await browser_use.send_key(
+            request.key,
+            dialog_action=request.dialog_action,
+            dialog_prompt_text=request.dialog_prompt_text,
+        )
         if result.error:
             raise HTTPException(status_code=result.status_code, detail=result.error)
 
-        return {"result": result.output}
+        return {"result": result.output, "dialogs": result.dialogs}
 
     except HTTPException:
         raise
@@ -92,11 +105,16 @@ async def scroll(request: ScrollRequest):
         if not browser_use:
             raise HTTPException(status_code=404, detail="Session not found")
 
-        result = await browser_use.scroll(request.x, request.y)
+        result = await browser_use.scroll(
+            request.x,
+            request.y,
+            dialog_action=request.dialog_action,
+            dialog_prompt_text=request.dialog_prompt_text,
+        )
         if result.error:
             raise HTTPException(status_code=result.status_code, detail=result.error)
 
-        return {"result": result.output}
+        return {"result": result.output, "dialogs": result.dialogs}
 
     except HTTPException:
         raise
@@ -113,11 +131,15 @@ async def get_dropdown_options(request: ElementRequest):
         if not browser_use:
             raise HTTPException(status_code=404, detail="Session not found")
 
-        result = await browser_use.get_dropdown_options(request.index)
+        result = await browser_use.get_dropdown_options(
+            request.index,
+            dialog_action=request.dialog_action,
+            dialog_prompt_text=request.dialog_prompt_text,
+        )
         if result.error:
             raise HTTPException(status_code=result.status_code, detail=result.error)
 
-        return {"result": result.output}
+        return {"result": result.output, "dialogs": result.dialogs}
 
     except HTTPException:
         raise
@@ -125,6 +147,33 @@ async def get_dropdown_options(request: ElementRequest):
         logger.error(f"Error getting dropdown options: {e}")
         raise HTTPException(
             status_code=500, detail=f"Failed to get dropdown options: {str(e)}"
+        )
+
+
+@router.post("/get_element_value")
+async def get_element_value(request: ElementRequest):
+    """Read live DOM value, disabled, checked, and readOnly state for an element by its index."""
+    try:
+        browser_use = get_session(request.session_id)
+        if not browser_use:
+            raise HTTPException(status_code=404, detail="Session not found")
+
+        result = await browser_use.get_element_value(
+            request.index,
+            dialog_action=request.dialog_action,
+            dialog_prompt_text=request.dialog_prompt_text,
+        )
+        if result.error:
+            raise HTTPException(status_code=result.status_code, detail=result.error)
+
+        return {"result": result.output, "dialogs": result.dialogs}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting element value: {e}")
+        raise HTTPException(
+            status_code=500, detail=f"Failed to get element value: {str(e)}"
         )
 
 
@@ -137,12 +186,15 @@ async def select_dropdown_option(request: SelectDropdownOptionRequest):
             raise HTTPException(status_code=404, detail="Session not found")
 
         result = await browser_use.select_dropdown_option(
-            request.index, request.option_index
+            request.index,
+            request.option_index,
+            dialog_action=request.dialog_action,
+            dialog_prompt_text=request.dialog_prompt_text,
         )
         if result.error:
             raise HTTPException(status_code=result.status_code, detail=result.error)
 
-        return {"result": result.output}
+        return {"result": result.output, "dialogs": result.dialogs}
 
     except HTTPException:
         raise
@@ -161,11 +213,15 @@ async def copy_element_text(request: ElementRequest):
         if not browser_use:
             raise HTTPException(status_code=404, detail="Session not found")
 
-        result = await browser_use.copy_element_text(request.index)
+        result = await browser_use.copy_element_text(
+            request.index,
+            dialog_action=request.dialog_action,
+            dialog_prompt_text=request.dialog_prompt_text,
+        )
         if result.error:
             raise HTTPException(status_code=result.status_code, detail=result.error)
 
-        return {"result": result.output}
+        return {"result": result.output, "dialogs": result.dialogs}
 
     except HTTPException:
         raise
@@ -184,11 +240,15 @@ async def paste_text(request: ElementRequest):
         if not browser_use:
             raise HTTPException(status_code=404, detail="Session not found")
 
-        result = await browser_use.paste_text(request.index)
+        result = await browser_use.paste_text(
+            request.index,
+            dialog_action=request.dialog_action,
+            dialog_prompt_text=request.dialog_prompt_text,
+        )
         if result.error:
             raise HTTPException(status_code=result.status_code, detail=result.error)
 
-        return {"result": result.output}
+        return {"result": result.output, "dialogs": result.dialogs}
 
     except HTTPException:
         raise

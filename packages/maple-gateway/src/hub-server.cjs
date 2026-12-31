@@ -342,6 +342,8 @@ async function main() {
     tokenStore,
     grantStore,
     httpDevWritesEnabled,
+    rank3ControlGrant,
+    nocaController,
     onInternalDispatcher: fn => { bindAgentDispatcher = fn; },
     onAgentTaskBridge: fn => { bindAgentTaskBridge = fn; },
     onChildExit: (code, cleanup) => {

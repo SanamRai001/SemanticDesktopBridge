@@ -28,6 +28,7 @@ class NocaBrowserSmokeTests(unittest.TestCase):
             "/session/cleanup",
             "/state/get_current_state",
             "/interaction/send_keys",
+            "/interaction/get_element_value",
         ):
             self.assertIn(expected, paths)
 

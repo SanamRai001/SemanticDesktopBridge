@@ -525,7 +525,7 @@ function createUnifiedToolHub({
       name: 'maple_noca_browser_act',
       domain: 'browser',
       riskRank: 3,
-      description: 'Perform a NOCA Chromium/CDP browser action (get_state, get_content, click, type, press_key, scroll, scroll_to_text, back, refresh, get_dropdown_options, select_dropdown, new_tab, switch_tab, close_tab, cleanup). For type, pass pressEnter: true to submit forms (e.g. TodoMVC, search bars). Requires an active Rank 3 grant.',
+      description: 'Perform a NOCA Chromium/CDP browser action (get_state, get_content, read_input_value, click, type, press_key, scroll, scroll_to_text, back, refresh, get_dropdown_options, select_dropdown, new_tab, switch_tab, close_tab, cleanup). For type, pass pressEnter: true to submit forms (e.g. TodoMVC, search bars). Requires an active Rank 3 grant.',
       inputSchema: {
         type: 'object',
         required: ['action'],
@@ -535,6 +535,7 @@ function createUnifiedToolHub({
             enum: [
               'get_state',
               'get_content',
+              'read_input_value',
               'click',
               'type',
               'press_key',
@@ -561,6 +562,9 @@ function createUnifiedToolHub({
           optionIndex: { type: ['integer', 'string'], description: 'Dropdown option index.' },
           targetId: { type: 'string', description: 'Tab target_id for switch_tab / close_tab.' },
           url: { type: 'string', description: 'Optional http(s) URL for new_tab.' },
+          dialogAction: { type: 'string', enum: ['dismiss', 'accept'], description: 'How to handle JS alert/confirm/prompt dialogs opened by this action (default dismiss).' },
+          dialogPromptText: { type: 'string', maxLength: 512, description: 'Optional prompt text when dialogAction is "accept" on a JS prompt().' },
+          settleMs: { type: 'integer', minimum: 0, maximum: 5000, description: 'Optional bounded UI settle wait in ms after mutating actions (default 400 for click, 0 otherwise; max 5000).' },
           includeScreenshot: { type: 'boolean', description: 'Include screenshot base64 when available (default false).' },
           expectUrlContains: { type: ['string', 'array'], items: { type: 'string' }, description: 'Case-insensitive URL substring (or array) required on the active tab before mutating actions or after navigation/tab actions.' },
           expectUrlNotContains: { type: ['string', 'array'], items: { type: 'string' }, description: 'Case-insensitive URL substring (or array) forbidden on the active tab before mutating actions or after navigation/tab actions.' },
@@ -1709,7 +1713,12 @@ function createUnifiedToolHub({
             ? requester.slice('mcp-http:'.length)
             : null;
           const actName = String(safeArgs.action || '').trim().toLowerCase();
-          const isReadOnlyAct = actName === 'get_state' || actName === 'get_content' || actName === 'get_dropdown_options';
+          const isReadOnlyAct = (
+            actName === 'get_state'
+            || actName === 'get_content'
+            || actName === 'get_dropdown_options'
+            || actName === 'read_input_value'
+          );
           const res = await nocaBrowserController.act({
             action: safeArgs.action,
             sessionId: typeof safeArgs.sessionId === 'string' && safeArgs.sessionId.trim() ? safeArgs.sessionId.trim() : null,
@@ -1722,6 +1731,9 @@ function createUnifiedToolHub({
             optionIndex: safeArgs.optionIndex ?? null,
             targetId: safeArgs.targetId ?? null,
             url: safeArgs.url ?? null,
+            dialogAction: safeArgs.dialogAction ?? null,
+            dialogPromptText: safeArgs.dialogPromptText ?? null,
+            settleMs: safeArgs.settleMs ?? null,
             includeScreenshot: safeArgs.includeScreenshot === true,
             expectUrlContains: safeArgs.expectUrlContains ?? null,
             expectUrlNotContains: safeArgs.expectUrlNotContains ?? null,
@@ -1770,6 +1782,8 @@ function createUnifiedToolHub({
             sessionId: res.sessionId || null,
             url: res.state?.url || res.after?.url || res.actualUrl || null,
             tabCount: res.state?.tabCount ?? res.after?.tabCount ?? null,
+            ...(typeof res.stateSettled === 'boolean' ? { stateSettled: res.stateSettled } : {}),
+            ...(Array.isArray(res.dialogs) && res.dialogs.length > 0 ? { dialogsHandledCount: res.dialogs.length } : {}),
           };
           receiptSummary = `maple_noca_browser_act action=${res.action || actName || 'unknown'} -> ${status}`;
           data = res;

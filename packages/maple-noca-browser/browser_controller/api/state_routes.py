@@ -21,11 +21,14 @@ async def get_page_content(request: StateRequest):
         if not browser_use:
             raise HTTPException(status_code=404, detail="Session not found")
 
-        result = await browser_use.get_page_content()
+        result = await browser_use.get_page_content(
+            dialog_action=request.dialog_action,
+            dialog_prompt_text=request.dialog_prompt_text,
+        )
         if result.error:
             raise HTTPException(status_code=result.status_code, detail=result.error)
 
-        return {"result": result.output}
+        return {"result": result.output, "dialogs": result.dialogs}
 
     except HTTPException:
         raise
@@ -44,11 +47,19 @@ async def get_current_state(request: StateRequest):
         if not browser_use:
             raise HTTPException(status_code=404, detail="Session not found")
 
-        result = await browser_use.get_current_state()
+        result = await browser_use.get_current_state(
+            settle_ms=request.settle_ms,
+            dialog_action=request.dialog_action,
+            dialog_prompt_text=request.dialog_prompt_text,
+        )
         if result.error:
             raise HTTPException(status_code=result.status_code, detail=result.error)
 
-        return {"result": result.output, "screenshot": result.screenshot}
+        return {
+            "result": result.output,
+            "screenshot": result.screenshot,
+            "dialogs": result.dialogs,
+        }
 
     except HTTPException:
         raise

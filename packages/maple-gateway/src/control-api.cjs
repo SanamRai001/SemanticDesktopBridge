@@ -2916,11 +2916,16 @@ function createControlApiServer({
           sessionId: typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : null,
           index: body.index ?? null,
           text: body.text ?? null,
+          key: body.key ?? null,
+          pressEnter: body.pressEnter === true,
           x: body.x ?? null,
           y: body.y ?? null,
           optionIndex: body.optionIndex ?? null,
           targetId: body.targetId ?? null,
           url: body.url ?? null,
+          dialogAction: body.dialogAction ?? null,
+          dialogPromptText: body.dialogPromptText ?? null,
+          settleMs: body.settleMs ?? null,
           includeScreenshot: body.includeScreenshot === true,
           clientId,
           ownerApproved: !clientId,
@@ -2940,8 +2945,13 @@ function createControlApiServer({
           msg === 'noca_browser_action_required'
           || msg === 'noca_browser_element_index_required'
           || msg === 'noca_browser_text_required'
+          || msg === 'noca_browser_key_required'
           || msg === 'noca_browser_option_index_required'
           || msg === 'noca_browser_target_id_required'
+          || msg === 'invalid_noca_browser_dialog_action'
+          || msg === 'invalid_noca_browser_dialog_prompt_text'
+          || msg === 'invalid_noca_browser_settle_ms'
+          || msg === 'invalid_browser_target_expect'
           || msg.startsWith('unsupported_noca_browser_action:')
         ) ? 400 : 500;
         sendJson(res, code, { ok: false, error: msg });

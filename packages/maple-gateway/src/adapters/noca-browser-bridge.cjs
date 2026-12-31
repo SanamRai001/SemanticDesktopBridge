@@ -8,10 +8,16 @@ const crypto = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
 
 const { normalizeAppStem, isBlockedInteractiveApp } = require('../rank3-control-grant.cjs');
+const { scrubSecrets } = require('../provider-credential-store.cjs');
 
 const DEFAULT_NOCA_BROWSER_PORT = 8001;
 const LOOPBACK_HOST = '127.0.0.1';
 const ALLOWED_HTTP_SCHEMES = new Set(['http:', 'https:']);
+const DEFAULT_CLICK_SETTLE_MS = 400;
+const MAX_SETTLE_MS = 5000;
+const MAX_DIALOG_PROMPT_CHARS = 512;
+const MAX_DIALOG_MESSAGE_CHARS = 500;
+const MAX_ELEMENT_VALUE_CHARS = 1024;
 
 function resolveNocaBrowserPackageDir() {
   return path.resolve(__dirname, '..', '..', '..', 'maple-noca-browser');
@@ -197,6 +203,7 @@ const READ_ACTIONS = new Set([
   'get_state',
   'get_content',
   'get_dropdown_options',
+  'read_input_value',
 ]);
 
 const IN_PAGE_MUTATING_ACTIONS = new Set([
@@ -295,6 +302,91 @@ function didTabStateChange(before, after) {
     || after?.url !== before?.url
     || after?.title !== before?.title
   );
+}
+
+function isValidElementIndex(index) {
+  if (index === null || index === undefined || typeof index === 'boolean') return false;
+  if (typeof index === 'string' && !index.trim()) return false;
+  const num = Number(index);
+  return Number.isInteger(num) && num >= 0;
+}
+
+function normalizeDialogAction(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') {
+    throw new Error('invalid_noca_browser_dialog_action');
+  }
+  const norm = value.trim().toLowerCase();
+  if (norm !== 'dismiss' && norm !== 'accept') {
+    throw new Error('invalid_noca_browser_dialog_action');
+  }
+  return norm;
+}
+
+function normalizeDialogPromptText(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string' || value.length > MAX_DIALOG_PROMPT_CHARS) {
+    throw new Error('invalid_noca_browser_dialog_prompt_text');
+  }
+  return value;
+}
+
+function normalizeSettleMs(value, actName) {
+  if (value === null || value === undefined) {
+    return actName === 'click' ? DEFAULT_CLICK_SETTLE_MS : 0;
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new Error('invalid_noca_browser_settle_ms');
+  }
+  return Math.min(MAX_SETTLE_MS, Math.round(value));
+}
+
+function normalizeDialogs(rawDialogs) {
+  if (!Array.isArray(rawDialogs)) return [];
+  const out = [];
+  for (const item of rawDialogs) {
+    if (!item || typeof item !== 'object') continue;
+    const rawMsg = item.message === null || item.message === undefined ? '' : String(item.message);
+    out.push({
+      type: typeof item.type === 'string' ? item.type : 'unknown',
+      message: scrubSecrets(rawMsg).slice(0, MAX_DIALOG_MESSAGE_CHARS),
+      actionTaken: typeof item.actionTaken === 'string' ? item.actionTaken : null,
+      timestamp: typeof item.timestamp === 'string' ? item.timestamp : null,
+    });
+  }
+  return out;
+}
+
+function sanitizeElementValueResult(rawResult) {
+  if (!rawResult || typeof rawResult !== 'object') return rawResult ?? null;
+  if (typeof rawResult.value !== 'string') {
+    return { ...rawResult };
+  }
+  const scrubbed = scrubSecrets(rawResult.value);
+  const wasRedacted = scrubbed !== rawResult.value;
+  const wasTruncated = scrubbed.length > MAX_ELEMENT_VALUE_CHARS;
+  return {
+    ...rawResult,
+    value: scrubbed.slice(0, MAX_ELEMENT_VALUE_CHARS),
+    ...(wasRedacted ? { redacted: true } : {}),
+    ...(wasTruncated ? { truncated: true } : {}),
+  };
+}
+
+function computeStateSettled(stateOut, stateFetchFailed) {
+  if (stateFetchFailed || !stateOut || !hasObservedTabState(stateOut)) {
+    return false;
+  }
+  if (typeof stateOut.pending_request_count === 'number' && stateOut.pending_request_count > 0) {
+    return false;
+  }
+  if (typeof stateOut.ready_state === 'string' && stateOut.ready_state && stateOut.ready_state !== 'complete') {
+    return false;
+  }
+  if (typeof stateOut.state_settled === 'boolean') {
+    return stateOut.state_settled;
+  }
+  return true;
 }
 
 function createNocaBrowserController({
@@ -699,8 +791,11 @@ function createNocaBrowserController({
     return activeSessionId;
   }
 
-  async function fetchCurrentState(sid) {
-    const res = await requestJson('POST', '/state/get_current_state', { session_id: sid }, { timeoutMs: 30000 });
+  async function fetchCurrentState(sid, { settleMs = 0 } = {}) {
+    const payload = settleMs > 0
+      ? { session_id: sid, settle_ms: settleMs }
+      : { session_id: sid };
+    const res = await requestJson('POST', '/state/get_current_state', payload, { timeoutMs: 30000 });
     if (!res.ok) {
       throw new Error(res.data?.detail || `noca_browser_state_http_${res.status}`);
     }
@@ -921,6 +1016,9 @@ function createNocaBrowserController({
     optionIndex = null,
     targetId = null,
     url = null,
+    dialogAction = null,
+    dialogPromptText = null,
+    settleMs = null,
     includeScreenshot = false,
     expectUrlContains = null,
     expectUrlNotContains = null,
@@ -937,16 +1035,20 @@ function createNocaBrowserController({
     const expectUrlContainsList = normalizeStringList(expectUrlContains, 'invalid_browser_target_expect');
     const expectUrlNotContainsList = normalizeStringList(expectUrlNotContains, 'invalid_browser_target_expect');
     const expectTitleContainsList = normalizeStringList(expectTitleContains, 'invalid_browser_target_expect');
+    const normalizedDialogAction = normalizeDialogAction(dialogAction);
+    const normalizedDialogPromptText = normalizeDialogPromptText(dialogPromptText);
+    const effectiveSettleMs = normalizeSettleMs(settleMs, actName);
     const wantTabChanged = tabChanged === true;
     const hasExpectChecks = (
       expectUrlContainsList.length > 0
       || expectUrlNotContainsList.length > 0
       || expectTitleContainsList.length > 0
     );
+    const isReadAction = READ_ACTIONS.has(actName);
     const isInPageMutating = IN_PAGE_MUTATING_ACTIONS.has(actName);
     const isTabOrNav = TAB_OR_NAV_ACTIONS.has(actName);
 
-    if (READ_ACTIONS.has(actName)) {
+    if (isReadAction) {
       if (url !== null && url !== undefined && String(url).trim() !== '') {
         const urlCheck = validateBrowserUrl(url);
         if (!urlCheck.allowed) {
@@ -965,7 +1067,7 @@ function createNocaBrowserController({
     if (actName === 'cleanup') {
       const sid = sessionId || activeSessionId;
       if (!sid) {
-        return { ok: true, backend: 'noca-browser', action: 'cleanup', sessionId: null, result: 'no_active_session', state: null };
+        return { ok: true, backend: 'noca-browser', action: 'cleanup', sessionId: null, result: 'no_active_session', state: null, dialogs: [], dialogHandled: false };
       }
       await ensureReady();
       const res = await requestJson('POST', '/session/cleanup', { session_id: sid }, { timeoutMs: 15000 });
@@ -982,6 +1084,7 @@ function createNocaBrowserController({
           state: null,
         };
       }
+      const cleanupDialogs = normalizeDialogs(res.data?.dialogs);
       return {
         ok: true,
         backend: 'noca-browser',
@@ -989,13 +1092,15 @@ function createNocaBrowserController({
         sessionId: sid,
         result: res.data?.result ?? null,
         state: null,
+        dialogs: cleanupDialogs,
+        dialogHandled: cleanupDialogs.length > 0,
       };
     }
 
     const sid = await ensureSession({ sessionId });
 
     if (actName === 'get_state') {
-      const { state, screenshot } = await fetchCurrentState(sid);
+      const { state, screenshot } = await fetchCurrentState(sid, { settleMs: effectiveSettleMs });
       return {
         ok: true,
         backend: 'noca-browser',
@@ -1008,6 +1113,8 @@ function createNocaBrowserController({
           interactiveElements: state.interactive_elements || '',
           tabCount: state.tab_count ?? (Array.isArray(state.tabs) ? state.tabs.length : 0),
         },
+        dialogs: [],
+        dialogHandled: false,
         ...(includeScreenshot && screenshot ? { screenshotBase64: screenshot } : {}),
       };
     }
@@ -1018,15 +1125,19 @@ function createNocaBrowserController({
       route = '/state/get_page_content';
       payload = { session_id: sid };
     } else if (actName === 'get_dropdown_options') {
-      if (!Number.isInteger(Number(index))) throw new Error('noca_browser_element_index_required');
+      if (!isValidElementIndex(index)) throw new Error('noca_browser_element_index_required');
       route = '/interaction/get_dropdown_options';
       payload = { session_id: sid, index: Number(index) };
+    } else if (actName === 'read_input_value') {
+      if (!isValidElementIndex(index)) throw new Error('noca_browser_element_index_required');
+      route = '/interaction/get_element_value';
+      payload = { session_id: sid, index: Number(index) };
     } else if (actName === 'click') {
-      if (!Number.isInteger(Number(index))) throw new Error('noca_browser_element_index_required');
+      if (!isValidElementIndex(index)) throw new Error('noca_browser_element_index_required');
       route = '/interaction/click_element';
       payload = { session_id: sid, index: Number(index) };
     } else if (actName === 'type') {
-      if (!Number.isInteger(Number(index))) throw new Error('noca_browser_element_index_required');
+      if (!isValidElementIndex(index)) throw new Error('noca_browser_element_index_required');
       route = '/interaction/input_text';
       payload = { session_id: sid, index: Number(index), text: String(text ?? '') };
     } else if (actName === 'press_key') {
@@ -1047,7 +1158,7 @@ function createNocaBrowserController({
       route = '/navigation/refresh';
       payload = { session_id: sid };
     } else if (actName === 'select_dropdown') {
-      if (!Number.isInteger(Number(index))) throw new Error('noca_browser_element_index_required');
+      if (!isValidElementIndex(index)) throw new Error('noca_browser_element_index_required');
       if (optionIndex === null || optionIndex === undefined) throw new Error('noca_browser_option_index_required');
       route = '/interaction/select_dropdown_option';
       payload = { session_id: sid, index: Number(index), option_index: String(optionIndex) };
@@ -1063,6 +1174,13 @@ function createNocaBrowserController({
       if (!targetId || typeof targetId !== 'string') throw new Error('noca_browser_target_id_required');
       route = '/navigation/close_tab';
       payload = { session_id: sid, target_id: targetId };
+    }
+
+    if (normalizedDialogAction !== null) {
+      payload.dialog_action = normalizedDialogAction;
+    }
+    if (normalizedDialogPromptText !== null) {
+      payload.dialog_prompt_text = normalizedDialogPromptText;
     }
 
     let before = null;
@@ -1161,8 +1279,16 @@ function createNocaBrowserController({
       };
     }
 
+    const dialogs = normalizeDialogs(res.data?.dialogs);
+
     if (actName === 'type' && pressEnter === true) {
-      const enterRes = await requestJson('POST', '/interaction/send_keys', { session_id: sid, key: 'Enter' }, { timeoutMs: 15000 });
+      const enterPayload = {
+        session_id: sid,
+        key: 'Enter',
+        ...(normalizedDialogAction !== null ? { dialog_action: normalizedDialogAction } : {}),
+        ...(normalizedDialogPromptText !== null ? { dialog_prompt_text: normalizedDialogPromptText } : {}),
+      };
+      const enterRes = await requestJson('POST', '/interaction/send_keys', enterPayload, { timeoutMs: 15000 });
       if (!enterRes.ok) {
         return {
           ok: false,
@@ -1175,17 +1301,23 @@ function createNocaBrowserController({
           state: null,
         };
       }
+      dialogs.push(...normalizeDialogs(enterRes.data?.dialogs));
     }
 
     let stateOut = null;
     let screenshot = null;
-    if (actName !== 'get_content' && actName !== 'get_dropdown_options') {
+    let stateFetchFailed = false;
+    if (actName !== 'get_content' && actName !== 'get_dropdown_options' && actName !== 'read_input_value') {
       try {
-        const fetched = await fetchCurrentState(sid);
+        const fetched = await fetchCurrentState(sid, { settleMs: effectiveSettleMs });
         stateOut = fetched.state;
         screenshot = fetched.screenshot;
-      } catch {}
+      } catch {
+        stateFetchFailed = true;
+      }
     }
+
+    const stateSettled = !isReadAction ? computeStateSettled(stateOut, stateFetchFailed) : null;
 
     const needPostVerification = (isInPageMutating && wantTabChanged) || (isTabOrNav && (wantTabChanged || hasExpectChecks));
     if (needPostVerification) {
@@ -1203,6 +1335,11 @@ function createNocaBrowserController({
           failedChecks: ['stateUnavailable'],
           result: res.data?.result ?? null,
           state: null,
+          dialogs,
+          dialogHandled: dialogs.length > 0,
+          actionCompleted: true,
+          stateSettled: false,
+          settleMs: effectiveSettleMs,
         };
       }
 
@@ -1246,22 +1383,38 @@ function createNocaBrowserController({
             interactiveElements: stateOut.interactive_elements || '',
             tabCount: after.tabCount ?? 0,
           },
+          dialogs,
+          dialogHandled: dialogs.length > 0,
+          actionCompleted: true,
+          stateSettled,
+          settleMs: effectiveSettleMs,
         };
       }
     }
+
+    const actionResult = actName === 'read_input_value'
+      ? sanitizeElementValueResult(res.data?.result)
+      : (res.data?.result ?? null);
 
     return {
       ok: true,
       backend: 'noca-browser',
       action: actName,
       sessionId: sid,
-      result: res.data?.result ?? null,
+      result: actionResult,
       state: stateOut ? {
         url: stateOut.url || null,
         title: stateOut.title || null,
         interactiveElements: stateOut.interactive_elements || '',
         tabCount: stateOut.tab_count ?? (Array.isArray(stateOut.tabs) ? stateOut.tabs.length : 0),
       } : null,
+      dialogs,
+      dialogHandled: dialogs.length > 0,
+      ...(!isReadAction ? {
+        actionCompleted: true,
+        stateSettled,
+        settleMs: effectiveSettleMs,
+      } : {}),
       ...(includeScreenshot && screenshot ? { screenshotBase64: screenshot } : {}),
     };
   }
