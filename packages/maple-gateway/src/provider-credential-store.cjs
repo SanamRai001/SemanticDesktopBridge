@@ -180,7 +180,7 @@ function scrubSecrets(text, secrets = []) {
       out = out.split(s).join('<redacted>');
     }
   }
-  out = out.replace(/(?:sk-[a-zA-Z0-9_-]{8,}|AIza[0-9A-Za-z_-]{12,}|mhub_[a-f0-9]{16,}|mctl_[a-f0-9]{16,})/g, '<redacted>');
+  out = out.replace(/(?:sk-[a-zA-Z0-9_-]{8,}|AIza[0-9A-Za-z_-]{12,}|ya29\.[A-Za-z0-9\-_]+|GOCSPX-[A-Za-z0-9\-_]+|1\/\/[A-Za-z0-9\-_]+|mhub_[a-f0-9]{16,}|mctl_[a-f0-9]{16,})/g, '<redacted>');
   return out;
 }
 

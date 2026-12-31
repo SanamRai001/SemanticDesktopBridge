@@ -14,7 +14,7 @@ const MAX_STDERR_BYTES = 16 * 1024;
 const BASELINE_ENV_KEYS = ['PATH', 'Path', 'HOME', 'USERPROFILE', 'SYSTEMROOT', 'SystemRoot', 'COMSPEC', 'TEMP', 'TMP', 'NODE_ENV'];
 const PROTOCOL_VERSION = '2024-11-05';
 
-function buildMinimalEnv(envVarNames = []) {
+function buildMinimalEnv(envVarNames = [], secretEnv = null) {
   const out = {};
   for (const key of BASELINE_ENV_KEYS) {
     if (typeof process.env[key] === 'string') {
@@ -26,7 +26,35 @@ function buildMinimalEnv(envVarNames = []) {
       out[key] = process.env[key];
     }
   }
+  if (secretEnv && typeof secretEnv === 'object') {
+    for (const [k, v] of Object.entries(secretEnv)) {
+      if (/^[A-Z_][A-Z0-9_]{0,63}$/i.test(k) && typeof v === 'string' && v.length > 0) {
+        out[k] = v;
+      }
+    }
+  }
   return out;
+}
+
+function buildAuthHeaderFromSecrets(secretEnv = null) {
+  if (!secretEnv || typeof secretEnv !== 'object') return null;
+  if (typeof secretEnv.AUTHORIZATION === 'string' && secretEnv.AUTHORIZATION.trim()) {
+    return secretEnv.AUTHORIZATION.trim();
+  }
+  if (typeof secretEnv.AUTH_HEADER === 'string' && secretEnv.AUTH_HEADER.trim()) {
+    return secretEnv.AUTH_HEADER.trim();
+  }
+  const bearer = secretEnv.BEARER_TOKEN || secretEnv.ACCESS_TOKEN || secretEnv.API_KEY;
+  if (typeof bearer === 'string' && bearer.trim()) {
+    const trimmed = bearer.trim();
+    return /^Bearer\s+/i.test(trimmed) ? trimmed : `Bearer ${trimmed}`;
+  }
+  return null;
+}
+
+function secretValuesList(secretEnv = null) {
+  if (!secretEnv || typeof secretEnv !== 'object') return [];
+  return Object.values(secretEnv).filter(v => typeof v === 'string' && v.length >= 6);
 }
 
 function sanitizeToolList(serverId, rawTools) {
@@ -46,7 +74,8 @@ function sanitizeToolList(serverId, rawTools) {
   return out;
 }
 
-function createStdioTransport(server, { requestTimeoutMs = DEFAULT_TIMEOUT_MS, onUnexpectedExit = null } = {}) {
+function createStdioTransport(server, { requestTimeoutMs = DEFAULT_TIMEOUT_MS, secretEnv = null, onUnexpectedExit = null } = {}) {
+  const secretValues = secretValuesList(secretEnv);
   let child = null;
   let nextId = 1;
   let stdoutBuf = '';
@@ -78,7 +107,7 @@ function createStdioTransport(server, { requestTimeoutMs = DEFAULT_TIMEOUT_MS, o
       clearTimeout(entry.timer);
       if (msg.error) {
         const errMsg = typeof msg.error.message === 'string' ? msg.error.message : 'mcp_rpc_error';
-        entry.reject(new Error(scrubSecrets(errMsg)));
+        entry.reject(new Error(scrubSecrets(errMsg, secretValues)));
       } else {
         entry.resolve(msg.result);
       }
@@ -90,7 +119,7 @@ function createStdioTransport(server, { requestTimeoutMs = DEFAULT_TIMEOUT_MS, o
     child = spawn(server.command, Array.isArray(server.args) ? server.args : [], {
       shell: false,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: buildMinimalEnv(server.envVarNames || [])
+      env: buildMinimalEnv(server.envVarNames || [], secretEnv)
     });
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', chunk => {
@@ -180,11 +209,13 @@ function createStdioTransport(server, { requestTimeoutMs = DEFAULT_TIMEOUT_MS, o
     request,
     notify,
     close,
-    getStderrTail: () => scrubSecrets(stderrTail)
+    getStderrTail: () => scrubSecrets(stderrTail, secretValues)
   };
 }
 
-function createHttpTransport(server, { requestTimeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+function createHttpTransport(server, { requestTimeoutMs = DEFAULT_TIMEOUT_MS, secretEnv = null } = {}) {
+  const secretValues = secretValuesList(secretEnv);
+  const authHeader = buildAuthHeaderFromSecrets(secretEnv);
   let nextId = 1;
   let sessionId = null;
 
@@ -228,6 +259,7 @@ function createHttpTransport(server, { requestTimeoutMs = DEFAULT_TIMEOUT_MS } =
       'Content-Length': Buffer.byteLength(body)
     };
     if (sessionId) headers['Mcp-Session-Id'] = sessionId;
+    if (authHeader) headers['Authorization'] = authHeader;
 
     return new Promise((resolve, reject) => {
       const req = mod.request({
@@ -270,7 +302,7 @@ function createHttpTransport(server, { requestTimeoutMs = DEFAULT_TIMEOUT_MS } =
               return;
             }
             if (parsed.error) {
-              reject(new Error(scrubSecrets(parsed.error.message || 'mcp_rpc_error')));
+              reject(new Error(scrubSecrets(parsed.error.message || 'mcp_rpc_error', secretValues)));
               return;
             }
             resolve(parsed.result);
@@ -283,7 +315,7 @@ function createHttpTransport(server, { requestTimeoutMs = DEFAULT_TIMEOUT_MS } =
         req.destroy(new Error('mcp_http_timeout'));
       });
       req.on('error', err => {
-        reject(new Error(scrubSecrets(err?.message || 'mcp_http_error')));
+        reject(new Error(scrubSecrets(err?.message || 'mcp_http_error', secretValues)));
       });
       req.write(body);
       req.end();
@@ -310,11 +342,28 @@ function createOutboundMcpManager({
   configStore,
   authzEngine = null,
   auditLogger = null,
+  resolveServerSecrets = null,
   requestTimeoutMs = DEFAULT_TIMEOUT_MS,
   now = () => Date.now()
 } = {}) {
   if (!configStore || typeof configStore.listOutboundServers !== 'function') {
     throw new TypeError('config_store_required');
+  }
+
+  let secretResolver = typeof resolveServerSecrets === 'function' ? resolveServerSecrets : null;
+
+  function setSecretResolver(fn) {
+    secretResolver = typeof fn === 'function' ? fn : null;
+  }
+
+  function resolveSecretsSafe(serverId) {
+    if (!secretResolver) return null;
+    try {
+      const res = secretResolver(serverId);
+      return res && typeof res === 'object' && !Array.isArray(res) ? res : null;
+    } catch {
+      return null;
+    }
   }
 
   // serverId -> { status, transport, serverInfo, tools, lastError, connectedAt, lastCheckedAt }
@@ -390,19 +439,22 @@ function createOutboundMcpManager({
     };
     connections.set(serverId, state);
 
+    const secretEnv = resolveSecretsSafe(serverId);
+    const secretValues = secretValuesList(secretEnv);
     const transport = server.transport === 'stdio'
       ? createStdioTransport(server, {
         requestTimeoutMs,
+        secretEnv,
         onUnexpectedExit: reason => {
           const cur = connections.get(serverId);
           if (cur && cur === state) {
             cur.status = 'error';
-            cur.lastError = scrubSecrets(reason);
+            cur.lastError = scrubSecrets(reason, secretValues);
             cur.transport = null;
           }
         }
       })
-      : createHttpTransport(server, { requestTimeoutMs });
+      : createHttpTransport(server, { requestTimeoutMs, secretEnv });
 
     state.transport = transport;
     try {
@@ -437,11 +489,25 @@ function createOutboundMcpManager({
       try { transport.close(); } catch {}
       state.transport = null;
       state.status = 'error';
-      state.lastError = scrubSecrets(err?.message || 'mcp_connect_failed');
+      state.lastError = scrubSecrets(err?.message || 'mcp_connect_failed', secretValues);
       state.lastCheckedAt = now();
       auditEvent({ action: 'mcp_outbound_connect', serverId, decision: 'DENIED', reason: state.lastError });
       throw new Error(state.lastError);
     }
+  }
+
+  async function autoConnectEnabledServers() {
+    const servers = configStore.listOutboundServers().filter(s => s.enabled);
+    const results = [];
+    for (const server of servers) {
+      try {
+        const status = await connectServer(server.serverId);
+        results.push({ serverId: server.serverId, ok: true, toolCount: status.toolCount });
+      } catch (err) {
+        results.push({ serverId: server.serverId, ok: false, error: scrubSecrets(err?.message || 'mcp_connect_failed') });
+      }
+    }
+    return results;
   }
 
   async function testServer(serverId) {
@@ -460,9 +526,10 @@ function createOutboundMcpManager({
       };
     }
     const started = now();
+    const secretEnv = resolveSecretsSafe(serverId);
     const transport = server.transport === 'stdio'
-      ? createStdioTransport(server, { requestTimeoutMs })
-      : createHttpTransport(server, { requestTimeoutMs });
+      ? createStdioTransport(server, { requestTimeoutMs, secretEnv })
+      : createHttpTransport(server, { requestTimeoutMs, secretEnv });
     try {
       transport.start();
       const initRes = await transport.request('initialize', {
@@ -557,7 +624,8 @@ function createOutboundMcpManager({
       arguments: args && typeof args === 'object' ? args : {}
     });
     auditEvent({ action: 'mcp_outbound_call', serverId, tool: namespacedTool, decision: 'ALLOW', reason: 'executed' });
-    const scrubbed = JSON.parse(scrubSecrets(JSON.stringify(result ?? null)));
+    const secretValues = secretValuesList(resolveSecretsSafe(serverId));
+    const scrubbed = JSON.parse(scrubSecrets(JSON.stringify(result ?? null), secretValues));
     return {
       ok: true,
       status: 'EXECUTED',
@@ -573,8 +641,10 @@ function createOutboundMcpManager({
   }
 
   return Object.freeze({
+    setSecretResolver,
     listStatus,
     connectServer,
+    autoConnectEnabledServers,
     disconnectServer,
     testServer,
     listTools,

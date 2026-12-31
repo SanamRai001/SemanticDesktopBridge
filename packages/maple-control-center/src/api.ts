@@ -1240,6 +1240,24 @@ export class ControlApiClient {
     );
   }
 
+  getOutboundMcpSecretMetadata(serverId: string) {
+    return this.request<{ ok: boolean; serverId: string; hasSecrets: boolean; keyNames: string[] }>(
+      'GET', `/api/v1/mcp/outbound/${encodeURIComponent(serverId)}/secrets`
+    );
+  }
+
+  setOutboundMcpSecrets(serverId: string, secrets: Record<string, string | null>) {
+    return this.request<{ ok: boolean; serverId: string; hasSecrets: boolean; keyNames: string[] }>(
+      'PUT', `/api/v1/mcp/outbound/${encodeURIComponent(serverId)}/secrets`, { secrets }
+    );
+  }
+
+  clearOutboundMcpSecrets(serverId: string) {
+    return this.request<{ ok: boolean; serverId: string; hasSecrets: boolean; keyNames: string[] }>(
+      'DELETE', `/api/v1/mcp/outbound/${encodeURIComponent(serverId)}/secrets`
+    );
+  }
+
   updateTunnelConfig(patch: Record<string, unknown>) {
     return this.request<ConfigTunnelsResponse>('PATCH', '/api/v1/config/tunnels', patch);
   }
@@ -1609,7 +1627,12 @@ export class ControlApiClient {
 
   // --- Phase 4: My Maple Personal Workspace (F4) ---
   getWorkspaceSnapshot() {
-    return this.request<{ ok: boolean; workspace: PersonalWorkspaceSnapshot }>('GET', '/api/v1/workspace/snapshot');
+    return this.request<{
+      ok: boolean;
+      workspace: PersonalWorkspaceSnapshot;
+      projections?: import('./types/ecosystemTypes').WorkspaceProjections;
+      upcomingWorkflows?: import('./types/ecosystemTypes').UpcomingWorkflowSummary[];
+    }>('GET', '/api/v1/workspace/snapshot');
   }
 
   syncWorkspaceSnapshot(snapshot: PersonalWorkspaceSnapshot) {
@@ -1708,10 +1731,13 @@ export class ControlApiClient {
     name: string;
     description?: string;
     enabled?: boolean;
-    scheduleType?: 'manual' | 'interval' | 'daily';
+    scheduleType?: 'manual' | 'interval' | 'daily' | 'cron';
     intervalMinutes?: number;
     dailyTime?: string;
-    targetType?: 'daily_summary' | 'skill' | 'specialist_agent' | 'plugin_tool';
+    cronExpr?: string;
+    timezone?: string;
+    missedRunPolicy?: 'skip' | 'run_once';
+    targetType?: 'daily_summary' | 'skill' | 'specialist_agent' | 'plugin_tool' | 'outbound_mcp_tool';
     payload?: Record<string, unknown>;
   }) {
     return this.request<{ ok: boolean; workflow: ScheduledWorkflowRecord; storeVersion: number }>('POST', '/api/v1/workflows', payload);
@@ -2210,6 +2236,8 @@ export interface OutboundMcpRuntimeStatus {
   lastError: string | null;
   connectedAt: number | null;
   lastCheckedAt: number | null;
+  hasSecrets?: boolean;
+  secretKeyNames?: string[];
 }
 
 export interface UnifiedToolDescriptor {

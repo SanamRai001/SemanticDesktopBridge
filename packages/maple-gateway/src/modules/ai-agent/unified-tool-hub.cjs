@@ -2268,7 +2268,11 @@ function createUnifiedToolHub({
         if (targetTool.startsWith('plugin_') && pluginsHub) {
           const match = /^plugin_([a-z0-9][a-z0-9-]*)__(.+)$/.exec(targetTool);
           if (match && typeof pluginsHub.callPluginTool === 'function') {
-            data = await pluginsHub.callPluginTool(match[1], match[2], targetArgs);
+            data = await pluginsHub.callPluginTool({
+              slug: match[1],
+              toolName: match[2],
+              args: targetArgs
+            });
           } else if (typeof pluginsHub.invokeFederatedTool === 'function') {
             data = await pluginsHub.invokeFederatedTool(targetTool, targetArgs);
           } else {

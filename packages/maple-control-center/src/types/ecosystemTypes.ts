@@ -171,11 +171,16 @@ export interface ScheduledWorkflowRecord {
   name: string;
   description: string;
   enabled: boolean;
-  scheduleType: 'manual' | 'interval' | 'daily';
+  scheduleType: 'manual' | 'interval' | 'daily' | 'cron';
   intervalMinutes: number | null;
   dailyTime: string | null;
-  targetType: 'daily_summary' | 'skill' | 'specialist_agent' | 'plugin_tool';
+  cronExpr?: string | null;
+  timezone?: string | null;
+  missedRunPolicy?: 'skip' | 'run_once';
+  targetType: 'daily_summary' | 'skill' | 'specialist_agent' | 'plugin_tool' | 'outbound_mcp_tool';
   payload: Record<string, unknown>;
+  inFlightRunId?: string | null;
+  inFlightStartedAt?: string | null;
   lastRunAt: string | null;
   lastStatus: string | null;
   lastOutputPreview: string | null;
@@ -184,6 +189,50 @@ export interface ScheduledWorkflowRecord {
   runHistory: WorkflowRunEntry[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CalendarEventProjection {
+  id: string;
+  title: string;
+  startAt: string | null;
+  endAt: string | null;
+  location: string | null;
+  sourceServer: string;
+  syncedAt: string;
+}
+
+export interface EmailHighlightProjection {
+  id: string;
+  subject: string;
+  from: string;
+  receivedAt: string | null;
+  snippet: string;
+  sourceServer: string;
+  syncedAt: string;
+}
+
+export interface WorkspaceProjections {
+  schema: string;
+  calendarEvents: CalendarEventProjection[];
+  emailHighlights: EmailHighlightProjection[];
+  lastSyncAt: string | null;
+  syncStatus: string;
+  lastError: string | null;
+}
+
+export interface UpcomingWorkflowSummary {
+  id: string;
+  name: string;
+  scheduleType: 'manual' | 'interval' | 'daily' | 'cron';
+  cronExpr: string | null;
+  timezone: string | null;
+  dailyTime: string | null;
+  intervalMinutes: number | null;
+  targetType: string;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastStatus: string | null;
+  lastOutputPreview: string | null;
 }
 
 export interface ProviderFallbackPreview {

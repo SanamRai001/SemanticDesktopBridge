@@ -38,6 +38,7 @@ const { createAgentOrchestrator } = require('./modules/agents/agent-orchestrator
 const { createExtensionBridge } = require('./modules/extension-bridge/extension-bridge.cjs');
 const { createPersonalWorkspaceStore } = require('./modules/workspace/personal-workspace.cjs');
 const { createWorkflowScheduler } = require('./modules/workspace/workflow-scheduler.cjs');
+const { createProjectionStore } = require('./modules/workspace/inbox-calendar-projection.cjs');
 const { createDeviceRegistry } = require('./modules/connectivity/device-registry.cjs');
 const { createCapabilityPackageManager } = require('./modules/f8/capability-packages.cjs');
 const { createEvolutionCapabilities } = require('./modules/f8/evolution-capabilities.cjs');
@@ -527,6 +528,12 @@ async function main() {
         receiptStore,
         auditLogger: runtime.auditLogger
       });
+      if (typeof outboundMcpManager.setSecretResolver === 'function') {
+        outboundMcpManager.setSecretResolver(serverId => pluginsHub.getSecretsForServer(serverId));
+      }
+      if (typeof outboundMcpManager.autoConnectEnabledServers === 'function') {
+        void outboundMcpManager.autoConnectEnabledServers().catch(() => {});
+      }
       const skillfulTools = createSkillfulToolDispatcher({ catalogStore, hybridSearch, pluginsHub });
       const terminalAgent = createTerminalAgent({ workspaceRoot: process.cwd() });
       const browserAgent = createBrowserAgent({ gatewayRuntime: runtime, nocaBrowserController });
@@ -563,13 +570,20 @@ async function main() {
         memoryStore,
         receiptStore
       });
+      const projectionStore = createProjectionStore({ coordinationDir });
       workflowScheduler = createWorkflowScheduler({
         coordinationDir,
         personalWorkspaceStore,
         skillfulTools,
         agentOrchestrator,
+        outboundMcpManager,
+        pluginsHub,
+        projectionStore,
         receiptStore
       });
+      if (typeof workflowScheduler.recoverInterruptedRuns === 'function') {
+        workflowScheduler.recoverInterruptedRuns();
+      }
       workflowScheduler.startBackgroundTicker({ intervalMs: 60_000 });
       const deviceRegistry = createDeviceRegistry({
         coordinationDir,
@@ -705,6 +719,7 @@ async function main() {
         extensionBridge,
         personalWorkspaceStore,
         workflowScheduler,
+        projectionStore,
         deviceRegistry,
         capabilityPackageManager,
         evolutionCapabilities,

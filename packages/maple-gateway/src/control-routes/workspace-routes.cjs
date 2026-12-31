@@ -8,6 +8,7 @@ const { scrubSecrets } = require('../provider-credential-store.cjs');
 function createWorkspaceRouteHandler({
   personalWorkspaceStore = null,
   workflowScheduler = null,
+  projectionStore = null,
   providerRouter = null,
   sendJson,
   readBoundedJson,
@@ -75,7 +76,25 @@ function createWorkspaceRouteHandler({
       }
 
       if (p === '/api/v1/workspace/snapshot' && method === 'GET') {
-        sendJson(res, 200, { ok: true, workspace: personalWorkspaceStore.getSnapshot() });
+        const projections = projectionStore && typeof projectionStore.getProjection === 'function'
+          ? projectionStore.getProjection()
+          : {
+            schema: 'maple.inbox-calendar-projection/1',
+            calendarEvents: [],
+            emailHighlights: [],
+            lastSyncAt: null,
+            syncStatus: 'not_connected',
+            lastError: null
+          };
+        const upcomingWorkflows = workflowScheduler && typeof workflowScheduler.listUpcomingWorkflows === 'function'
+          ? workflowScheduler.listUpcomingWorkflows(5)
+          : [];
+        sendJson(res, 200, {
+          ok: true,
+          workspace: personalWorkspaceStore.getSnapshot(),
+          projections,
+          upcomingWorkflows
+        });
         return true;
       }
 

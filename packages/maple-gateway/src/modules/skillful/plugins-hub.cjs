@@ -880,7 +880,25 @@ function createPluginsHub({
           toolName
         };
       }
-      result = await outboundMcpManager.callTool(plugin.slug, toolName, args);
+      let ownerConfirmed = false;
+      if (typeof authorize === 'function') {
+        const authRes = await authorize({
+          pluginSlug: plugin.slug,
+          toolName,
+          riskRank: 2,
+          requester
+        });
+        if (!authRes || authRes.allowed !== true) {
+          return {
+            status: 'BLOCKED',
+            reason: authRes?.reason || 'plugin_tool_authorization_denied',
+            pluginSlug: plugin.slug,
+            toolName
+          };
+        }
+        ownerConfirmed = true;
+      }
+      result = await outboundMcpManager.callTool(plugin.slug, toolName, args, { ownerConfirmed });
     } else {
       throw new Error('unsupported_plugin_kind');
     }
@@ -922,6 +940,69 @@ function createPluginsHub({
     };
   }
 
+  function outboundSecretKey(serverId) {
+    const clean = String(serverId || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '-');
+    if (!clean) throw new Error('invalid_outbound_server_id');
+    return `mcp_outbound_${clean}`;
+  }
+
+  function getSecretsForServer(serverId) {
+    const key = outboundSecretKey(serverId);
+    const allSecrets = readSecretsRaw();
+    const map = allSecrets[key];
+    if (isPlainObject(map) && Object.keys(map).length > 0) {
+      return { ...map };
+    }
+    // Read-only fallback for mcp-server plugins whose secrets were saved under their plugin slug.
+    const slug = String(serverId || '').trim().toLowerCase();
+    const fallback = allSecrets[serverId] || (slug ? allSecrets[slug] : null);
+    return isPlainObject(fallback) ? { ...fallback } : {};
+  }
+
+  function getSecretMetadataForServer(serverId) {
+    const map = getSecretsForServer(serverId);
+    const keyNames = Object.keys(map).sort();
+    return {
+      hasSecrets: keyNames.length > 0,
+      keyNames
+    };
+  }
+
+  function setSecretsForServer(serverId, secretsMap) {
+    const key = outboundSecretKey(serverId);
+    if (!isPlainObject(secretsMap)) throw new Error('invalid_secrets_payload');
+    return withPluginsLock(() => {
+      const allSecrets = readSecretsRaw();
+      const nextMap = { ...(isPlainObject(allSecrets[key]) ? allSecrets[key] : {}) };
+      for (const [sk, sv] of Object.entries(secretsMap)) {
+        if (!/^[A-Z_][A-Z0-9_]{0,63}$/i.test(sk)) continue;
+        if (sv === null || sv === '') delete nextMap[sk];
+        else if (typeof sv === 'string') nextMap[sk] = sv;
+      }
+      if (Object.keys(nextMap).length === 0) {
+        delete allSecrets[key];
+      } else {
+        allSecrets[key] = nextMap;
+      }
+      writeSecretsLocked(allSecrets);
+      const keyNames = Object.keys(nextMap).sort();
+      return {
+        hasSecrets: keyNames.length > 0,
+        keyNames
+      };
+    });
+  }
+
+  function clearSecretsForServer(serverId) {
+    const key = outboundSecretKey(serverId);
+    return withPluginsLock(() => {
+      const allSecrets = readSecretsRaw();
+      delete allSecrets[key];
+      writeSecretsLocked(allSecrets);
+      return { hasSecrets: false, keyNames: [] };
+    });
+  }
+
   return Object.freeze({
     baseDir,
     listTemplates,
@@ -934,7 +1015,11 @@ function createPluginsHub({
     deletePlugin,
     syncPlugin,
     listFederatedTools,
-    callPluginTool
+    callPluginTool,
+    getSecretsForServer,
+    getSecretMetadataForServer,
+    setSecretsForServer,
+    clearSecretsForServer
   });
 }
 

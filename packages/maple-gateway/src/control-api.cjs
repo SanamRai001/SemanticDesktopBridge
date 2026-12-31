@@ -279,6 +279,7 @@ function createControlApiServer({
   extensionBridge = null,
   personalWorkspaceStore = null,
   workflowScheduler = null,
+  projectionStore = null,
   deviceRegistry = null,
   capabilityPackageManager = null,
   evolutionCapabilities = null,
@@ -705,6 +706,7 @@ function createControlApiServer({
   });
   const handleOutboundMcpRoutes = createOutboundMcpRouteHandler({
     outboundMcpManager,
+    pluginsHub,
     readBoundedJson,
     maxBodyBytes,
     sendJson,
@@ -755,6 +757,7 @@ function createControlApiServer({
   const handleWorkspaceRoutes = createWorkspaceRouteHandler({
     personalWorkspaceStore,
     workflowScheduler,
+    projectionStore,
     providerRouter,
     sendJson,
     readBoundedJson,

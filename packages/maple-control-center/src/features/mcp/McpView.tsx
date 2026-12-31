@@ -71,6 +71,12 @@ export function McpView({
   const [outEnvVars, setOutEnvVars] = useState('');
   const [savingOut, setSavingOut] = useState(false);
 
+  // Write-only DPAPI secret form per outbound server
+  const [secretServerId, setSecretServerId] = useState<string | null>(null);
+  const [secretKeyName, setSecretKeyName] = useState('');
+  const [secretValue, setSecretValue] = useState('');
+  const [savingSecret, setSavingSecret] = useState(false);
+
   // Provision inbound client form
   const [newClientId, setNewClientId] = useState('');
   const [newClientName, setNewClientName] = useState('');
@@ -163,6 +169,24 @@ export function McpView({
       onError(err);
     } finally {
       setSavingOut(false);
+    }
+  }
+
+  async function handleSaveSecret(serverId: string) {
+    const key = secretKeyName.trim();
+    if (!key || !secretValue) return;
+    setSavingSecret(true);
+    try {
+      const res = await api.setOutboundMcpSecrets(serverId, { [key]: secretValue });
+      setSecretKeyName('');
+      setSecretValue('');
+      setSecretServerId(null);
+      onInfo(`Saved DPAPI-encrypted secret "${key}" for '${serverId}' (${res.keyNames.length} configured).`);
+      await load();
+    } catch (err) {
+      onError(err);
+    } finally {
+      setSavingSecret(false);
     }
   }
 
@@ -369,7 +393,7 @@ export function McpView({
               <div>
                 <h3>Add Outbound MCP Server</h3>
                 <p className="panel-subtitle">
-                  Connect external stdio (spawned with <code className="mono">shell: false</code>) or Streamable HTTP MCP servers. Connected tools are automatically bridged into Maple&apos;s Task Agent as <code className="mono">mcp.&lt;serverId&gt;.&lt;tool&gt;</code> under central policy.
+                  Connect external stdio (spawned with <code className="mono">shell: false</code>) or Streamable HTTP MCP servers. Connected tools are automatically bridged into Maple&apos;s Task Agent as <code className="mono">mcp.&lt;serverId&gt;.&lt;tool&gt;</code> under central policy. For Gmail or Google Calendar, point an external Google Workspace MCP server here and add its credentials via the server&apos;s write-only DPAPI secret button below (values are never echoed back).
                 </p>
               </div>
               <span className="muted mono" style={{ fontSize: 11.5 }}>CLI: maple mcp outbound add</span>
@@ -458,6 +482,9 @@ export function McpView({
                           <div className="mono muted" style={{ fontSize: 11.5, marginTop: 3 }}>
                             {outboundServerTarget(srv)}
                           </div>
+                          <div className="mono muted" style={{ fontSize: 11.5, marginTop: 2 }}>
+                            DPAPI Secrets: {live?.hasSecrets && live.secretKeyNames?.length ? live.secretKeyNames.join(', ') : 'none configured'}
+                          </div>
                           {live?.lastError && (
                             <div className="status-text status-deny" style={{ fontSize: 12, marginTop: 3 }}>
                               Error: {live.lastError}
@@ -465,6 +492,17 @@ export function McpView({
                           )}
                         </div>
                         <div className="row">
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => {
+                              setSecretServerId(prev => prev === srv.serverId ? null : srv.serverId);
+                              setSecretKeyName('');
+                              setSecretValue('');
+                            }}
+                          >
+                            {secretServerId === srv.serverId ? 'Close Secrets' : 'Secrets'}
+                          </button>
                           {st === 'connected' ? (
                             <button
                               type="button"
@@ -523,6 +561,56 @@ export function McpView({
                           </button>
                         </div>
                       </div>
+                      {secretServerId === srv.serverId && (
+                        <div className="row" style={{ gap: 8, marginTop: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                          <label className="field" style={{ flex: 1, minWidth: 160 }}>
+                            Secret Env Key Name
+                            <input
+                              type="text"
+                              value={secretKeyName}
+                              onChange={e => setSecretKeyName(e.target.value)}
+                              placeholder="e.g. GOOGLE_ACCESS_TOKEN or BEARER_TOKEN"
+                            />
+                          </label>
+                          <label className="field" style={{ flex: 2, minWidth: 220 }}>
+                            Secret Value (write-only DPAPI)
+                            <input
+                              type="password"
+                              autoComplete="new-password"
+                              value={secretValue}
+                              onChange={e => setSecretValue(e.target.value)}
+                              placeholder="Stored encrypted; never displayed again"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={savingSecret || !secretKeyName.trim() || !secretValue}
+                            onClick={() => void handleSaveSecret(srv.serverId)}
+                          >
+                            {savingSecret ? 'Saving…' : 'Save Secret'}
+                          </button>
+                          {live?.hasSecrets && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => requestConfirm({
+                                title: `Clear DPAPI secrets for "${srv.name}"?`,
+                                description: 'Removes all stored encrypted secrets for this outbound MCP server.',
+                                confirmLabel: 'Clear Secrets',
+                                danger: true,
+                                onConfirm: async () => {
+                                  await api.clearOutboundMcpSecrets(srv.serverId);
+                                  onInfo(`Cleared secrets for '${srv.serverId}'.`);
+                                  await load();
+                                }
+                              })}
+                            >
+                              Clear All
+                            </button>
+                          )}
+                        </div>
+                      )}
 
                       {tools.length > 0 && (
                         <details style={{ marginTop: 8 }}>

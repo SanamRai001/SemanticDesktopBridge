@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { api, type AgentSessionDetail, type PersonalWorkspaceSnapshot } from '../../api';
+import type { UpcomingWorkflowSummary, WorkspaceProjections } from '../../types/ecosystemTypes';
 import { SpotlightCard } from '../../components/SpotlightCard';
 import {
   computeLocalStreak,
@@ -46,6 +47,15 @@ export function MyMapleWorkspace({
   onInfo?: (msg: string) => void;
 }) {
   const [workspace, setWorkspace] = useState<PersonalWorkspaceSnapshot>(() => loadLocalWorkspace());
+  const [projections, setProjections] = useState<WorkspaceProjections>({
+    schema: 'maple.inbox-calendar-projection/1',
+    calendarEvents: [],
+    emailHighlights: [],
+    lastSyncAt: null,
+    syncStatus: 'not_connected',
+    lastError: null
+  });
+  const [upcomingWorkflows, setUpcomingWorkflows] = useState<UpcomingWorkflowSummary[]>([]);
   const [syncState, setSyncState] = useState<'local' | 'syncing' | 'synced'>(gatewayConnected ? 'syncing' : 'local');
   const [taskFilter, setTaskFilter] = useState<TaskFilter>('open');
 
@@ -85,12 +95,21 @@ export function MyMapleWorkspace({
         const res = await api.getWorkspaceSnapshot();
         if (!mountedRef.current || !res.workspace) return;
         applyLocal(res.workspace);
+        if (res.projections) setProjections(res.projections);
+        if (Array.isArray(res.upcomingWorkflows)) setUpcomingWorkflows(res.upcomingWorkflows);
         setSyncState('synced');
       } else {
         const local = loadLocalWorkspace();
         const synced = await api.syncWorkspaceSnapshot(local);
         if (!mountedRef.current) return;
         applyLocal(synced.snapshot);
+        try {
+          const snap = await api.getWorkspaceSnapshot();
+          if (mountedRef.current) {
+            if (snap.projections) setProjections(snap.projections);
+            if (Array.isArray(snap.upcomingWorkflows)) setUpcomingWorkflows(snap.upcomingWorkflows);
+          }
+        } catch {}
         setSyncState('synced');
       }
     } catch {
@@ -651,6 +670,104 @@ export function MyMapleWorkspace({
                 )}
               </SpotlightCard>
             </motion.div>
+          </div>
+
+          {/* Read-only Connected Schedule, Calendar & Inbox Summary Row */}
+          <div className="grid-3" style={{ gap: 14 }}>
+            <SpotlightCard className="dash-big-card" style={{ padding: 18 }}>
+              <div className="dash-card-head" style={{ marginBottom: 10 }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: 15 }}>Upcoming Schedule</h3>
+                  <span className="dash-card-sub">
+                    {upcomingWorkflows.length > 0 ? `${upcomingWorkflows.length} active` : 'Cron & scheduled runs'}
+                  </span>
+                </div>
+              </div>
+              {upcomingWorkflows.length === 0 ? (
+                <div className="muted" style={{ fontSize: 12.5 }}>
+                  No scheduled workflows active. Configure one in Settings → Tasks.
+                </div>
+              ) : (
+                <div className="dash-list" style={{ gap: 8 }}>
+                  {upcomingWorkflows.slice(0, 4).map(wf => (
+                    <div key={wf.id} style={{ fontSize: 12.5 }}>
+                      <div className="row-between" style={{ gap: 6 }}>
+                        <strong>{wf.name}</strong>
+                        {wf.lastStatus && <span className="mono muted" style={{ fontSize: 11 }}>{wf.lastStatus}</span>}
+                      </div>
+                      <div className="mono muted" style={{ fontSize: 11 }}>
+                        {wf.nextRunAt ? `Next ${new Date(wf.nextRunAt).toLocaleString()}` : (wf.cronExpr || wf.scheduleType)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </SpotlightCard>
+
+            <SpotlightCard className="dash-big-card" style={{ padding: 18 }}>
+              <div className="dash-card-head" style={{ marginBottom: 10 }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: 15 }}>Calendar</h3>
+                  <span className="dash-card-sub">
+                    {projections.syncStatus === 'approval_required'
+                      ? 'Approval required'
+                      : projections.lastSyncAt
+                        ? `Read-only · synced ${new Date(projections.lastSyncAt).toLocaleTimeString()}`
+                        : 'Read-only · Not connected'}
+                  </span>
+                </div>
+              </div>
+              {projections.calendarEvents.length === 0 ? (
+                <div className="muted" style={{ fontSize: 12.5 }}>
+                  {projections.lastError
+                    ? `Sync notice: ${projections.lastError}`
+                    : 'Not connected. Add a Google Calendar MCP server in Settings → Connect.'}
+                </div>
+              ) : (
+                <div className="dash-list" style={{ gap: 8 }}>
+                  {projections.calendarEvents.slice(0, 4).map(ev => (
+                    <div key={ev.id} style={{ fontSize: 12.5 }}>
+                      <strong>{ev.title}</strong>
+                      <div className="mono muted" style={{ fontSize: 11 }}>
+                        {ev.startAt ? new Date(ev.startAt).toLocaleString() : 'Scheduled'}
+                        {ev.location ? ` · ${ev.location}` : ''}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </SpotlightCard>
+
+            <SpotlightCard className="dash-big-card" style={{ padding: 18 }}>
+              <div className="dash-card-head" style={{ marginBottom: 10 }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: 15 }}>Inbox Highlights</h3>
+                  <span className="dash-card-sub">
+                    {projections.syncStatus === 'approval_required'
+                      ? 'Approval required'
+                      : projections.lastSyncAt
+                        ? `Read-only · synced ${new Date(projections.lastSyncAt).toLocaleTimeString()}`
+                        : 'Read-only · Not connected'}
+                  </span>
+                </div>
+              </div>
+              {projections.emailHighlights.length === 0 ? (
+                <div className="muted" style={{ fontSize: 12.5 }}>
+                  {projections.lastError
+                    ? `Sync notice: ${projections.lastError}`
+                    : 'Not connected. Add a Gmail MCP server in Settings → Connect.'}
+                </div>
+              ) : (
+                <div className="dash-list" style={{ gap: 8 }}>
+                  {projections.emailHighlights.slice(0, 4).map(msg => (
+                    <div key={msg.id} style={{ fontSize: 12.5 }}>
+                      <strong>{msg.subject}</strong>
+                      <div className="mono muted" style={{ fontSize: 11 }}>{msg.from}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </SpotlightCard>
           </div>
 
           {/* Quiet Habits Pill Row (only shown when habits exist) */}
